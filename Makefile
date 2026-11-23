@@ -2166,7 +2166,10 @@ sse-fault-tests: build/libv86.mjs build/jit-capacity.bin build/v86.wasm build/v8
 
 # docs/plan/iphone4-plan.md "测试": the iOS firmware tools on samples the tests
 # make themselves (made-up keys, no Apple files)
-.PHONY: ios-tests ios-pvrtc-tests ios-amc-tests
+.PHONY: ios-tests ios-pvrtc-tests ios-amc-tests ios-a5-smp-test
+ios-a5-smp-test: build/v86-arm64.wasm
+	node tests/ios/a5-smp.mjs
+
 ios-tests:
 	node tests/ios/scanout.mjs
 	node tests/ios/guest-texture.mjs

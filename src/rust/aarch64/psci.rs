@@ -76,6 +76,19 @@ pub fn start(core: usize) -> (u64, u64) {
         *at
     }
 }
+
+/// Publish a start address before making the core runnable.
+pub fn queue_start(core: usize, entry: u64, context: u64) {
+    assert!(core < crate::isa::core_count());
+    unsafe {
+        *crate::parallel::machine(&raw mut START)
+            .cast::<(u64, u64)>()
+            .add(core) = (entry, context);
+        crate::parallel::full_fence();
+        set_power(core, ON_PENDING);
+        crate::parallel::kick(core);
+    }
+}
 /// The machine's request: SYSTEM_OFF (1), SYSTEM_RESET (2)
 #[inline(always)]
 pub fn request() -> u32 {
@@ -155,7 +168,7 @@ pub fn call() -> After {
     let function = cpu::xr(0);
     let (a1, a2, a3) = (cpu::xr(1), cpu::xr(2), cpu::xr(3));
     let mut after = After::Continue;
-    let result: i64 = unsafe {
+    let result: i64 = {
         match function {
             PSCI_VERSION => 0x1_0001,
             MIGRATE_INFO_TYPE => 2, // no trusted OS
@@ -185,13 +198,7 @@ pub fn call() -> After {
                 Some(core) if power(core) == ON => ALREADY_ON,
                 Some(core) if power(core) == ON_PENDING => ON_PENDING_RESULT,
                 Some(core) => {
-                    // (the start address before the state the core's worker waits for)
-                    *crate::parallel::machine(&raw mut START)
-                        .cast::<(u64, u64)>()
-                        .add(core) = (a2, a3);
-                    crate::parallel::full_fence();
-                    set_power(core, ON_PENDING);
-                    crate::parallel::kick(core);
+                    queue_start(core, a2, a3);
                     SUCCESS
                 },
             },

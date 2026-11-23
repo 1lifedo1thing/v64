@@ -119,13 +119,14 @@ static mut IOP_SIZE: u32 = 0;
 
 /// The A4's separate ARM7 bank is executing its remapped firmware.
 #[inline(always)]
-pub fn iop_active() -> bool { crate::isa::current_core() == 1 && unsafe { IOP_SIZE != 0 } }
+pub fn iop_active() -> bool {
+    crate::isa::current_core() == crate::aarch64::smp::IOP_CONTEXT && unsafe { IOP_SIZE != 0 }
+}
 
 #[no_mangle]
 pub fn a32_iop_remap(base: u32, size: u32) -> bool {
     let offset = (base as u64).wrapping_sub(RAM_BASE);
-    if !crate::aarch64::cpu::cortex_a8()
-        || crate::isa::core_count() != 1
+    if !crate::aarch64::smp::has_iop_context()
         || size != 0
             && (base & 4095 != 0
                 || !size.is_power_of_two()
@@ -140,7 +141,7 @@ pub fn a32_iop_remap(base: u32, size: u32) -> bool {
     }
     // A saved firmware bank may now name a different backing page. Drop
     // its translated code/data/chaining entries even if its VA is unchanged.
-    crate::aarch64::jit::pages::tlb_flushed(1);
+    crate::aarch64::jit::pages::tlb_flushed(crate::aarch64::smp::IOP_CONTEXT);
     true
 }
 
@@ -193,7 +194,11 @@ impl AddressSpace {
                 writable: true,
             };
         }
-        if unsafe { IOP_SIZE } != 0 && crate::isa::current_core() == 1 {
+        // The A5 secondary core leaves reset at the low alias of the first DRAM page.
+        if pa < 4096 && crate::aarch64::cpu::cortex_a9() {
+            return Lookup::Ram { backing: pa as u32, code_key: 0, writable: true };
+        }
+        if iop_active() {
             // The IOP also addresses shared DRAM through its uncached
             // 0xc0000000 window. Both aliases must invalidate the same code.
             let shared = pa.wrapping_sub(0xC000_0000);

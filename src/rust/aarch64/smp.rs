@@ -35,6 +35,12 @@ struct Saved([u8; STATE_BYTES]);
 
 /// The state of the cores that are not running (the running core's copy is stale)
 static mut SAVED: [Saved; MAX_CORES] = [const { Saved([0; STATE_BYTES]) }; MAX_CORES];
+/// The A4 has one AP. Its independently scheduled IOP is excluded from the
+/// application-core save area but still needs an index for per-context TLBs,
+/// reservations and events. The last index is free on that machine.
+pub const IOP_CONTEXT: usize = MAX_CORES - 1;
+static mut IOP_SAVED: Saved = Saved([0; STATE_BYTES]);
+static mut IOP_RETURN_CORE: usize = 0;
 /// Events for cores that are not running (SEV, the event stream, a cleared
 /// reservation): their event register is set when they run next
 static mut EVENTS: u32 = 0;
@@ -63,6 +69,21 @@ static mut MONITOR_GRANULE: [u32; MAX_CORES] = [0; MAX_CORES];
 
 #[inline(always)]
 fn live() -> *mut u8 { (crate::state_block::state_base() as usize + STATE_START) as *mut u8 }
+
+pub fn has_iop_context() -> bool {
+    (cpu::cortex_a8() && core_count() == 1 || cpu::cortex_a9() && core_count() == 2)
+        && !crate::parallel::active()
+}
+
+#[inline(always)]
+fn saved(core: usize) -> *mut u8 {
+    if core == IOP_CONTEXT && has_iop_context() {
+        unsafe { (&raw mut IOP_SAVED.0).cast::<u8>() }
+    }
+    else {
+        unsafe { (&raw mut SAVED[core].0).cast::<u8>() }
+    }
+}
 
 /// The cores this instance runs: all of them, or with cores in workers its own
 #[inline]
@@ -100,12 +121,7 @@ pub fn field<T>(core: usize, pointer: *mut T) -> *mut T {
         debug_assert!(!crate::parallel::active());
         let offset = pointer as usize - crate::state_block::state_base() as usize - STATE_START;
         debug_assert!(offset + core::mem::size_of::<T>() <= STATE_BYTES);
-        unsafe {
-            (&raw mut SAVED[core].0)
-                .cast::<u8>()
-                .add(offset)
-                .cast::<T>()
-        }
+        unsafe { saved(core).add(offset).cast::<T>() }
     }
 }
 
@@ -117,12 +133,8 @@ pub fn switch_to(core: usize) {
     }
     unsafe {
         crate::core_stats::flush_core_statistics();
-        core::ptr::copy_nonoverlapping(live(), (&raw mut SAVED[old].0).cast::<u8>(), STATE_BYTES);
-        core::ptr::copy_nonoverlapping(
-            (&raw const SAVED[core].0).cast::<u8>(),
-            live(),
-            STATE_BYTES,
-        );
+        core::ptr::copy_nonoverlapping(live(), saved(old), STATE_BYTES);
+        core::ptr::copy_nonoverlapping(saved(core), live(), STATE_BYTES);
         crate::aarch64::isa_hooks::CURRENT_CORE = core;
     }
     take_events();
@@ -162,12 +174,20 @@ pub fn a64_switch_core(core: u32) {
     switch_to(core as usize);
 }
 
-// The A4's IO processor uses its own bank of ARM registers in the otherwise
-// unused slot 1. PSCI and XNU still see only the one application core.
+// PSCI and XNU see only application cores. The IOP device saves its
+// register block separately, including for snapshots made with older builds.
 #[no_mangle]
 pub fn a32_iop_select(iop: bool) {
-    assert!(crate::aarch64::cpu::cortex_a8() && core_count() == 1 && !crate::parallel::active());
-    switch_to(iop as usize);
+    assert!(has_iop_context());
+    if iop {
+        assert!(current_core() < core_count());
+        unsafe { IOP_RETURN_CORE = current_core() };
+        switch_to(IOP_CONTEXT);
+    }
+    else {
+        assert!(current_core() == IOP_CONTEXT);
+        switch_to(unsafe { IOP_RETURN_CORE });
+    }
 }
 
 #[no_mangle]
@@ -180,13 +200,13 @@ pub fn a32_iop_reset() {
 fn iop_wakes(kind: u32, irq: bool, fiq: bool) -> bool {
     use crate::aarch64::gic::{SIGNAL_FIQ, SIGNAL_IRQ};
     let signal = (irq as u8) * SIGNAL_IRQ | (fiq as u8) * SIGNAL_FIQ;
-    wakes(1, kind, signal)
+    wakes(IOP_CONTEXT, kind, signal)
 }
 
 /// The AP or a device may wake the IOP between its slice and host idle.
 #[no_mangle]
 pub fn a32_iop_wake_pending(irq: bool, fiq: bool) -> bool {
-    let kind = unsafe { *field(1, waiting) };
+    let kind = unsafe { *field(IOP_CONTEXT, waiting) };
     if kind == 0 {
         irq || fiq
     }
@@ -198,7 +218,7 @@ pub fn a32_iop_wake_pending(irq: bool, fiq: bool) -> bool {
 #[no_mangle]
 pub fn a32_iop_slice(budget: u32, irq: bool, fiq: bool) -> bool {
     use crate::aarch64::jit::pages::{self, Ran};
-    let kind = unsafe { *field(1, waiting) };
+    let kind = unsafe { *field(IOP_CONTEXT, waiting) };
     if kind != 0 && !iop_wakes(kind, irq, fiq) {
         return false;
     }
@@ -280,8 +300,9 @@ pub fn event_to(core: usize) {
 pub fn send_event() {
     unsafe {
         *event_register = 1;
-        let count = if cpu::cortex_a8() { 2 } else { core_count() };
-        let others = ((1u32 << count) - 1) & !(1 << current_core());
+        let count = core_count();
+        let participants = ((1u32 << count) - 1) | if has_iop_context() { 1 << IOP_CONTEXT } else { 0 };
+        let others = participants & !(1 << current_core());
         crate::parallel::word_or(events(), others);
         for core in 0..count {
             if others & 1 << core != 0 {
@@ -414,6 +435,35 @@ fn runnable(core: usize) -> bool {
     }
 }
 
+/// Called by the A5 power controller after it has latched a secondary start address.
+#[no_mangle]
+pub fn a32_release_secondary(core: u32, entry: u32, context: u32) -> bool {
+    let core = core as usize;
+    if !cpu::cortex_a9() || core == 0 || core >= core_count() || psci::power(core) != psci::OFF {
+        return false;
+    }
+    psci::queue_start(core, entry as u64, context as u64);
+    true
+}
+
+#[no_mangle]
+pub fn a32_power_off_secondary(core: u32) {
+    let core = core as usize;
+    if cpu::cortex_a9() && core != 0 && core < core_count() {
+        unsafe { *field(core, waiting) = 3 };
+        psci::set_power(core, psci::OFF);
+    }
+}
+
+pub fn a32_wake_secondary(core: usize) {
+    // PMGR deep idle leaves the secondary powered off with a WFI marker.
+    // A routed interrupt restarts it at the reset alias; a parked core waits
+    // for a new explicit PMGR release.
+    if core != 0 && psci::power(core) == psci::OFF && unsafe { *field(core, waiting) == 1 } {
+        psci::queue_start(core, 0, 0);
+    }
+}
+
 /// Switch to a runnable core and end its wait (a core started by CPU_ON comes out of reset)
 fn prepare(core: usize) {
     switch_to(core);
@@ -535,6 +585,9 @@ fn run_core(budget: u32) -> u32 {
                     continue;
                 }
                 unsafe { *waiting = kind };
+                if kind == 1 && cpu::cortex_a9() && current_core() != 0 {
+                    psci::set_power(current_core(), psci::OFF);
+                }
                 if kind == 2 && crate::parallel::active() {
                     unsafe { WFE_UNTIL = crate::aarch64::timer::counter() + WFE_TIMEOUT_NS };
                 }
@@ -705,6 +758,7 @@ pub fn a64_boot(entry_low: u32, entry_high: u32, x0_low: u32, x0_high: u32) {
         for core in 1..MAX_CORES {
             SAVED[core].0.fill(0);
         }
+        core::ptr::write_bytes((&raw mut IOP_SAVED.0).cast::<u8>(), 0, STATE_BYTES);
         crate::parallel::word_store(events(), 0);
         crate::parallel::word_store(monitors(), 0);
         ROUND = 0;

@@ -212,6 +212,17 @@ pub fn a32_set_interrupt_lines(irq: bool, fiq: bool) {
         set_signal(0, irq as u8 | (fiq as u8) << 1);
     }
 }
+
+/// The A5 interrupt controller drives each application core's lines separately.
+#[no_mangle]
+pub fn a32_set_core_interrupt_lines(core: u32, irq: bool, fiq: bool) {
+    if crate::aarch64::cpu::cortex_a9() && (core as usize) < crate::isa::core_count() {
+        set_signal(core as usize, irq as u8 | (fiq as u8) << 1);
+        if irq || fiq {
+            crate::aarch64::smp::a32_wake_secondary(core as usize);
+        }
+    }
+}
 fn set_signal(core: usize, value: u8) {
     unsafe {
         let at = crate::parallel::machine(&raw mut SIGNAL)

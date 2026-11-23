@@ -85,6 +85,7 @@ pub const FEATURE_A32: u32 = 1 << 2;
 pub const FEATURE_CORTEX_A8: u32 = 1 << 3;
 pub const FEATURE_ARM1136: u32 = 1 << 4;
 pub const FEATURE_ARM1136_R2: u32 = 1 << 5;
+pub const FEATURE_CORTEX_A9: u32 = 1 << 6;
 static mut FEATURES: u32 = 0;
 
 /// The optional features of the machine's profile: FEATURE_PAN (v2),
@@ -98,7 +99,8 @@ pub fn a64_set_features(mask: u32) {
                 | FEATURE_A32
                 | FEATURE_CORTEX_A8
                 | FEATURE_ARM1136
-                | FEATURE_ARM1136_R2)
+                | FEATURE_ARM1136_R2
+                | FEATURE_CORTEX_A9)
     };
     crate::aarch64::tlb::flush(true);
 }
@@ -106,6 +108,11 @@ pub fn a64_set_features(mask: u32) {
 #[inline(always)]
 pub fn cortex_a8() -> bool {
     unsafe { *crate::parallel::machine(&raw mut FEATURES) & FEATURE_CORTEX_A8 != 0 }
+}
+
+#[inline(always)]
+pub fn cortex_a9() -> bool {
+    unsafe { *crate::parallel::machine(&raw mut FEATURES) & FEATURE_CORTEX_A9 != 0 }
 }
 
 #[inline(always)]
@@ -119,7 +126,7 @@ pub fn arm1136_r2() -> bool {
 }
 
 #[inline(always)]
-pub fn a32_direct_interrupts() -> bool { cortex_a8() || arm1136() }
+pub fn a32_direct_interrupts() -> bool { cortex_a8() || cortex_a9() || arm1136() }
 
 /// Whether the profile has FEAT_PAN
 #[inline(always)]

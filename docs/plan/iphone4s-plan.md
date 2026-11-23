@@ -56,6 +56,10 @@ N90 和 N94 的 6.1.3 共用 build 号。导入器须同时匹配产品型号、
 
 双核小程序能在 AP1 被释放后交换内存数据和中断，两核分别睡眠、唤醒。记录各核计数和寄存器哨兵值，跨复位及快照恢复检查状态归属。N90 的 IOP 用例及旧快照仍能完成一次设备请求。[已有 IOP 同步测试](../../tests/ios/iop-sync.mjs)
 
+原版 N94 设备树列出两枚 Cortex-A9、AIC `0x3F200000`、PMGR `0x3F100000` 及两组 IPI。`make ios-a5-smp-test` 用 A5 的 PMGR 顺序释放 AP1，核对两核的 MPIDR、互发 IPI、AP0 定时器唤醒、AP1 从深度休眠经复位页重启，以及复位、快照前后的寄存器和定时器归属。SMP 寄存器行为参考同系列实机记录。[A5 实机 SMP 记录](https://github.com/rzxvx/Project-Cascadia/blob/main/devices/a5/docs/research/p105-smp-bringup.md) · [S5L8940 K93 实机记录](https://github.com/rzxvx/Project-Cascadia/blob/main/devices/a5/docs/k93-bringup.md)
+
+N90 原版固件的 IOP 同步和休眠测试通过。将修改前的 Wasm 中处于 WFI 的 IOP 状态恢复到新核心后，VIC 中断唤醒了同一个请求，独立寄存器保存区读回预期值。
+
 ## S2　在 A5 上启动 iOS 6.1.3
 
 从 N94 设备树建立 RAM、MMIO、串口、中断控制器、定时器及电源管理映射。为 N94 生成 ARM32 内核入口、boot_args 和设备树交接数据。按驱动启动顺序接通存储控制器、DMA、中断完成和可写介质。复用 N90 的设备实现前，核对 N94 的寄存器语义、页几何和驱动返回值。[现有内核交接](../../src/apple/boot.js) · [N90 设备装配](../../src/apple/s5l8930.js)

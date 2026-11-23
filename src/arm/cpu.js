@@ -59,7 +59,7 @@ import { COMMAND_RELOAD, COMMAND_RESET } from "../parallel/control.js";
 const DEVICE_ORDER = ["pl011", "pl031", "goldfish_fb", "goldfish_events", "goldfish_battery", "goldfish_audio", "goldfish_pipe",
     ...N90_DEVICE_ORDER, "ios_network",
     // Reserved snapshot slots. Keep the Syborg device at its original index.
-    ...Array(28).fill(null), "syborg"];
+    ...Array(28).fill(null), "syborg", "apple_a5_smp"];
 const machine_layout = machine => machine === SYBORG_MACHINE ? SYBORG_LAYOUT_VERSION :
     machine === "ranchu" ? RANCHU_LAYOUT_VERSION : VIRT_LAYOUT_VERSION;
 
@@ -841,6 +841,7 @@ A64CPU.prototype.run_hardware_timers = function(acpi, now)
     if(this.devices.apple_timer) return Math.min(display, this.devices.apple_timer.timer(), this.devices.apple_gpio.timer(now),
         this.devices.apple_accelerometer?.timer(now) ?? 100, this.devices.apple_gyroscope?.timer(now) ?? 100,
         this.devices.apple_compass?.timer(now) ?? 100, this.devices.apple_light_sensor?.timer(now) ?? 100);
+    if(this.devices.apple_a5_smp) return Math.min(display, this.devices.apple_a5_smp.timer());
     const sound = this.virtio_sound ? this.virtio_sound.timer(now) : 100;
     const audio = this.devices["goldfish_audio"] ? this.devices["goldfish_audio"].timer(now) : 100;
     return Math.min(100, display, sound, audio, this.devices["pl031"] ? this.devices["pl031"].timer() : 100);
@@ -1327,7 +1328,8 @@ A64CPU.prototype.validate_state = function(state)
     const profiles = Object.values(this.cpu_type === "arm32" ? ARM32_PROFILES : A64_PROFILES);
     const layout = machine_layout(this.machine_type);
     if(identity[1] !== layout || !profiles.some(p => p[0] === identity[2]) ||
-        (machine === SYBORG_MACHINE) !== (identity[2] === SYBORG_PROFILE.cpu))
+        (machine === SYBORG_MACHINE) !== (identity[2] === SYBORG_PROFILE.cpu) ||
+        (identity[2] === "cortex-a9") !== !!this.devices.apple_a5_smp)
     {
         throw new Error("The snapshot is from " + machine + " layout " + identity[1] + " with CPU profile " + identity[2] +
             "; this machine is layout " + layout + ", " + this.profile);
@@ -1416,6 +1418,7 @@ A64CPU.prototype.set_state = function(state, skip_memory = false)
     if(this.devices.backdoor) this.devices.backdoor.set_state(state[15] || [1, []]);
     this.devices.gles && this.devices.gles.set_state(state[14]);
     this.wm.exports["a64_restored"]();
+    this.devices.apple_a5_smp?.update();
     if(!skip_memory && state[77])
     {
         this.unpack_memory(new Bitmap(state[78].buffer), state[77]);

@@ -1,0 +1,95 @@
+    .syntax unified
+    .arm
+    .text
+    .equ MAILBOX, 0x40030000
+    .equ PMGR, 0x3F100000
+    .equ AIC_LOCAL, 0x3F202000
+
+    .global main
+main:
+    ldr r4, =MAILBOX
+    mov r7, #0xA0
+    mrc p15, 0, r0, c0, c0, 0
+    str r0, [r4]
+    mrc p15, 0, r0, c0, c0, 5
+    str r0, [r4, #4]
+    ldr r0, =vectors
+    mcr p15, 0, r0, c12, c0, 0
+    isb
+    ldr r0, =0x40000000
+    ldr r1, =0xE51FF004  @ ldr pc, [pc, #-4] at the reset alias
+    str r1, [r0]
+    ldr r1, =secondary
+    str r1, [r0, #4]
+    ldr r0, =AIC_LOCAL
+    mov r1, #1
+    str r1, [r0, #0x28]  @ unmask other-core IPI
+    str r1, [r0, #0x10]  @ enable the one-shot timer
+    ldr r1, =24000
+    str r1, [r0, #0x14]
+    cpsie i
+    ldr r0, =PMGR + 0x1000
+    mov r1, #2
+    str r1, [r0, #0x214]
+    str r1, [r0, #0x220]
+0:  wfi
+    b 0b
+
+secondary:
+    ldr r4, =MAILBOX
+    mov r7, #0xB1
+    mrc p15, 0, r0, c0, c0, 5
+    str r0, [r4, #8]
+    ldr r0, [r4, #12]
+    add r0, r0, #1
+    str r0, [r4, #12]
+    ldr r0, =vectors
+    mcr p15, 0, r0, c12, c0, 0
+    isb
+    ldr r0, =AIC_LOCAL
+    mov r1, #1
+    str r1, [r0, #0x28]
+    cpsie i
+    str r1, [r0, #8]  @ send AP0 the shared mailbox notification
+1:  wfe
+    ldr r0, [r4, #32]
+    cmp r0, #0
+    beq 1b
+    mov r7, #0xD1
+    wfi
+    b 1b
+
+    .balign 32
+vectors:
+    b .
+    b .
+    b .
+    b .
+    b .
+    b .
+    b irq
+    b .
+
+irq:
+    ldr r0, =AIC_LOCAL
+    ldr r1, [r0, #4]
+    ldr r2, [r0]
+    cmp r1, #0x70000
+    bhs timer
+    add r3, r4, r2, lsl #2
+    str r1, [r3, #16]
+    mov r1, #1
+    str r1, [r0, #0xC]
+    str r1, [r0, #0x28]
+    cmp r2, #0
+    moveq r1, #2
+    streq r1, [r0, #8]  @ AP0 acknowledges the notification with an IPI
+    sev
+    subs pc, lr, #4
+
+timer:
+    add r3, r4, r2, lsl #2
+    str r1, [r3, #24]
+    mov r1, #1
+    str r1, [r0, #0x18]
+    subs pc, lr, #4
