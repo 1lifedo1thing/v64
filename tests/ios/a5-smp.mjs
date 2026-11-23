@@ -20,8 +20,11 @@ try
     const cpu = vm.v86.cpu, core = cpu.wm.exports;
     cpu.set_profile("cortex-a9");
     assert.ok(core.a64_set_cores(2));
-    const smp = cpu.devices.apple_a5_smp = new A5Smp(cpu);
-    const data = new DataView(cpu.mem8.buffer, cpu.mem8.byteOffset + 0x30000, 36);
+    let iop_irq = false, iop_fiq = false;
+    const smp = cpu.devices.apple_a5_smp = new A5Smp(cpu, {
+        set_interrupts(irq, fiq) { iop_irq = irq; iop_fiq = fiq; },
+    });
+    const data = new DataView(cpu.mem8.buffer, cpu.mem8.byteOffset + 0x30000, 40);
     const mailbox = offset => data.getUint32(offset, true);
     const reg = (n, pe) => cpu.each_core(() => new DataView(cpu.wasm_memory.buffer, cpu.state_base).getUint32(STATE_OFFSETS.x + n * 8, true), pe)[0];
     const run = () => { for(let i = 0; i < 4; i++) cpu.run_machine_core(); };
@@ -35,9 +38,37 @@ try
     cpu.write_blob_physical(new Uint8Array(fs.readFileSync(guest + "guest.bin")), 0x40010000);
     reset();
     assert.equal(reg(7, 1), 0, "secondary is held before the PMGR sequence");
+    assert.equal(smp.read_aic(4), 0x200C0, "AIC reports the two APs, the IOP and 192 lines");
+    smp.write_aic(0x300C, 4);
+    smp.write_aic(0x4180, 8);
+    smp.write_aic(0x4000, 8);
+    assert.equal(iop_irq, true, "IRQ3 is routed to the IOP");
+    assert.deepEqual([smp.event(0), smp.event(1)], [0, 0]);
+    core.a32_iop_select(true);
+    try
+    {
+        assert.equal(smp.read_aic(0x2000), 2, "the IOP's local AIC register resolves to target 2");
+        assert.equal(smp.read_aic(0x2004), 0x10003);
+        assert.equal(iop_irq, false, "taking the event masks IRQ3");
+        smp.write_aic(0x4080, 8);
+        smp.write_aic(0x4180, 8);
+        assert.equal(smp.read_aic(0x2004), 0, "clearing IRQ3 retires the doorbell");
+    }
+    finally { core.a32_iop_select(false); }
+    smp.write_aic(0x511C, 1);
+    assert.equal(iop_fiq, true, "the AP can assert the IOP NMI");
+    core.a32_iop_select(true);
+    try
+    {
+        assert.equal(smp.read_aic(0x2004), 0x70004);
+        smp.write_aic(0x2020, 1);
+        assert.equal(iop_fiq, false, "the IOP can acknowledge its NMI");
+    }
+    finally { core.a32_iop_select(false); }
     run();
     assert.deepEqual([mailbox(0), mailbox(4), mailbox(8), mailbox(12)], [0x410FC090, 0x80000900, 0x80000901, 1]);
     assert.deepEqual([mailbox(16), mailbox(20)], [0x40001, 0x40001], "both cores took the other's IPI");
+    assert.equal(mailbox(36), 0x40002, "self IPI uses bit 31 for unmask and acknowledgement");
     assert.deepEqual([reg(7, 0), reg(7, 1)], [0xA0, 0xB1], "AP register banks are independent");
     core.a64_switch_core(1);
     core.a32_iop_select(true);
@@ -49,7 +80,7 @@ try
     const snapshot = cpu.get_state();
     cpu.clock.set_time(2);
     run();
-    assert.equal(mailbox(24), 0x70001, "AP0's one-shot timer wakes its WFI and takes the IRQ");
+    assert.equal(mailbox(24), 1, "AP0's one-shot timer wakes its WFI and takes the FIQ");
     assert.equal(mailbox(28), 0, "the timer did not interrupt AP1");
     data.setUint32(32, 1, true);
     smp.write_aic(0x5008, 2);
@@ -64,11 +95,29 @@ try
     assert.deepEqual([reg(7, 0), reg(7, 1), mailbox(12), mailbox(24)], [0xA0, 0xB1, 1, 0]);
     cpu.clock.set_time(2);
     run();
-    assert.equal(mailbox(24), 0x70001, "the future AIC deadline survives restore");
+    assert.equal(mailbox(24), 1, "the future AIC deadline survives restore");
     reset();
     assert.equal(reg(7, 1), 0, "machine reset powers off and clears AP1");
     run();
     assert.deepEqual([reg(7, 0), reg(7, 1), mailbox(12)], [0xA0, 0xB1, 1]);
-    console.log("PASS: A5 PMGR release, AP0/AP1 IPI exchange and timer wake, AP1 deep idle, snapshots and reset");
+
+    const iop_code = new Uint32Array(0x68 / 4);
+    iop_code[0] = 0xEA00000E; // reset: b 0x40
+    iop_code[0x18 / 4] = 0xEA000010; // IRQ vector: b 0x60
+    iop_code.set([0xE320F003, 0xF1080080, 0xE320F003], 0x40 / 4); // wfi; cpsie i; wfi
+    iop_code.set([0xE3A070C9, 0xEAFFFFFE], 0x60 / 4); // mov r7, #0xC9; b .
+    cpu.write_blob_physical(new Uint8Array(iop_code.buffer), 0x40040000);
+    assert.ok(core.a32_iop_remap(0x40040000, 4096));
+    core.a32_iop_reset();
+    assert.equal(core.a32_iop_slice(16, false, false), 0, "the IOP waits with IRQ masked");
+    core.a32_iop_slice(16, true, false);
+    core.a32_iop_select(true);
+    try
+    {
+        assert.equal(iop_regs.getUint32(STATE_OFFSETS.x + 7 * 8, true), 0xC9,
+            "a pending IRQ is taken immediately after the IOP unmasks it");
+    }
+    finally { core.a32_iop_select(false); }
+    console.log("PASS: A5 PMGR release, AP0/AP1 IPI and timer wake, IOP interrupt routing and delivery, AP1 deep idle, snapshots and reset");
 }
 finally { await vm.destroy(); }

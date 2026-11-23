@@ -156,8 +156,6 @@ export function check_machine_options(options)
             "\"generic-arm64-compat32\" (\"v3\"), \"generic-arm64-v1.1\", \"generic-arm64-v1\"");
     }
     const cpu_profile = options["cpu_profile"];
-    if(options["machine_type"] === "s5l8940" || cpu_profile === "cortex-a9")
-        throw new Error("The iPhone 4s firmware can be prepared and saved. A5 boot is still in development.");
     if(cpu_profile !== undefined && !Object.prototype.hasOwnProperty.call(CPU_PROFILES, cpu_profile))
     {
         throw new Error("Unknown cpu_profile " + JSON.stringify(cpu_profile) + "; supported: " +
@@ -179,7 +177,7 @@ export function check_machine_options(options)
     }
     const arm = is_arm(cpu_type);
     const machine_type = options["machine_type"] === undefined ?
-        (cpu_profile === "cortex-a8" ? "s5l8930" :
+        (cpu_profile === "cortex-a8" ? "s5l8930" : cpu_profile === "cortex-a9" ? "s5l8940" :
             cpu_profile === SYBORG_PROFILE.cpu ? SYBORG_MACHINE : arm ? "virt" : "i440fx") : options["machine_type"];
     if(!MACHINE_TYPES.includes(machine_type))
     {
@@ -215,23 +213,26 @@ export function check_machine_options(options)
             (arm ? "the ARM CPUs need machine_type \"virt\" (the default with them) or \"ranchu\"" :
                 "the " + machine_type + " machine needs cpu_type \"arm64\" or \"arm32\""));
     }
-    const apple = machine_type === "s5l8930";
+    const n94 = machine_type === "s5l8940";
+    const apple = machine_type === "s5l8930" || n94;
     if((options["ios"] || options["apple_model"] || options["apple_build"]) && !apple) throw new Error("ios, apple_model and apple_build require an iPhone machine");
     if(apple)
     {
-        if(cpu_type !== "arm32" || options["cpu_cores"] !== undefined && options["cpu_cores"] !== 1 ||
+        const model = n94 ? "iPhone4,1" : "iPhone3,1", cores = n94 ? 2 : 1;
+        if(cpu_type !== "arm32" || options["cpu_cores"] !== undefined && options["cpu_cores"] !== cores ||
+            n94 && options["cpu_parallel"] ||
             options["memory_size"] !== undefined && options["memory_size"] !== 512 * 1048576)
         {
-            throw new Error("iPhone3,1 requires one ARM32 core and 512 MiB RAM");
+            throw new Error(`${model} requires ${cores} cooperative ARM32 core(s) and 512 MiB RAM`);
         }
-        if(options["apple_model"] !== undefined && options["apple_model"] !== "iPhone3,1") throw new Error("expected apple_model iPhone3,1");
-        if(options["apple_build"] !== undefined && options["apple_build"] !== "10B329") throw new Error("expected apple_build 10B329 for iPhone3,1");
+        if(options["apple_model"] !== undefined && options["apple_model"] !== model) throw new Error(`expected apple_model ${model}`);
+        if(options["apple_build"] !== undefined && options["apple_build"] !== "10B329") throw new Error(`expected apple_build 10B329 for ${model}`);
         for(const name of APPLE_UNAVAILABLE)
         {
-            if(options[name]) throw new Error(name + " is not available on s5l8930");
+            if(options[name]) throw new Error(name + " is not available on " + machine_type);
         }
         if(options["graphics_adapter"] && options["graphics_adapter"] !== "none" ||
-            options["net_device"] && options["net_device"]["type"] !== "none") throw new Error("s5l8930 requires graphics and network adapters set to none");
+            options["net_device"] && options["net_device"]["type"] !== "none") throw new Error(machine_type + " requires graphics and network adapters set to none");
     }
     const syborg = machine_type === SYBORG_MACHINE;
     if(options["symbian"] !== undefined && !syborg) throw new Error("symbian requires machine_type " + SYBORG_MACHINE);
@@ -272,7 +273,7 @@ export function check_machine_options(options)
             }
         }
     }
-    const profile = cpu_profile === undefined ? (apple ? "cortex-a8" : syborg ? SYBORG_PROFILE.cpu : DEFAULT_CPU_PROFILES[cpu_type]) : cpu_profile;
+    const profile = cpu_profile === undefined ? (n94 ? "cortex-a9" : apple ? "cortex-a8" : syborg ? SYBORG_PROFILE.cpu : DEFAULT_CPU_PROFILES[cpu_type]) : cpu_profile;
     const only = MACHINE_CPU_PROFILES[machine_type] && MACHINE_CPU_PROFILES[machine_type][cpu_type];
     if(only && !only.includes(profile))
     {

@@ -1,6 +1,7 @@
 // Inspect the published file independently of the builder's offset, page
 // decoding and checksum helpers. No Apple firmware required.
 import { AppleNAND, NAND_BYTES, NAND_DATA, NAND_PAGE, NAND_SLOT } from "../../src/apple/nand.js";
+import { N94_PPN, PPN_PAGE, PPN_DATA, PPN_SLOT, ppn_offset } from "../../src/apple/ppn_geometry.js";
 import { crc32 } from "node:zlib";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -214,3 +215,50 @@ await second;
 assert.equal((await qread())[0], 0);
 assert.equal(queuedCPU.snapshot_io_pending, 0);
 console.log("PASS: verify reads and subsequent programs cannot pass a pending program on their chip");
+
+const ppn_dir = fs.mkdtempSync(path.join(os.tmpdir(), "v86-ppn-"));
+const ppn_image = path.join(ppn_dir, "ppn.img");
+const ppn_row = 0x80523;
+const ppn_page = new Uint8Array(PPN_PAGE).fill(255);
+ppn_page.set([0x12, 0x34, 0x56], 16);
+ppn_page.set([0x67, 0x89], PPN_DATA + 60);
+const ppn_medium = fd => new AppleNAND({}, {
+    byteLength: N94_PPN.bytes,
+    get(at, length, done) { done(read_bytes(fd, at, length)); },
+    set(at, bytes, done) { assert.equal(fs.writeSync(fd, bytes, 0, bytes.length, at), bytes.length); done(); },
+}, N94_PPN);
+function read_bytes(fd, at, length)
+{
+    const bytes = new Uint8Array(length);
+    assert.equal(fs.readSync(fd, bytes, 0, length, at), length);
+    return bytes;
+}
+try
+{
+    let fd = fs.openSync(ppn_image, "wx+");
+    try
+    {
+        fs.ftruncateSync(fd, N94_PPN.bytes);
+        const nand = ppn_medium(fd);
+        await new Promise((ok, fail) => nand.program(1, 0, ppn_row, ppn_page, ok, fail));
+        await new Promise((ok, fail) => nand.program(1, 0, ppn_row + 256, ppn_page, ok, fail));
+        const slot = read_bytes(fd, ppn_offset(1, 0, ppn_row), PPN_SLOT);
+        assert.deepEqual(slot.subarray(0, PPN_PAGE), ppn_page.map(byte => ~byte));
+    }
+    finally { fs.closeSync(fd); }
+    fd = fs.openSync(ppn_image, "r+");
+    try
+    {
+        const nand = ppn_medium(fd);
+        const read_ppn = (bus, row) => new Promise((ok, fail) => nand.read(bus, 0, row, ok, fail));
+        assert.deepEqual(await read_ppn(1, ppn_row | 0x800000), ppn_page);
+        assert.ok((await read_ppn(0, ppn_row)).every(byte => byte === 255));
+        await new Promise((ok, fail) => nand.erase(1, 0, ppn_row, ok, fail));
+        assert.ok((await read_ppn(1, ppn_row)).every(byte => byte === 255));
+        assert.deepEqual(await read_ppn(1, ppn_row + 256), ppn_page);
+        await assert.rejects(read_ppn(1, 0x900000), /outside medium/);
+    }
+    finally { fs.closeSync(fd); }
+}
+finally { fs.rmSync(ppn_dir, { recursive: true, force: true }); }
+console.log("PASS: two-bus PPN pages survive reopening, including metadata, SLC addressing and isolated erase");

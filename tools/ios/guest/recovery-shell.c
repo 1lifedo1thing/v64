@@ -1,4 +1,4 @@
-// Minimal PID 1 for the private N90 restore ramdisk. Darwin ARM EABI system
+// Minimal PID 1 for the local iOS 6 restore ramdisk. Darwin ARM EABI system
 // calls only: the executable starts before dyld or libSystem is available.
 typedef unsigned int u32;
 typedef __UINTPTR_TYPE__ word;
@@ -244,6 +244,9 @@ static int gles_pattern(int conn)
 }
 #endif
 
+#if defined(N94_TEST_RESTORE) || defined(N94_TEST_DATA)
+#include "n94-storage.h"
+#else
 #ifdef __thumb__
 // LC_UNIXTHREAD starts this SDK-free executable in ARM state on iOS 6.
 __attribute__((target("arm"), naked, noreturn)) void start(void)
@@ -304,3 +307,4 @@ __attribute__((noreturn)) void start(void)
         else if(n) put("commands: uname -a, sysctl hw\n");
     }
 }
+#endif

@@ -24,30 +24,33 @@ export function data_capacity(systemSize)
     return (CHUNKS - 9 - Math.ceil(systemSize / CHUNK)) * CHUNK;
 }
 
-function lwvm_header(dataStart)
+export function lwvm_header(dataStart, mediaSize = MEDIA_SIZE, board = "N90")
 {
+    const chunk = 2 ** Math.ceil(Math.log2(mediaSize / 1024));
+    const chunks = Math.floor(mediaSize / chunk);
     const h = new Uint8Array(NAND_DATA);
     h.set(from_hex("6a9088cf8afd630ae351e24887e0b98b"));
-    h.set(from_hex("4e39304c77564d000000000000000001"), 16);
-    view(h).setBigUint64(32, BigInt(MEDIA_SIZE), true);
+    h.set(new TextEncoder().encode(board + "LwVM"), 16);
+    h[31] = 1;
+    view(h).setBigUint64(32, BigInt(mediaSize), true);
     view(h).setUint32(40, 2, true);
-    const partitions = [[1, dataStart, "System"], [dataStart, CHUNKS - 8, "Data"]];
+    const partitions = [[1, dataStart, "System"], [dataStart, chunks - 8, "Data"]];
     for(const [n, [begin, end, name]] of partitions.entries())
     {
         const at = 512 + n * 128;
         h.set(from_hex("48465300000011aaaa1100306543ecac"), at);
         h.set(h.subarray(16, 32), at + 16);
         h[at + 31] = n + 2;
-        view(h).setBigUint64(at + 32, BigInt(begin * CHUNK), true);
-        view(h).setBigUint64(at + 40, BigInt(end * CHUNK), true);
+        view(h).setBigUint64(at + 32, BigInt(begin * chunk), true);
+        view(h).setBigUint64(at + 40, BigInt(end * chunk), true);
         for(let i = 0; i < name.length; i++) view(h).setUint16(at + 56 + 2 * i, name.charCodeAt(i), true);
     }
     for(let i = 0; i < 1024; i++)
     {
-        let tag = i >= CHUNKS ? 0xF3FF : 0xF111;
+        let tag = i >= chunks ? 0xF3FF : 0xF111;
         if(!i) tag = 0xF000;
         else if(i < dataStart) tag = i - 1;
-        else if(i < CHUNKS - 8) tag = 0x1000 + i - dataStart;
+        else if(i < chunks - 8) tag = 0x1000 + i - dataStart;
         view(h).setUint16(2048 + i * 2, tag, true);
     }
     view(h).setUint32(44, crc32(h.subarray(0, 4096)), true);

@@ -41,6 +41,7 @@ static mut SAVED: [Saved; MAX_CORES] = [const { Saved([0; STATE_BYTES]) }; MAX_C
 pub const IOP_CONTEXT: usize = MAX_CORES - 1;
 static mut IOP_SAVED: Saved = Saved([0; STATE_BYTES]);
 static mut IOP_RETURN_CORE: usize = 0;
+static mut IOP_INTERRUPT_LINES: (bool, bool) = (false, false);
 /// Events for cores that are not running (SEV, the event stream, a cleared
 /// reservation): their event register is set when they run next
 static mut EVENTS: u32 = 0;
@@ -216,6 +217,11 @@ pub fn a32_iop_wake_pending(irq: bool, fiq: bool) -> bool {
 }
 
 #[no_mangle]
+pub fn a32_set_iop_interrupt_lines(irq: bool, fiq: bool) {
+    unsafe { IOP_INTERRUPT_LINES = (irq, fiq) };
+}
+
+#[no_mangle]
 pub fn a32_iop_slice(budget: u32, irq: bool, fiq: bool) -> bool {
     use crate::aarch64::jit::pages::{self, Ran};
     let kind = unsafe { *field(IOP_CONTEXT, waiting) };
@@ -224,15 +230,21 @@ pub fn a32_iop_slice(budget: u32, irq: bool, fiq: bool) -> bool {
     }
     a32_iop_select(true);
     end_wait();
-    if fiq && cpu::get_pstate() & cpu::PSTATE_F == 0 {
-        crate::aarch64::a32_system::take_interrupt(true);
-    }
-    else if irq && cpu::get_pstate() & cpu::PSTATE_I == 0 {
-        crate::aarch64::a32_system::take_interrupt(false);
-    }
+    a32_set_iop_interrupt_lines(irq, fiq);
     let mut executed = 0;
     let mut boundary = true;
     while executed < budget {
+        // Native firmware can return from WFI with IRQ masked, then unmask
+        // and wait again within this slice. MMIO acknowledgements update
+        // these lines before execution resumes.
+        let (irq, fiq) = unsafe { IOP_INTERRUPT_LINES };
+        let state = cpu::get_pstate();
+        if fiq && state & cpu::PSTATE_F == 0 || irq && state & cpu::PSTATE_I == 0 {
+            crate::aarch64::a32_system::take_interrupt(fiq && state & cpu::PSTATE_F == 0);
+            executed += 1;
+            boundary = true;
+            continue;
+        }
         let flow = if boundary && unsafe { pages::ENABLED } {
             match pages::run(budget - executed) {
                 Ran::Native {
@@ -263,6 +275,11 @@ pub fn a32_iop_slice(budget: u32, irq: bool, fiq: bool) -> bool {
         }
         match flow {
             Flow::Wait(kind) => {
+                let (irq, fiq) = unsafe { IOP_INTERRUPT_LINES };
+                if kind == 1 && (irq || fiq) {
+                    boundary = true;
+                    continue;
+                }
                 unsafe { *waiting = kind };
                 break;
             },

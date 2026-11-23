@@ -2,7 +2,7 @@
 
 下一条 iOS 主线选 iPhone 4s（`iPhone4,1`，N94AP）。目标是在浏览器中从持久磁盘冷启动 iOS 9，到达可触控的 SpringBoard，安装本地 32 位应用，并在完全关机后读回应用存档。先在同一块 A5 虚拟板上启动 iOS 6.1.3，用它定位从 A4 换到 A5 带来的问题。同期可独立推进 [iPhone 5s 的 ARM64 启动验证](iphone5s-plan.md)。
 
-截至 2026-11-22，本计划按仓库提交 `d11fb9570` 核对。已有的桌面、IPA 安装和游戏存档验收来自 iPhone 4（N90）上的 iOS 6.1.3。以下 N94 里程碑均待实施，两份 4s 固件均待实际引导。[现有 iOS 使用说明](../ios.md) · [iPhone 4 验收记录](iphone4-plan.md)
+截至 2026-11-23，N94 的 S0–S2 已按下文验收，13G37 固件已准备。现有桌面、IPA 安装和游戏存档验收来自 iPhone 4（N90）上的 iOS 6.1.3。[现有 iOS 使用说明](../ios.md) · [iPhone 4 验收记录](iphone4-plan.md)
 
 ## 固件与机器配置
 
@@ -67,6 +67,20 @@ N90 原版固件的 IOP 同步和休眠测试通过。将修改前的 Wasm 中�
 **通过条件**
 
 4s 的 10B329 串口输出 XNU 启动记录，内核识别并调度两个应用核，从模拟介质挂载系统卷，启动 `launchd`，由客体程序在数据卷写入并重开一个文件。保存板号、挂载信息和首次失败的 PC、设备地址或等待事件。到此即可切换到 iOS 9。
+
+**当前实测**　原版 N94 10B329 内核通过 corecrypto 自检。AP0 向 PMGR 的 `0x3F101214` 和 `0x3F101220` 写入 `2` 后，AP1 执行原版内核，通过 `0x3FD01020` 和 `0x3FD01120` 完成缓存控制配置，两核进入调度。递减定时器在 N94 上走 FIQ。AIC 自中断通过 `0x3F202004` 返回 `0x40002`，由 XNU 写 `0x80000000` 确认。
+
+原版 10B329 内置 IOP 固件通过 AIC 软件中断 3 接收 AP 门铃，并通过软件中断 2 通知 AP。DWI 启动后，`AppleIOPFMI` 完成两路 FMI 的芯片 ID、固件版本和设备参数交换。测试配置使用两颗空白的虚拟 PPN 芯片。原版 IOP 从两路控制器读取启动页，XNU 的分区探测报告 `no partition table found`。此时两个 AP 在 `0x80087150` 等待，IOP 在 `0x81c` 等待。实机的两路芯片位置为 FMI0:CE0 和 FMI1:CE8。[N94 实机串口记录](https://github.com/kurtbain250/DCSD-UART/blob/master/iOS%207.1%20-%206.1.3%20iPhone%204S%20Restore%20iBoot%20%2B%20iBEC%20UART)
+
+在虚拟 PPN 的启动页提供一份测试分区表后，原版 `IOFlashPartitionScheme` 识别了 Filesystem 分区，`AppleSwissPPNFTL` 启动并通过 `FIL_Init`。首次空盘启动在 `WMR_Start` 查找类型为 `0xC101` 的特殊块并报告 `No signature found`。
+
+原版格式化通过 PPN 页读、写、擦除和多页地址列表 DMA，完成 VFL 与 FTL 格式化并写入签名。冷启动重新打开稀疏盘后，串口报告 `VFL_Open [OK]` 和 `FTL_Open [OK]`。早期测试表将 Effaceable 区映射到含分区表的擦除块，首次初始化覆盖了 Grdn 副本。后续冷启动实测将 Effaceable 与 NVRAM 映射到单独的物理块。恢复 ramdisk 实测报告 `BSD root: md0` 与 `launchd[1] has started up`。
+
+双核恢复环境打开了 `/dev/rdisk0`，通过原版 FTL 写入 LwVM 表和系统卷测试块。提前关闭 VM 后，冷启动在 `0x80C03167` 遇到 SFTL 上下文断言。改为让原版 XNU 关机后重开同一稀疏盘，串口通过 `FTL_Open [OK]`，LwVM 识别两个分区。整盘冷启动还揭示了部分页读的列地址问题。原版 IOP 用高 16 位指定列起点，低 16 位指定传输长度，两者都按 4096 B 数据与 16 B OOB 的交织布局计数。修正后，同一块已写好的整盘通过了原版 FTL 与 LwVM 探测。原版 10B329 以 `disk0s1s1` 挂载系统卷并运行该卷的 `launchd`，串口确认 PID 1。客体分别读取 `disk0s1s1` 和 `disk0s1s2` 的 HFSX 卷头。以同一恢复后介质启动诊断客体，用原版内核将 `disk0s1s2` 挂到 `/mnt2`，写入 `v86-s2-check`，执行 `fsync` 和 `close`，重开并逐字节核对负载。整盘写入使用 16 KiB 单次传输。1 MiB 写入触发了原版 IOP 的 `fmiss_ppn_write_multi` 页数限制。
+
+本机用 `N94_PPN_PROBE=partition N94_PROGRESS=1 N94_IDLE_WAIT_MS=80000 node tests/ios/n94-boot.mjs build/iphone4s/10B329-boot.img` 复现双核、PPN 初始化和分区探测。设置 `N94_RAW_NAND` 指向本地稀疏盘。首次格式化同时设置 `N94_CREATE_NAND=1`、`N94_PPN_PROBE=format`、`N94_SLICES=380000` 和 `N94_IDLE_WAIT_MS=480000`。`N94_CREATE_NAND` 只创建新文件。冷启动复用同一路径，并使用 `N94_EXPECT_SERIAL='FTL_Open    [OK]'` 验证原版驱动重新打开介质。可选第二个参数 `build/iphone4s/n94-10B329/restore.dmg` 用于恢复 ramdisk 诊断。
+
+生成安装用恢复 ramdisk 时，用 `sh tools/ios/guest/build-shell.sh build/iphone4s/native-restore-shell --n94-restore` 构建客体程序，再用 `node tools/ios/recovery-ramdisk.mjs build/iphone4s/n94-10B329/restore.dmg build/iphone4s/native-restore-shell/recovery-shell build/iphone4s/n94-restore.dmg` 生成本地测试副本。对已格式化的稀疏盘，以该 ramdisk 作为第二个参数启动，并设置 `N94_RESTORE=volumes`、`N94_SLICES=2000000` 与 `N94_IDLE_WAIT_MS=1200000`。测试等待原版内核关机，随后卸下 ramdisk，用同一盘冷启动并设置 `N94_EXPECT_SERIAL='launchd[1] has started up'`。以 `--n94-data` 构建的恢复程序可挂载 Data 卷并检查文件往返，验收标记为 `N94 Data volume write, fsync, close and reopen passed`。
 
 ## S3　在同一块板上运行 iOS 9 用户空间
 

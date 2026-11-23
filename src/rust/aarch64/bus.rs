@@ -111,13 +111,12 @@ static mut BUS: AddressSpace = AddressSpace {
 };
 /// Guest memory's base in the Wasm memory (crate::aarch64::root's Env.mem8)
 pub static mut MEM8: *mut u8 = std::ptr::null_mut();
-// The N90 IO processor's low local address window aliases a section of
-// AP DRAM. Accesses to the same low address on the application CPU still
-// see its reset vectors. This is configured only for the single-core A4.
+// The Apple IOP's low local address window aliases a section of AP DRAM.
+// The application cores keep their own low reset vectors.
 static mut IOP_BASE: u32 = 0;
 static mut IOP_SIZE: u32 = 0;
 
-/// The A4's separate ARM7 bank is executing its remapped firmware.
+/// The separate Apple IOP context is executing its remapped firmware.
 #[inline(always)]
 pub fn iop_active() -> bool {
     crate::isa::current_core() == crate::aarch64::smp::IOP_CONTEXT && unsafe { IOP_SIZE != 0 }
@@ -125,7 +124,7 @@ pub fn iop_active() -> bool {
 
 #[no_mangle]
 pub fn a32_iop_remap(base: u32, size: u32) -> bool {
-    let offset = (base as u64).wrapping_sub(RAM_BASE);
+    let offset = (base as u64).wrapping_sub(bus().ram_base());
     if !crate::aarch64::smp::has_iop_context()
         || size != 0
             && (base & 4095 != 0
@@ -195,7 +194,7 @@ impl AddressSpace {
             };
         }
         // The A5 secondary core leaves reset at the low alias of the first DRAM page.
-        if pa < 4096 && crate::aarch64::cpu::cortex_a9() {
+        if pa < 4096 && crate::aarch64::cpu::cortex_a9() && !iop_active() {
             return Lookup::Ram { backing: pa as u32, code_key: 0, writable: true };
         }
         if iop_active() {

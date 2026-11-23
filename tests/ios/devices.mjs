@@ -505,6 +505,181 @@ seq.write(0x10, 4, 9);
 assert.equal(fifo.read(0x14), 0xFFFFFFFF);
 console.log("PASS: H2FMI chip select, READ ID, absent CE and completion acknowledgement");
 
+let ppn_irq = false;
+const ppn = new AppleH2FMI(cpu, 0x31200000, 0, null, level => ppn_irq = level, null, null, true);
+const ppn_ids = new Uint8Array(256);
+ppn_ids.set([0x98, 0, 4, 0x16, 0x14, 1]);
+ppn.configure(ppn_ids, 0);
+const ppn_fifo = ports.get(0x31200000), ppn_seq = ports.get(0x31240000);
+const ppn_write = (offset, value) => ppn_seq.write(offset, 4, value);
+const ppn_cmd = (command, control) => {
+    ppn_write(0x14, command);
+    ppn_write(0x10, control);
+    assert.equal(ppn_seq.read(0x44) & control, control);
+    ppn_write(0x44, control);
+};
+ppn_write(0xC, 1);
+ppn_write(0x18, 0x30);
+ppn_cmd(0x90, 9);
+ppn_fifo.write(0x34, 4, 0x801);
+ppn_fifo.write(4, 4, 3);
+assert.equal(ppn_fifo.read(0x1C), 0x18);
+assert.equal(ppn_fifo.read(0x14), 0x16040098);
+const ppn_read_state = ppn.get_state();
+assert.equal(ppn_fifo.read(0x14) & 0xFFFF, 0x0114);
+assert.equal(ppn_fifo.read(0x1C), 0);
+ppn.set_state(ppn_read_state);
+assert.equal(ppn_fifo.read(0x14) & 0xFFFF, 0x0114);
+ppn_write(0x18, 0);
+ppn_cmd(0x9792, 0xB);
+ppn_cmd(0x7D77, 3);
+ppn_fifo.write(0x10, 4, 0x100);
+ppn_write(0x40, 0x20);
+ppn_write(0x10, 0x50);
+assert.equal(ppn_seq.read(0x48), 0x40);
+assert.equal(ppn_irq, true);
+ppn_write(0x44, 0x20);
+assert.equal(ppn_irq, false);
+ppn_cmd(0x7A, 1);
+ppn_fifo.write(0x34, 4, 0x20001);
+ppn_fifo.write(4, 4, 3);
+const params = Uint32Array.from({ length: 128 }, () => ppn_fifo.read(0x14));
+assert.deepEqual(Array.from(params.slice(4, 14)), [2, 4, 1064, 11, 256, 128, 8, 1, 2, 16448]);
+assert.equal(ppn_fifo.read(0x1C), 0);
+let complete_ppn_read;
+ppn.nand = { read(bus, ce, row, done) {
+    assert.deepEqual([bus, ce, row], [0, 0, 0x840123]);
+    complete_ppn_read = done;
+} };
+ppn_write(0x18, 0x840123);
+ppn_write(0x20, 2);
+ppn_cmd(0x370A, 0xB);
+ppn_cmd(0x7D77, 3);
+ppn_write(0x10, 0x50);
+assert.equal(ppn_irq, false, "status remains busy until the backing read completes");
+complete_ppn_read(new Uint8Array([0x6E, 0x64, 0x72, 0x47]));
+assert.equal(ppn_irq, true);
+ppn_write(0x44, 0x20);
+ppn_cmd(0x7A, 1);
+ppn_fifo.write(0x34, 4, 0x401);
+ppn_fifo.write(4, 4, 3);
+assert.equal(ppn_fifo.read(0x14), 0x4772646E);
+console.log("PASS: A5 PPN chip ID, status interrupt, parameters, FIFO snapshot and asynchronous boot-page read");
+
+{
+    let address_dma;
+    const ppn_dma = { ports: new Map(), transfer(port, bytes, to_ram) {
+        if(to_ram) dma_reads.push([port, bytes.slice()]);
+        else if(bytes.length === 8) { address_dma = bytes; bytes.set([0x23, 1, 4, 0, 0x24, 1, 4, 0]); }
+        else bytes.fill(port === 0x31300014 ? 0xA5 : 0x3C);
+        return 0;
+    } };
+    const dma_reads = [];
+    let programmed, complete_program, complete_page;
+    const ppn_storage = {
+        read(bus, ce, row, done) {
+            assert.deepEqual([bus, ce, row], [1, 0, 0x840123]);
+            complete_page = done;
+        },
+        program(bus, ce, row, page, done) {
+            assert.deepEqual([bus, ce, row], [1, 0, 0x40123]);
+            programmed = page;
+            complete_program = done;
+        },
+    };
+    const ppn_macro = new AppleH2FMI(cpu, 0x31300000, 1, ppn_storage, undefined, ppn_dma, null, true);
+    ppn_ids.set(ppn_ids.subarray(0, 8), 128);
+    ppn_macro.configure(ppn_ids, 1);
+    const macro = (offset, value) => ppn_macro.write(0x3000 + offset, value);
+    const issue_macro = command => macro(0, command);
+    ppn_macro.write(0x4018, 0x08000079);
+    ppn_macro.write(0x402C, 0x10040020);
+    ppn_macro.write(0x405C, 0x10040018);
+    issue_macro(0x09000001);
+    macro(0x14, 0x40123);
+    macro(0x14, 0x8A);
+    issue_macro(0x11001709);
+    for(let sector = 0; sector < 4; sector++) issue_macro(0x0B000000);
+    issue_macro(0x08000017);
+    issue_macro(0x11000605);
+    assert.equal(ppn_macro.read(0x3020), 0, "program status waits for the medium");
+    assert.equal(programmed.length, 16448);
+    assert.ok(programmed.subarray(0, 16384).every(byte => byte === 0xA5));
+    assert.ok(programmed.subarray(16384).every(byte => byte === 0x3C));
+    complete_program();
+    assert.equal(ppn_macro.read(0x3020), 1);
+    assert.equal(ppn_macro.read(0x1048), 0x40);
+    macro(0x20, 1);
+    for(const value of [6, 0x4040, 0x840123, 0x370A]) macro(0x14, value);
+    issue_macro(0x11000B0C);
+    issue_macro(0x11000605);
+    assert.equal(ppn_macro.read(0x3020), 0, "macro waits for the pending page");
+    complete_page(programmed);
+    assert.equal(ppn_macro.read(0x3020), 1);
+    issue_macro(0x0800007A);
+    for(let sector = 0; sector < 4; sector++) issue_macro(0x0B000000);
+    assert.deepEqual(dma_reads, [[0x31300014, programmed.slice(0, 16384)], [0x31300018, programmed.slice(16384)]]);
+    macro(0x20, 1);
+
+    // A 0x1010 column starts after the first 4 KiB sector and its 16 B OOB.
+    // The single-sector DMA must return both parts from the second sector.
+    const distinct = programmed.slice();
+    distinct.fill(0x5B, 4096, 8192);
+    distinct.fill(0x69, 16400, 16416);
+    for(const value of [6, 0x10101010, 0x840123, 0x370A]) macro(0x14, value);
+    issue_macro(0x11000B0C);
+    issue_macro(0x11000605);
+    complete_page(distinct);
+    assert.equal(ppn_macro.read(0x3020), 1);
+    ppn_macro.set_state(ppn_macro.get_state());
+    issue_macro(0x0800007A);
+    issue_macro(0x0B000000);
+    assert.deepEqual(dma_reads.slice(2), [[0x31300014, distinct.slice(4096, 8192)],
+        [0x31300018, distinct.slice(16400, 16416)]]);
+    macro(0x20, 1);
+    ppn_macro.write(0x4080, 0x0F040014);
+    ppn_macro.write(0x4084, 0xB0);
+    macro(0x14, 0x287);
+    issue_macro(0x1100200C);
+    issue_macro(0x0F000034);
+    issue_macro(0x801);
+    issue_macro(0x10000004);
+    macro(0x14, 0x1104);
+    assert.equal(ppn_macro.read(0x34), 0x801);
+    assert.equal(ppn_macro.read(4), 0x1104);
+    ppn_macro.set_state(ppn_macro.get_state());
+    issue_macro(0x0B000000);
+    issue_macro(0x080000B8);
+    issue_macro(0x11000605);
+    assert.deepEqual(Array.from(address_dma), [0x23, 1, 4, 0, 0x24, 1, 4, 0]);
+    assert.equal(ppn_macro.read(0x3020), 1);
+    assert.equal(ppn_macro.read(0x1048), 0x40);
+
+    let boot_page;
+    ppn_macro.nand = { program(bus, ce, row, bytes, done) {
+        assert.deepEqual([bus, ce, row], [1, 0, 0x800410]);
+        boot_page = bytes;
+        done();
+    } };
+    ppn_macro.write(0x1018, 0x800410);
+    ppn_macro.write(0x1014, 0x8A);
+    ppn_macro.write(0x1010, 9);
+    assert.equal(ppn_macro.read(0x1044) & 9, 9);
+    ppn_macro.write(0, 0xF5);
+    ppn_macro.write(0x34, 0x20001);
+    for(let sector = 0; sector < 3; sector++)
+    {
+        ppn_macro.write(4, 5);
+        assert.equal(ppn_macro.read(0xC) & 2, 2);
+        ppn_macro.write(0xC, 2);
+    }
+    ppn_macro.write(0x1014, 0x17);
+    ppn_macro.write(0x1010, 1);
+    assert.ok(boot_page.subarray(0, 1536).every(byte => byte === 0xA5));
+    assert.ok(boot_page.subarray(1536).every(byte => byte === 255));
+    console.log("PASS: A5 per-page DMA, deferred program status and separate PPN data and metadata");
+}
+
 let presented, displayUpdates = 0;
 const frameBytes = 640 * 960 * 4, displayRAM = new Uint8Array(frameBytes * 2);
 cpu.mem8 = displayRAM;

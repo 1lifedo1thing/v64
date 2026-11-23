@@ -1,26 +1,26 @@
-// S5L8930 channel DMA. Bank zero contains two 32-bit channel-enable masks.
-// Channels 1..37 have configuration and descriptor registers on a 4 KiB
-// stride. At S1 the driver resets and disables them during its probe.
+// Apple channel DMA. Bank zero contains two 32-bit channel-enable masks.
+// Each channel has configuration and descriptor registers on a 4 KiB stride.
 import { AES } from "../ios/crypto.js";
 import { N90_UID } from "./uid.js";
 
 export class AppleCDMA
 {
-    constructor(cpu, signal = (n, level) => {})
+    constructor(cpu, signal = (n, level) => {}, { base = 0x87000000, channels = 37, uid = N90_UID } = {})
     {
         this.cpu = cpu;
         this.signal = signal;
+        this.uid = uid;
         this.ports = new Map();
         this.enabled = new Uint32Array(2);
-        this.channel = new Uint32Array(38 * 8);
+        this.channel = new Uint32Array((channels + 1) * 8);
         this.progress = new Map();
         this.aes = new Uint32Array(0x9000 / 4);
-        cpu.io.register_mmio(0x87800000, 0x9000, {
+        cpu.io.register_mmio(base + 0x800000, 0x9000, {
             name: "cdma-aes",
             read: offset => this.aes[offset >>> 2],
             write: (offset, width, value) => { this.aes[offset >>> 2] = Number(value); },
         });
-        cpu.io.register_mmio(0x87000000, 0x26000, {
+        cpu.io.register_mmio(base, (channels + 1) * 0x1000, {
             name: "cdma",
             read: offset => this.read(offset),
             write: (offset, width, value) => this.write(offset, Number(value)),
@@ -86,7 +86,7 @@ export class AppleCDMA
         const keyLength = 16 + (config >>> 18 & 3) * 8;
         const source = this.descriptors(src), destination = this.descriptors(dst);
         const keySlot = config >>> 20 & 31;
-        const key = keySlot === 0 && keyLength === 16 ? N90_UID : keySlot === 1 && keyLength <= 32 ?
+        const key = keySlot === 0 && keyLength === 16 ? this.uid : keySlot === 1 && keyLength <= 32 ?
             this.aes_bytes(context + 8, keyLength) : null;
         const valid = key && (mode === 2 || mode === 3) && (config >>> 8 & 255) === 1 &&
             count === this.channel[dst + 3] && !(count & 15) && source && destination;
@@ -151,7 +151,7 @@ export class AppleCDMA
     transfer(port, bytes, to_ram)
     {
         let result = null;
-        for(let n = 1; n < 38; n++)
+        for(let n = 1; n < this.channel.length / 8; n++)
         {
             const i = n * 8;
             if(!(this.channel[i] & 1) || this.channel[i + 2] !== port) continue;

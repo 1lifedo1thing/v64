@@ -1,0 +1,130 @@
+// Direct XNU handoff for the N94 10B329 diagnostic board.
+import { CPU_TYPE_ARM, macho_parse } from "./macho.js";
+import { dt_parse, dt_serialize, dt_find, dt_name, dt_property, dt_strings, dt_set } from "./devicetree.js";
+import { PPN_CAUS, PPN_BLOCKS_PER_CAU, PPN_DATA, PPN_META, PPN_MLC_PAGES, PPN_SLC_PAGES } from "./ppn_geometry.js";
+
+export const N94_RAM_BASE = 0x80000000;
+const KERNEL_VIRT_BASE = 0x80000000;
+const DISPLAY = { width: 640, height: 960, stride: 640 * 4 };
+const align = (n, unit) => Math.ceil(n / unit) * unit;
+const encode = text => new TextEncoder().encode(text);
+
+function cells(...values)
+{
+    const bytes = new Uint8Array(values.length * 4), view = new DataView(bytes.buffer);
+    values.forEach((value, index) => view.setUint32(index * 4, value, true));
+    return bytes;
+}
+
+export function configure_ppn_tree(tree)
+{
+    const flash = dt_find(tree, "/arm-io/flash-controller0/disk");
+    if(!flash) throw new Error("Missing N94 flash device-tree node");
+    const id = Uint8Array.of(0x98, 0, 4, 0x16, 0x14, 1, 0, 0);
+    const ids = new Uint8Array(256);
+    ids.set(id);
+    ids.set(id, 128);
+    dt_set(flash, "dbg-chipids", ids);
+    dt_set(flash, "device-readid", id);
+    const properties = { "#ce": 2, "#databus": 2, "ce-bitmap": 0x101, "#ce-blocks": PPN_CAUS * PPN_BLOCKS_PER_CAU,
+        "#block-pages": PPN_MLC_PAGES, "#page-bytes": PPN_DATA, "#spare-bytes": PPN_META, "#die-ce": 1,
+        "logical-page-size": 4096, "meta-per-logical-page": 16, "valid-meta-per-logical-page": 16,
+        "ecc-correctable": 8, "ecc-threshold": 8, "block-bits": 11, "page-bits": 8, "bbt-format": 8,
+        "vendor-type": 0x10001, "max-transaction-size": 65536, "ppn-device": 1, "ppn-spec-version": 0x10003,
+        "power-delay": 0, "mlc-pages": PPN_MLC_PAGES, "slc-pages": PPN_SLC_PAGES, "caus-ce": PPN_CAUS,
+        "blocks-cau": PPN_BLOCKS_PER_CAU, "cau-bits": 4 };
+    for(const [name, value] of Object.entries(properties)) dt_set(flash, name, cells(value));
+}
+
+export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, has_nand = false)
+{
+    const kernel = macho_parse(kernelcache);
+    if(kernel.is64 || kernel.cputype !== CPU_TYPE_ARM || kernel.filetype !== 2 ||
+        !kernel.segments.some(segment => segment.initprot & 4 && kernel.entry >= segment.vmaddr && kernel.entry < segment.vmaddr + segment.filesize))
+        throw new Error("N94 boot needs an executable ARM kernelcache with a mapped entry");
+    const tree = dt_parse(devicetree);
+    const compatible = dt_strings(dt_property(tree, "compatible")?.value || new Uint8Array(0));
+    if(!compatible.includes("N94AP") || !compatible.includes("iPhone4,1")) throw new Error("Expected the N94AP device tree");
+    const required = path => {
+        const node = dt_find(tree, path);
+        if(!node) throw new Error("Missing N94 device-tree node " + path);
+        return node;
+    };
+    // Omit peripherals without endpoints on the serial diagnostic board.
+    tree.children = tree.children.filter(child => dt_name(child) !== "baseband");
+    const io = required("/arm-io");
+    if(has_nand) configure_ppn_tree(tree);
+    const absent = new Set(["isp", "vxe", "vxd", "jpeg", "scaler", "rgbout", "tv-out", "displayport", "usb-complex", "otgphyctrl",
+        "ae2", "highland-park", "i2s-switch", "i2s0", "i2s1", "i2s2", "i2s3", "sgx", "clcd", "mipi-dsim"]);
+    io.children = io.children.filter(child => !absent.has(dt_name(child)));
+    const clock = 24000000;
+    const io_clocks = dt_property(io, "clock-frequencies");
+    if(io_clocks?.value.length >= 0x30 * 4)
+    {
+        const clocks = new DataView(io_clocks.value.buffer, io_clocks.value.byteOffset, io_clocks.value.byteLength);
+        for(const id of [0x21, 0x2B, 0x2F]) if(!clocks.getUint32(id * 4, true)) clocks.setUint32(id * 4, 100000000, true);
+    }
+    dt_set(tree, "clock-frequency", cells(clock));
+    for(const path of ["/cpus/cpu0", "/cpus/cpu1"])
+    {
+        const cpu = required(path);
+        for(const [name, hz] of Object.entries({ "timebase-frequency": clock, "fixed-frequency": clock,
+            "clock-frequency": 800000000, "bus-frequency": 200000000, "memory-frequency": 200000000, "peripheral-frequency": 100000000 }))
+            dt_set(cpu, name, cells(hz));
+    }
+    const chosen = required("/chosen");
+    dt_set(chosen, "chip-id", cells(0x8940));
+    dt_set(chosen, "firmware-version", encode("v86 direct boot\0"));
+    dt_set(chosen, "display-scale", cells(2));
+    // IODTNVRAM needs a bounded proxy partition even when it is empty.
+    const nvram = new Uint8Array(8192);
+    nvram[0] = 0x70;
+    new DataView(nvram.buffer).setUint16(2, nvram.length / 16, true);
+    nvram.set(encode("common"), 4);
+    let checksum = nvram.subarray(0, 16).reduce((sum, byte) => sum + byte, 0);
+    while(checksum > 255) checksum = (checksum & 255) + (checksum >>> 8);
+    nvram[1] = checksum;
+    dt_set(chosen, "nvram-proxy-data", nvram);
+
+    let end = 0;
+    for(const segment of kernel.segments)
+    {
+        const offset = segment.vmaddr - KERNEL_VIRT_BASE;
+        if(offset < 0 || offset + segment.vmsize > ram.length || segment.filesize > segment.vmsize ||
+            segment.fileoff + segment.filesize > kernelcache.length) throw new Error("Invalid N94 kernel segment " + segment.name);
+        end = Math.max(end, offset + segment.vmsize);
+    }
+    const frame_size = DISPLAY.height * DISPLAY.stride;
+    const usable = ram.length - frame_size;
+    const ramdisk_offset = align(end, 4096);
+    const pram = align(ramdisk_offset + (ramdisk?.length || 0), 4096);
+    const tree_offset = pram + 0x4000;
+    dt_set(required("/pram"), "reg", cells(N94_RAM_BASE + pram, 0x4000));
+    dt_set(required("/memory"), "reg", cells(N94_RAM_BASE, usable));
+    dt_set(required("/vram"), "reg", cells(N94_RAM_BASE + usable, frame_size));
+    if(ramdisk) dt_set(required("/chosen/memory-map"), "RAMDisk", cells(N94_RAM_BASE + ramdisk_offset, ramdisk.length));
+    const dt = dt_serialize(tree);
+    const args = align(tree_offset + dt.length, 4096);
+    const tables = align(args + 4096, 16384);
+    const root = ramdisk ? " rd=md0" : has_nand ? " rd=disk0s1s1" : "";
+    const command = encode(cmdline || "-v serial=3" + root);
+    if(tables + 0xA000 > usable || command.includes(0) || command.length >= 256) throw new Error("Invalid N94 boot arguments or RAM layout");
+
+    for(const segment of kernel.segments)
+    {
+        const offset = segment.vmaddr - KERNEL_VIRT_BASE;
+        ram.set(kernelcache.subarray(segment.fileoff, segment.fileoff + segment.filesize), offset);
+        ram.fill(0, offset + segment.filesize, offset + segment.vmsize);
+    }
+    if(ramdisk) ram.set(ramdisk, ramdisk_offset);
+    ram.set(dt, tree_offset);
+    ram.fill(0, args, args + 4096);
+    // The N94 10B329 platform initialization checks epoch 0x12.
+    ram.set(cells(0x12 << 16 | 1, KERNEL_VIRT_BASE, N94_RAM_BASE, usable, N94_RAM_BASE + tables), args);
+    ram.set(cells(N94_RAM_BASE + usable, 0, DISPLAY.stride, DISPLAY.width, DISPLAY.height, 32), args + 0x14);
+    ram.set(cells(KERNEL_VIRT_BASE + tree_offset, dt.length), args + 0x30);
+    ram.set(command, args + 0x38);
+    const flash = dt_find(tree, "/arm-io/flash-controller0/disk");
+    const chip_ids = flash && dt_property(flash, "dbg-chipids")?.value;
+    return { entry: N94_RAM_BASE + kernel.entry - KERNEL_VIRT_BASE, r0: N94_RAM_BASE + args, length: tables, chip_ids };
+}

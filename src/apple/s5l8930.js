@@ -107,26 +107,28 @@ export class AppleVectors
     set_state(state) { this.bytes().set(state[0]); }
 }
 
-// The N90 GPIO bank has 22 eight-pin ports. A pin's low bit is the
+// The GPIO bank has eight pins per port. A pin's low bit is the
 // sampled/driven value; its mode and pull configuration share the word.
 export class AppleGPIO
 {
-    constructor(cpu, vic)
+    constructor(cpu, vic, { base = 0xBFA00000, irq = 0x74, ports = 22, groups = 6, buttons = true } = {})
     {
         this.vic = vic;
         this.clock = cpu.clock;
+        this.irq = irq;
+        this.button_count = buttons ? N90_BUTTONS.length : 0;
         this.buttons = 0;
         this.button_active = 0;
         this.button_sampled = 0;
         this.button_due = new Float64Array(N90_BUTTONS.length);
         this.button_queue = N90_BUTTONS.map(() => []);
-        this.pins = new Uint32Array(22 * 8);
-        this.mask = new Uint32Array(6);
-        this.pending = new Uint32Array(6);
+        this.pins = new Uint32Array(ports * 8);
+        this.mask = new Uint32Array(groups);
+        this.pending = new Uint32Array(groups);
         this.outputs = new Map();
         this.inputs = new Map();
         this.reset();
-        cpu.io.register_mmio(0xBFA00000, 0x1000, {
+        cpu.io.register_mmio(base, 0x1000, {
             name: "gpio",
             read: offset => this.read(offset),
             write: (offset, width, value) => this.write(offset, Number(value)),
@@ -140,7 +142,7 @@ export class AppleGPIO
         return groups;
     }
 
-    update_irq() { this.vic.set_line(0x74, !!this.groups()); }
+    update_irq() { this.vic.set_line(this.irq, !!this.groups()); }
 
     // Latch an interrupt from an edge-triggered peripheral.
     pulse(pin)
@@ -211,7 +213,7 @@ export class AppleGPIO
             // These five active-low wires are inputs. Programming a pin's
             // mode does not press a physical button.
             const level = this.buttons & 1 << pin ? 0 : 1;
-            if(pin < N90_BUTTONS.length)
+            if(pin < this.button_count)
             {
                 const bit = 1 << pin;
                 if(this.button_active & bit && !(this.button_sampled & bit))

@@ -627,7 +627,7 @@ V86.prototype.continue_init = async function(emulator, options)
     settings.smbus = options.smbus;
     settings["ahci_test_drives"] = options["ahci_test_drives"]; // (tests only, see cpu.js)
     settings["ahci_test_pci_id"] = options["ahci_test_pci_id"];
-    settings.cpu_cores = options.cpu_cores;
+    settings.cpu_cores = options.cpu_cores ?? (this.machine_type === "s5l8940" ? 2 : undefined);
     settings.qemu_compatible = options.qemu_compatible;
     settings.parallel = this.parallel_requested;
     settings.parallel_fault = options["parallel_fault"];   // (test hook, src/parallel/vcpu.js)
@@ -651,7 +651,7 @@ V86.prototype.continue_init = async function(emulator, options)
     settings["x87_jit_cache"] = options["x87_jit_cache"];
     settings.load_devices = true;
     settings.memory_size = options.memory_size || (this.machine_type === SYBORG_MACHINE ? SYBORG_PROFILE.ram_size :
-        (this.machine_type === "s5l8930" ? 512 : 64) * 1024 * 1024);
+        (["s5l8930", "s5l8940"].includes(this.machine_type) ? 512 : 64) * 1024 * 1024);
     settings.high_memory_size = options.high_memory_size;
     settings.extended_memory_size = options.extended_memory_size;
     settings.extended_memory_cache = options.extended_memory_cache;
@@ -1189,6 +1189,9 @@ V86.prototype.continue_init = async function(emulator, options)
         if(options.ios?.nand_boot && (!options.ios.nand || options.ios.kernelcache || options.ios.devicetree))
             throw new Error("ios.nand_boot requires a NAND image and supplies its own kernel and device tree");
     }
+    if(this.machine_type === "s5l8940" && (!options.ios?.kernelcache || !options.ios.devicetree || options.ios.nand_boot ||
+        options.kernel || options.dtb || options.initrd))
+        throw new Error("N94 diagnostic boot requires ios.kernelcache and ios.devicetree for 10B329");
     if(this.machine_type === SYBORG_MACHINE)
     {
         for(const key of SYBORG_BOOT_FILES) add_file("symbian_" + key, options["symbian"][key]);

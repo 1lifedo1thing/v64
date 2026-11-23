@@ -812,6 +812,22 @@ pub fn cp15(
         (1, 0, 0, 1) if a9 => constant(0x0900_0003),
         (0, 1, 0, 1) if a9 => half(actlr_el1, false),
         (0, 14, _, _) if a9 => Err(Exception::Undefined),
+        // A9 power control (DDI 0388, §4.2.30). Clock gating is saved per PE.
+        (0, 15, 0, 0) if a9 => {
+            if read {
+                set_reg(rt, (unsafe { *actlr_el1 } >> 32) as u32);
+            }
+            else {
+                unsafe { *actlr_el1 = (*actlr_el1 & 0xFFFF_FFFF) | (u64::from(value & 1) << 32) };
+            }
+            Ok(Flow::Next)
+        },
+        // The A9 erratum workarounds use a per-PE diagnostic register.
+        (0, 15, 0, 1) if a9 => {
+            if read { set_reg(rt, unsafe { *a32_mem_remap }); }
+            else { unsafe { *a32_mem_remap = value }; }
+            Ok(Flow::Next)
+        },
         // MIDR, CTR, TCMTR, TLBTR, MPIDR, REVIDR
         (0, 0, 0, 0) | (0, 0, 0, 4) | (0, 0, 0, 7) => constant(MIDR_A15),
         (0, 0, 0, 1) => constant(CTR_A15),
@@ -889,8 +905,8 @@ pub fn cp15(
         (0, 7, 5, 4) | (0, 7, 10, 4) | (0, 7, 10, 5) if !read => Ok(Flow::Next),
         (0, 7, 1 | 5 | 6 | 10 | 11 | 14, _) if !read => Ok(Flow::Next),
         // Short-descriptor ATS1CPR/CPW/CUR/CUW and PAR.
-        (0, 7, 4, 0) if a8 => half(par_el1, false),
-        (0, 7, 8, op @ 0..=3) if a8 && !read => {
+        (0, 7, 4, 0) if a8 || a9 => half(par_el1, false),
+        (0, 7, 8, op @ 0..=3) if (a8 || a9) && !read => {
             use crate::aarch64::mmu::{translate, Access};
             let access = if op & 1 == 0 { Access::Read } else { Access::Write };
             let par = if cpu::sctlr() & SCTLR_M == 0 {

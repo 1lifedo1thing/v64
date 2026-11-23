@@ -11,10 +11,22 @@ import { parse_jit_switches, set_jit_switches } from "../jit_switches.js";
 import { relaxed_fma_fused } from "../cpu.js";
 import { view, Bitmap } from "../lib.js";
 import { v86 } from "../main.js";
-import { create_n90_devices, N90_DEVICE_ORDER } from "../apple/s5l8930.js";
+import { AppleGPIO, AppleRegisterWindow, create_n90_devices, N90_DEVICE_ORDER } from "../apple/s5l8930.js";
 import { draw_n90_logo } from "../apple/bootlogo.js";
 import { N90_VIDEO } from "../apple/clcd.js";
 import { load_n90_kernel } from "../apple/boot.js";
+import { N94_RAM_BASE, load_n94_kernel } from "../apple/n94_boot.js";
+import { A5Smp } from "../apple/a5_smp.js";
+import { AppleIOP } from "../apple/iop.js";
+import { AppleH2FMI } from "../apple/h2fmi.js";
+import { AppleNAND } from "../apple/nand.js";
+import { N94_PPN } from "../apple/ppn_geometry.js";
+import { AppleDWI } from "../apple/dwi.js";
+import { AppleCDMA } from "../apple/cdma.js";
+import { AppleDART } from "../apple/dart.js";
+import { AppleUART } from "../apple/uart.js";
+import { ApplePL310 } from "../apple/pl310.js";
+import { N94_UID } from "../apple/uid.js";
 import { MachineClock } from "../machine_clock.js";
 import { check_disk_state } from "../disk_writeback.js";
 import { check_machine_options } from "../machine_options.js";
@@ -59,7 +71,7 @@ import { COMMAND_RELOAD, COMMAND_RESET } from "../parallel/control.js";
 const DEVICE_ORDER = ["pl011", "pl031", "goldfish_fb", "goldfish_events", "goldfish_battery", "goldfish_audio", "goldfish_pipe",
     ...N90_DEVICE_ORDER, "ios_network",
     // Reserved snapshot slots. Keep the Syborg device at its original index.
-    ...Array(28).fill(null), "syborg", "apple_a5_smp"];
+    ...Array(28).fill(null), "syborg", "apple_a5_smp", "apple_pl310", "apple_l2_control", "apple_miu_secondary", "apple_dwi"];
 const machine_layout = machine => machine === SYBORG_MACHINE ? SYBORG_LAYOUT_VERSION :
     machine === "ranchu" ? RANCHU_LAYOUT_VERSION : VIRT_LAYOUT_VERSION;
 
@@ -279,7 +291,7 @@ A64CPU.prototype.init = function(settings, device_bus)
     this.create_memory(memory_size, adapter ? Math.max(DEVICE_MEMORY_SIZE,
         adapter["device_memory_size"]?.({ "test": settings.graphics_adapter_test }) || 0) :
         syborg ? syborg.profile.rofs_window_size : machine_type === "s5l8930" ? 1 << 20 : 0,
-        syborg ? 0 : VIRT_RAM_BASE);
+        syborg ? 0 : machine_type === "s5l8940" ? N94_RAM_BASE : VIRT_RAM_BASE);
     this.configure_extended_memory(settings.extended_memory_size || 0, settings.extended_memory_cache);
     this.device_bus = device_bus;
     if(syborg)
@@ -312,6 +324,40 @@ A64CPU.prototype.init = function(settings, device_bus)
         this.booted = false;
         this.boot_files = settings.kernel ? { kernel: settings.kernel, dtb: settings.dtb, initrd: settings.initrd, cmdline: settings.cmdline, logo: settings.ios_bootlogo } : null;
         if(this.boot_files) this.load_boot_files();
+        return;
+    }
+    if(machine_type === "s5l8940")
+    {
+        const iop = new AppleIOP(this, true);
+        const smp = new A5Smp(this, iop);
+        const dma = new AppleCDMA(this, (channel, level) => smp.set_line(0x32 + channel, level),
+            { base: 0x37000000, channels: 44, uid: N94_UID });
+        const wait_for_io = pending => iop.wait_for_io(pending);
+        const nand = settings.ios_nand ? new AppleNAND(this, settings.ios_nand, N94_PPN) : null;
+        this.devices = {
+            apple_a5_smp: smp,
+            apple_iop: iop,
+            apple_cdma: dma,
+            apple_fmi0: new AppleH2FMI(this, 0x31200000, 0, nand, level => smp.set_line(0x21, level), dma, wait_for_io, true),
+            apple_fmi1: new AppleH2FMI(this, 0x31300000, 1, nand, level => smp.set_line(0x22, level), dma, wait_for_io, true),
+            apple_dart1: new AppleDART(this, "dart-nrt", 0x38B00000),
+            apple_dart2: new AppleDART(this, "dart-rt", 0x3A400000),
+            apple_gpio: new AppleGPIO(this, smp, { base: 0x3FA00000, irq: 0x77, ports: 28, groups: 8, buttons: false }),
+            apple_pl310: new ApplePL310(this, 0x3E000000),
+            apple_l2_control: new AppleRegisterWindow(this, "a5-l2-control", 0x3FD00000, 0x2000),
+            apple_miu: new AppleRegisterWindow(this, "miu", 0x3FB00000, 0x1000),
+            apple_miu_secondary: new AppleRegisterWindow(this, "miu-secondary", 0x3FC00000, 0x1000),
+            apple_uart: new AppleUART(this, device_bus, 0, 0x32500000),
+            apple_dwi: new AppleDWI(this),
+        };
+        if(nand) this.devices.apple_nand = nand;
+        for(const port of [1, 3, 5])
+            this.devices["apple_uart" + port] = new AppleUART(this, device_bus, port, 0x32500000 + port * 0x100000);
+        this.virtio_devices = [];
+        this.shared_spi_sources = new Map();
+        this.virtio_transport = "none";
+        this.boot_files = { kernel: settings.kernel, dtb: settings.dtb, initrd: settings.initrd, cmdline: settings.cmdline };
+        this.load_boot_files();
         return;
     }
     this.devices = {
@@ -570,6 +616,16 @@ A64CPU.prototype.load_boot_files = function()
         }
         this.boot(handoff.entry, handoff.r0);
     }
+    else if(this.machine_type === "s5l8940")
+    {
+        const f = this.boot_files;
+        const handoff = load_n94_kernel(this.mem8, new Uint8Array(f.kernel), new Uint8Array(f.dtb),
+            f.initrd ? new Uint8Array(f.initrd) : null, f.cmdline, !!this.devices.apple_nand);
+        this.devices.apple_fmi0.configure(handoff.chip_ids, 0);
+        this.devices.apple_fmi1.configure(handoff.chip_ids, 1);
+        this.wm.exports["a64_bus_written"](0, handoff.length);
+        this.boot(handoff.entry, handoff.r0);
+    }
     else
     {
         const { entry, x0 } = load_linux(this, this.boot_files);
@@ -584,7 +640,7 @@ A64CPU.prototype.load_boot_files = function()
  */
 A64CPU.prototype.boot = function(entry, x0)
 {
-    if(this.cpu_type === "arm32" && this.machine_type !== "s5l8930")
+    if(this.cpu_type === "arm32" && this.machine_type !== "s5l8930" && this.machine_type !== "s5l8940")
     {
         // (a 32-bit kernel: SVC mode, r0 0, r1 ~0 (a device tree, not a board), r2 the device tree)
         this.wm.exports["a32_boot"](entry >>> 0, x0 >>> 0);
@@ -1335,9 +1391,10 @@ A64CPU.prototype.validate_state = function(state)
             "; this machine is layout " + layout + ", " + this.profile);
     }
     this.devices.syborg?.check_state(state[4]?.[DEVICE_ORDER.indexOf("syborg")]);
-    if(this.machine_type === "s5l8930" && !!state[4]?.[DEVICE_ORDER.indexOf("apple_nand")] !== !!this.devices.apple_nand)
+    if(["s5l8930", "s5l8940"].includes(this.machine_type) &&
+        !!state[4]?.[DEVICE_ORDER.indexOf("apple_nand")] !== !!this.devices.apple_nand)
     {
-        throw new Error("snapshot and machine must use the same N90 NAND configuration");
+        throw new Error("snapshot and machine must use the same NAND configuration");
     }
     if(this.devices.apple_nand)
     {

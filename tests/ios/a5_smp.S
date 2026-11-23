@@ -27,7 +27,10 @@ main:
     str r1, [r0, #0x10]  @ enable the one-shot timer
     ldr r1, =24000
     str r1, [r0, #0x14]
-    cpsie i
+    mov r1, #0x80000000
+    str r1, [r0, #8]     @ request a self IPI while it is masked
+    cpsie if
+    str r1, [r0, #0x28]  @ unmask the self IPI by bit 31
     ldr r0, =PMGR + 0x1000
     mov r1, #2
     str r1, [r0, #0x214]
@@ -68,14 +71,14 @@ vectors:
     b .
     b .
     b irq
-    b .
+    b timer
 
 irq:
     ldr r0, =AIC_LOCAL
     ldr r1, [r0, #4]
     ldr r2, [r0]
-    cmp r1, #0x70000
-    bhs timer
+    tst r1, #2
+    bne self_ipi
     add r3, r4, r2, lsl #2
     str r1, [r3, #16]
     mov r1, #1
@@ -87,7 +90,17 @@ irq:
     sev
     subs pc, lr, #4
 
+self_ipi:
+    str r1, [r4, #36]
+    mov r1, #0x80000000
+    str r1, [r0, #0xC]
+    str r1, [r0, #0x28]
+    subs pc, lr, #4
+
 timer:
+    ldr r0, =AIC_LOCAL
+    ldr r1, [r0, #0x18]
+    ldr r2, [r0]
     add r3, r4, r2, lsl #2
     str r1, [r3, #24]
     mov r1, #1

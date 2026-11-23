@@ -3,13 +3,13 @@
 // describe the same RX queue in polling mode and FIFO mode.
 export class AppleUART
 {
-    constructor(cpu, bus, port = 0)
+    constructor(cpu, bus, port = 0, base = 0x82500000 + port * 0x100000)
     {
         this.bus = port === 0 ? bus : null;
         this.regs = new Uint32Array(16);
         this.rx = [];
         this.reset();
-        cpu.io.register_mmio(0x82500000 + port * 0x100000, 0x1000, {
+        cpu.io.register_mmio(base, 0x1000, {
             name: "uart" + port,
             read: offset => this.read(offset),
             write: (offset, width, value) => this.write(offset, Number(value)),
