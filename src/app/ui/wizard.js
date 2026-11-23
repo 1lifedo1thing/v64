@@ -74,7 +74,7 @@ export function open_wizard(options)
              *     package; checks: each dropped part's against it (ok, checking…, or what differs); room: the site's storage left (null: unknown) */
             android: { file: null, gsi: null, debug_ramdisk: null, info: null, error: "", userdata_gib: DEFAULT_USERDATA_GIB,
                 entry: ANDROID_CATALOG.default_entry, checks: {} },
-            ios: { name: unique(IOS_NAME), file: /** @type {File | null} */ (null), library: /** @type {File | null} */ (null),
+            ios: { device: "", name: unique(IOS_NAME), file: /** @type {File | null} */ (null), library: /** @type {File | null} */ (null),
                 checked: false, keys: "", key_file: "", keys_ok: false, acceleration: true, network: true, checking: /** @type {AbortController | null} */ (null),
                 results: /** @type {Array<[string, boolean, string]>} */ ([]) },
             symbian: { device: "", name: unique(SYBORG_DEVICE.name), file: /** @type {File | null} */ (null),
@@ -85,7 +85,7 @@ export function open_wizard(options)
         };
         const element = /** @type {HTMLDialogElement} */ (h("dialog.wizard-dialog", { "aria-label": "New virtual machine" }));
         const symbian_archive = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".zip,.rar,.7z",
-            "aria-label": "Symbian firmware archive", "data-symbian-focus": "archive" }));
+            "aria-label": "Symbian firmware archive", "data-source-focus": "Symbian firmware archive" }));
         symbian_archive.onchange = () => {
             const file = symbian_archive.files?.[0];
             if(file) void check_symbian_archive(file);
@@ -298,6 +298,7 @@ export function open_wizard(options)
 
         const source_step = () =>
         {
+            const mobile_picker = { android: android_picker, ios: ios_picker, symbian: symbian_picker }[state.source];
             const radios = SOURCES.map(([value, text]) => [h("label.check", null,
                 h("input", { type: "radio", name: "source", value, checked: state.source === value, onchange: () => {
                     if(state.source === "ios")
@@ -317,7 +318,7 @@ export function open_wizard(options)
                     render();
                     /** @type {HTMLInputElement | null} */ (element.querySelector("input[name=source]:checked"))?.focus();
                 } }),
-                " " + text), value === "symbian" && state.source === value ? symbian_picker() : null]);
+                " " + text), value === state.source && mobile_picker ? h("div.indent", null, mobile_picker()) : null]);
             const pickers = [];
             if(state.source === "cdrom" || state.source === "floppy" || state.source === "disk")
             {
@@ -330,8 +331,6 @@ export function open_wizard(options)
                         render();
                     } }));
             }
-            if(state.source === "android") pickers.push(android_picker());
-            if(state.source === "ios") pickers.push(ios_picker());
             if(state.source === "direct")
             {
                 pickers.push(
@@ -346,9 +345,20 @@ export function open_wizard(options)
                     image_picker({ label: "The system's CD (optional)", role: "cdrom", optional: true, image: state.image, store: options.store,
                         on_change: image => { state.image = image; render(); } }));
             }
-            return [h(state.source === "symbian" ? "fieldset.symbian-source" : "fieldset", null,
-                h("legend", null, "Where does the system come from?"), radios), pickers];
+            return [h("fieldset.wizard-source", null, h("legend", null, "Where does the system come from?"), radios), pickers];
         };
+
+        /**
+         * @param {string} label
+         * @param {string} selected
+         * @param {{value: string, title: string}[]} choices
+         * @param {(value: string) => void} on_change
+         */
+        function source_select(label, selected, choices, on_change)
+        {
+            return h("select", { "aria-label": label, "data-source-focus": label, onchange: e => on_change(e.currentTarget.value) },
+                choices.map(({ value, title }) => h("option", { value, selected: value === selected }, title)));
+        }
 
         function symbian_progress(text)
         {
@@ -394,23 +404,23 @@ export function open_wizard(options)
         function symbian_picker()
         {
             const s = state.symbian;
-            const device = h("select", { "aria-label": "Symbian device", "data-symbian-focus": "device", onchange: e => {
+            const device = source_select("Symbian device", s.device, [{ value: "", title: "Choose a device…" },
+                ...SYMBIAN_DEVICES.map(d => ({ value: d.id, title: `${d.family} → ${d.name} (${d.model})` }))], value => {
                 s.checking?.abort();
                 s.checking = null;
-                s.device = e.currentTarget.value;
+                s.device = value;
                 s.file = null;
                 s.report = null;
                 state.error = "";
                 state.progress = "";
                 render();
-            } }, h("option", { value: "", selected: !s.device }, "Choose a device…"),
-            SYMBIAN_DEVICES.map(device => h("option", { value: device.id, selected: s.device === device.id }, device.family + " → " + device.name + " (" + device.model + ")")));
+            });
             if(!s.file) symbian_archive.value = "";
-            if(!s.device) return h("div.indent", null, device);
-            return h("div.indent", null, device, symbian_archive,
+            if(!s.device) return device;
+            return [device, symbian_archive,
                 s.report ? h("p.note", null, "Verified firmware " + s.report.firmware_version) :
                     h("p.note", null, "Choose the Nokia 5800 RM-356 " + SYBORG_PROFILE.firmware_version +
-                        " ZIP, RAR or 7z. v86 extracts and prepares it in this browser."));
+                        " ZIP, RAR or 7z. v86 extracts and prepares it in this browser.")];
         }
 
         function ios_progress(stage, percent)
@@ -443,10 +453,19 @@ export function open_wizard(options)
 
         function ios_picker()
         {
-            const i = state.ios, input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".ipsw", "aria-label": "iPhone firmware" }));
+            const i = state.ios;
+            const device = source_select("iOS device", i.device, [{ value: "", title: "Choose a device…" },
+                { value: N90_RESTORE.model, title: `${IOS_NAME} (${N90_RESTORE.build})` }], value => {
+                i.checking?.abort();
+                Object.assign(i, { device: value, file: null, checked: false, keys: "", key_file: "", keys_ok: false, checking: null, results: [] });
+                state.error = "";
+                state.progress = "";
+                render();
+            });
+            if(!i.device) return device;
+            const input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".ipsw", "aria-label": "iPhone firmware" }));
             input.onchange = () => { if(input.files?.[0]) void take_ipsw(input.files[0]); };
             const zone = h("div.drop-zone", null,
-                h("h3", null, `${IOS_NAME} (${N90_RESTORE.build})`),
                 h("p", null, "Choose or drop your own " + N90_RESTORE.file + " (" + format_size(N90_RESTORE.size) + ")."),
                 h("p.note", null, "SHA-1: " + N90_RESTORE.sha1), input,
                 i.file ? h("p", null, i.file.name + (i.checked ? " — verified" : "")) : null);
@@ -458,7 +477,7 @@ export function open_wizard(options)
                 const file = event.dataTransfer?.files[0];
                 if(file) void take_ipsw(file);
             };
-            return zone;
+            return [device, zone];
         }
 
         function ios_keys_step()
@@ -541,22 +560,23 @@ export function open_wizard(options)
         {
             const a = state.android;
             const entry = ANDROID_CATALOG.entries.find(e => e.id === a.entry);
-            a.checks = {};
-            if(!entry) return;
+            const checks = a.checks = {};
+            if(!entry) return render();
             for(const [role, file] of /** @type {Array<[string, File | null]>} */ ([["device", a.file], ["gsi", a.gsi], ["debug_ramdisk", a.debug_ramdisk]]))
             {
                 if(!file) continue;
                 const part = entry.parts.find(p => p.role === role);
-                if(!part) { a.checks[role] = "not one of this entry's files"; continue; }
-                if(file.size !== part.size) { a.checks[role] = "differs: " + format_size(file.size) + ", the catalog's " + part.name + " is " + format_size(part.size); continue; }
+                if(!part) { checks[role] = "not one of this entry's files"; continue; }
+                if(file.size !== part.size) { checks[role] = "differs: " + format_size(file.size) + ", the catalog's " + part.name + " is " + format_size(part.size); continue; }
                 if(!hashes.has(file))
                 {
-                    a.checks[role] = "checking…";
+                    checks[role] = "checking…";
                     render();
                     try
                     {
                         hashes.set(file, await hash_file(file, (done, total) =>
                         {
+                            if(a.checks !== checks) return;
                             const status = element.querySelector(".drop-zone [data-role=" + role + "]");
                             if(status) status.textContent = "checking " + Math.floor(done / total * 100) + "%";
                         }));
@@ -564,11 +584,13 @@ export function open_wizard(options)
                     catch(e)
                     {
                         // (the importer's worker did not run: said, not "checking…" for ever)
-                        a.checks[role] = "could not be checked: " + e.message;
+                        if(a.checks !== checks) return;
+                        checks[role] = "could not be checked: " + e.message;
                         continue;
                     }
+                    if(a.checks !== checks) return;
                 }
-                a.checks[role] = hashes.get(file) === part.sha256 ? "ok" : "differs: its SHA-256 is not the catalog's (another build, or a damaged download)";
+                checks[role] = hashes.get(file) === part.sha256 ? "ok" : "differs: its SHA-256 is not the catalog's (another build, or a damaged download)";
             }
             render();
         };
@@ -598,32 +620,29 @@ export function open_wizard(options)
             render();
             await check_parts();
         };
-        /** the catalog (I7): one entry per Android version that boots, the chosen one's files and their downloads */
-        const catalog = () =>
+        const android_picker = () =>
         {
             const a = state.android;
             const entry = ANDROID_CATALOG.entries.find(e => e.id === a.entry);
-            const ROLES = { device: entry && entry.kind === "emulator" ? "System image" : "Phone images", gsi: "GSI",
+            const version = source_select("Android version", a.entry,
+                [...ANDROID_CATALOG.entries.map(e => ({ value: e.id, title: e.title })), { value: "", title: "Another package" }], value => {
+                    a.entry = value;
+                    void check_parts();
+                });
+            const ROLES = { device: entry?.kind === "emulator" ? "System image" : "Phone images", gsi: "GSI",
                 debug_ramdisk: "Debug vendor ramdisk (optional)" };
-            const radios = [...ANDROID_CATALOG.entries.map(e => [e.id, e.title]), ["", "Another package"]].map(([id, title]) =>
-                h("label.check", null, h("input", { type: "radio", name: "catalog", value: id, checked: a.entry === id,
-                    onchange: () => { a.entry = id; check_parts(); render(); } }), " " + title));
-            return h("fieldset", null, h("legend", null, "Android version"), radios, entry ? [
+            const details = entry ? [
                 h("p", null, h("small.reason", null, entry.notes)),
                 h("table.hardware.catalog-parts", null, h("tbody", null, entry.parts.map(p => h("tr", null,
                     h("th", null, ROLES[p.role]),
                     h("td", null, h("a", { href: p.url, target: "_blank", rel: "noopener" }, p.name), " ", format_size(p.size)),
-                    h("td", { "data-role": p.role }, a.checks[p.role] || (p.optional ? "" : "needed"))))))] : null);
-        };
-        const android_picker = () =>
-        {
+                    h("td", { "data-role": p.role }, a.checks[p.role] || (p.optional ? "" : "needed"))))))] : null;
             const input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".zip,application/zip", multiple: true, "aria-label": "Android image package" }));
             input.addEventListener("change", () => { if(input.files && input.files.length) take_files(Array.from(input.files)); });
-            const a = state.android;
             const gsi = a.info && a.info.gsi;
-            const zone = h("div.drop-zone", { tabindex: "0" }, catalog(),
+            const zone = h("div.drop-zone", { tabindex: "0" }, details,
                 h("p", null, "Drop the files here, or choose them: ", input),
-                h("p", null, h("small.reason", null, "Download them with the links above; v64 reads them here, nothing is uploaded.")),
+                h("p", null, h("small.reason", null, "v64 reads the files in this browser without uploading them.")),
                 a.file || a.gsi ? h("p", { role: "status" }, [a.file, a.gsi].filter(Boolean).map(f => f.name + " (" + format_size(f.size) + ")").join(" and ") + ": " +
                     (a.error ? "" : a.info ? a.info.text + (gsi ? ", running the GSI's Android " + gsi.release + " (" + gsi.fingerprint + ")" : "") +
                         "; its disk: " + format_size(a.info.disk_size(a.userdata_gib)) : "reading…")) : null,
@@ -641,7 +660,7 @@ export function open_wizard(options)
                 const files = e.dataTransfer ? Array.from(e.dataTransfer.files) : [];
                 if(files.length) take_files(files);
             });
-            return zone;
+            return [version, zone];
         };
 
         const system_step = () =>
@@ -835,7 +854,12 @@ export function open_wizard(options)
                     if(s.checking) return "Checking the firmware…";
                     return s.report?.media ? "" : "Choose the Nokia 5800 firmware archive";
                 }
-                if(state.source === "ios") return state.ios.checked ? "" : state.ios.checking ? "Checking the IPSW…" : "Choose the supported IPSW";
+                if(state.source === "ios")
+                {
+                    const i = state.ios;
+                    if(!i.device) return "Choose an iOS device";
+                    return i.checked ? "" : i.checking ? "Checking the IPSW…" : "Choose the supported IPSW";
+                }
                 if(state.source === "direct") return state.direct.bzimage ? "" : "Choose the kernel";
                 if(state.source === "android")
                 {
@@ -865,7 +889,7 @@ export function open_wizard(options)
 
         function render()
         {
-            const symbian_focus = element.querySelector("[data-symbian-focus]:focus")?.getAttribute("data-symbian-focus");
+            const source_focus = element.querySelector("[data-source-focus]:focus")?.getAttribute("data-source-focus");
             const steps = step_titles();
             const body = (state.source === "symbian" ? [source_step, name_step, summary_step] :
                 [source_step, system_step, name_step, disk_step, summary_step])[state.step]();
@@ -884,8 +908,8 @@ export function open_wizard(options)
                         last ? [["ios", "symbian"].includes(state.source) ? null : h("button", { type: "button", onclick: () => finish(true) }, "Customize hardware…"),
                             h("button.primary", { type: "button", onclick: () => finish(false) }, "Finish")] :
                             h("button.primary", { type: "button", disabled: !!blocked, onclick: () => { state.step++; render(); } }, "Next")])));
-            if(symbian_focus)
-                /** @type {HTMLElement | null} */ (element.querySelector(`[data-symbian-focus="${symbian_focus}"]`))?.focus({ preventScroll: true });
+            if(source_focus)
+                /** @type {HTMLElement | null} */ (element.querySelector(`[data-source-focus="${source_focus}"]`))?.focus({ preventScroll: true });
         }
 
         document.body.append(element);

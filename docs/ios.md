@@ -8,8 +8,9 @@ results.
 
 ## Import in the VM manager
 
-1. Open **New virtual machine…** and choose **iPhone 4 (GSM) · iOS 6.1.3 (.ipsw)**
-   in **Source**. Choose or drop your original `iPhone3,1_6.1.3_10B329_Restore.ipsw`.
+1. Open **New virtual machine…** and choose **iOS (.ipsw)** in **Source**.
+   Select **iPhone 4 (GSM) · iOS 6.1.3 (10B329)** from the dropdown, then choose
+   or drop your original `iPhone3,1_6.1.3_10B329_Restore.ipsw`.
 2. In **Keys**, follow the link to [The Apple Wiki’s iPhone3,1 (10B329) keys page](https://theapplewiki.com/wiki/Keys:BrightonMaps_10B329_(iPhone3,1)).
    Click **Keys** in the **JSON** row, save the file, and select it in the wizard.
    The browser verifies it against your IPSW. You can also paste the full JSON
