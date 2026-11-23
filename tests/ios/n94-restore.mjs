@@ -6,16 +6,24 @@ import { HFSPlus } from "../../src/ios/hfsplus.js";
 import { write_hfsx_data } from "../../src/ios/hfsx_data.js";
 import { lwvm_header } from "../../src/ios/nand_volumes.js";
 import { PPN_DATA } from "../../src/apple/ppn_geometry.js";
+import { prepare_system_mounts } from "../../src/ios/system_volume.js";
+import { offline_radio_file, offline_setup_file, systembag } from "../../src/ios/provision.js";
 
 const SECTOR = 4096;
 
-export function n94_restore_source(media, systemSize, mode)
+export function n94_restore_source(media, profile, mode)
 {
     let fd = fs.openSync(media, "r"), frames, error, pending;
+    const systemSize = profile.system_bytes, patches = new Map();
     const read_system = (at, length) => {
         const bytes = Buffer.alloc(length);
         if(fs.readSync(fd, bytes, 0, length, SYSTEM_OFFSET + at) !== length)
             throw new Error("Short read of the prepared N94 system volume");
+        for(const [start, patch] of patches)
+        {
+            const lo = Math.max(at, start), hi = Math.min(at + length, start + patch.length);
+            if(lo < hi) bytes.set(patch.subarray(lo - start, hi - start), lo - at);
+        }
         return bytes;
     };
 
@@ -32,7 +40,15 @@ export function n94_restore_source(media, systemSize, mode)
 
     function* records(header, systemStart, dataStart, data)
     {
-        for(let at = 0; data && at < systemSize; at += PPN_DATA)
+        if(mode === "data" && patches.size)
+        {
+            const sectors = new Set();
+            for(const [at, bytes] of patches)
+                for(let start = Math.floor(at / SECTOR) * SECTOR; start < at + bytes.length; start += SECTOR)
+                    sectors.add(start);
+            for(const at of sectors) yield frame(systemStart + at, read_system(at, SECTOR));
+        }
+        for(let at = 0; mode === "volumes" && at < systemSize; at += PPN_DATA)
         {
             const bytes = read_system(at, Math.min(PPN_DATA, systemSize - at));
             if(bytes.some(byte => byte)) yield frame(systemStart + at, bytes);
@@ -55,9 +71,15 @@ export function n94_restore_source(media, systemSize, mode)
         if(dataChunk >= dataEnd) throw new Error("The system and data volumes do not fit the N94 disk");
         console.log("N94 logical disk", size, "bytes");
         let data;
-        if(mode === "volumes")
+        if(mode === "volumes" || mode === "data")
         {
             const system = await new HFSPlus(read_system).open();
+            if(profile.build === "13G37")
+                await prepare_system_mounts(system, (at, bytes) => patches.set(at, bytes.slice()), undefined, false);
+            const files = profile.build === "13G37" ? [
+                { path: "/keybags/systembag.kb", bytes: systembag("N94", !process.env.N94_NO_EFFACEABLE), dir_mode: 0o700, mode: 0o600 },
+                offline_radio_file(), offline_setup_file(),
+            ] : [];
             data = new Map();
             await write_hfsx_data(system, (dataEnd - dataChunk) * chunk, (at, bytes) => {
                 for(let done = 0; done < bytes.length;)
@@ -68,7 +90,7 @@ export function n94_restore_source(media, systemSize, mode)
                     data.get(start).set(bytes.subarray(done, done + count), offset);
                     done += count;
                 }
-            }, []);
+            }, files);
         }
         frames = records(lwvm_header(dataChunk, size, "N94"), chunk, dataChunk * chunk, data);
     }

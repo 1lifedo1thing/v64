@@ -1191,7 +1191,7 @@ V86.prototype.continue_init = async function(emulator, options)
     }
     if(this.machine_type === "s5l8940" && (!options.ios?.kernelcache || !options.ios.devicetree || options.ios.nand_boot ||
         options.kernel || options.dtb || options.initrd))
-        throw new Error("N94 diagnostic boot requires ios.kernelcache and ios.devicetree for 10B329");
+        throw new Error("N94 boot requires ios.kernelcache and ios.devicetree");
     if(this.machine_type === SYBORG_MACHINE)
     {
         for(const key of SYBORG_BOOT_FILES) add_file("symbian_" + key, options["symbian"][key]);

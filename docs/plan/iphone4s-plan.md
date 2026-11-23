@@ -90,6 +90,14 @@ N90 原版固件的 IOP 同步和休眠测试通过。将修改前的 Wasm 中�
 
 `launchd` 和桌面所需服务持续运行，客体能创建、同步、重开数据文件。原生关机、销毁 VM 内存，使用同一持久盘再次引导，核对文件摘要和卷挂载结果。
 
+原版 13G37 已在双核 N94 启动。直接引导清除设备树中的 iBoot 占位标记，填入启动随机种子和模拟内存电压状态。A5 CDMA 支持内核启动使用的 256 位硬件密钥槽。原版 IOP 驱动两路 FMI，VFL 与 FTL 均报告 `Open [OK]`。原版恢复卷和从持久 NAND 启动的系统卷均成功运行 PID 1 `launchd`。
+
+用 N94 的 10B329 诊断恢复卷将 13G37 系统卷和数据卷经原生 FTL 写入已格式化的稀疏盘。设置 `N94_RESTORE=volumes`、`N94_RESTORE_BUILD=13G37` 和 `N94_RESTORE_MEDIA=<13G37 引导介质>`。系统卷的 `fstab` 使用 LwVM 子分区。原版系统冷启动将 `disk0s1s1` 只读挂在 `/`，将 `disk0s1s2` 可写挂在 `/private/var`。
+
+S3 使用 13G37 自带的无 Effaceable 存储模式。在恢复写入和日常启动时都设置 `N94_NO_EFFACEABLE=1`，使数据卷的表示和设备树一致。分别用虚拟 N94 的 128 位 UID 派生钥匙包，以及用 `--n94-ios9-keybag` 从恢复环境调用原版 MobileKeyBag 创建钥匙包。两种方式均在持久盘冷启动后得到 `System Keybag loaded`。设置 `N94_EXPECT_PROCESSES=launchd,configd,lockdownd,mediaserverd` 验证这些服务保持原 PID 至少两秒客体时间。结束时的进程表也同时含有 `backboardd` 和 `SpringBoard`。这轮的数据卷保留原版挂载选项，文件保护类别和桌面操作另行验收。
+
+以 `--n94-ios9-write` 和 `--n94-ios9-read` 分别构建诊断程序，使用 `tools/ios/recovery-ramdisk.mjs` 装入 13G37 恢复卷的私有副本。用 `N94_BUILD=13G37`、`N94_RAW_NAND=<同一稀疏盘>`、`N94_DIAGNOSTIC=<对应的签名诊断程序>`、`N94_EXPECT_SHUTDOWN=1`、`N94_IDLE_WAIT_MS=220000` 和 `N94_SLICES=90000` 运行 `tests/ios/n94-boot.mjs`。写入和冷启动只读检查均得到 FNV-1a `6a9d0742`，两次均到达原版内核的关机停驻点。诊断只给本地程序加入原生信任记录，保留其他程序的签名校验。
+
 ## S4　接入 iOS 9 图形与输入
 
 4s 的 SGX543 支持 GLES 1.1 和 2.0，可以沿用宿主 GLES/WebGPU 后端。现有客体驱动会匹配 10B329 OpenGLES UUID，生成器也检查 ARMv7 缓存和 Thumb 入口。为 13G37 单独核对 EAGL/GLI 分派表、上下文布局、TLS 与 ARM/Thumb 调用约定，按固件清单选择桥接库。[Apple 图形硬件表](https://developer.apple.com/library/archive/documentation/OpenGLES/Conceptual/OpenGLESHardwarePlatformGuide_iOS/OpenGLESPlatforms/OpenGLESPlatforms.html) · [客体上下文](../../tools/ios/guest/gli-context.c) · [分派表生成器](../../tools/ios/gl-dispatch.mjs)

@@ -107,7 +107,7 @@ static void report_hex(unsigned value)
 
 static int mount_data(const char *device)
 {
-    // The iOS 6 ARM hfs_mount_args starts with the device and ownership
+    // The ARM hfs_mount_args starts with the device and ownership
     // fields, followed by encoding, timezone, and journal controls.
     struct
     {
@@ -124,6 +124,28 @@ static int mount_data(const char *device)
     return result == 0;
 }
 
+#ifdef N94_TEST_KEYBAG
+extern int MKBKeyBagCreateSystem(void *, const char *);
+#else
+static int check_data_file(const char *path, const char *expected, unsigned size)
+{
+    char got[128] = {0};
+    if(size > sizeof(got)) return 0;
+    int fd = call(5, (word)path, 0, 0, 0, 0, 0);
+    if(fd < 0) return 0;
+    int count = call(3, fd, (word)got, sizeof(got), 0, 0, 0);
+    if(call(6, fd, 0, 0, 0, 0, 0) < 0 || count != (int)size) return 0;
+    unsigned hash = 2166136261u;
+    for(unsigned i = 0; i < size; i++)
+    {
+        if(got[i] != expected[i]) return 0;
+        hash = (hash ^ (unsigned char)got[i]) * 16777619u;
+    }
+    put("N94 Data file FNV-1a "); report_hex(hash); put("\n");
+    return 1;
+}
+#endif
+
 static void data_main(void)
 {
     const char *device = "/dev/disk0s1s2";
@@ -138,20 +160,49 @@ static void data_main(void)
         return;
     }
 
+#ifdef N94_TEST_KEYBAG
+    const int result = MKBKeyBagCreateSystem(0, "/mnt2");
+    if(result)
+    {
+        put("N94 native keybag creation returned "); report_hex(result); put("\n");
+        return;
+    }
+    put("N94 native keybag created\n");
+#else
+#ifdef N94_TEST_IOS9
+    const char path[] = "/mnt2/v86-s3-check";
+    const char expected[] = "N94AP 13G37 native Data volume round trip.\n";
+#else
     const char path[] = "/mnt2/v86-s2-check";
     const char expected[] = "N94AP 10B329 native Data volume round trip.\n";
-    char got[sizeof(expected)] = {0};
+#endif
+#ifndef N94_TEST_READ_ONLY
     int fd = call(5, (word)path, 0x602, 0600, 0, 0, 0);
-    const int saved = fd >= 0 &&
+    if(!(fd >= 0 &&
         call(4, fd, (word)expected, sizeof(expected), 0, 0, 0) == sizeof(expected) &&
         call(95, fd, 0, 0, 0, 0, 0) == 0 &&
-        call(6, fd, 0, 0, 0, 0, 0) == 0;
-    if(saved) fd = call(5, (word)path, 0, 0, 0, 0, 0);
-    const int read_back = saved && fd >= 0 &&
-        call(3, fd, (word)got, sizeof(got), 0, 0, 0) == sizeof(got) &&
-        call(6, fd, 0, 0, 0, 0, 0) == 0 && equal(got, expected);
-    put(read_back ? "N94 Data volume write, fsync, close and reopen passed\n" :
-        "N94 Data volume file round trip failed\n");
+        call(6, fd, 0, 0, 0, 0, 0) == 0))
+    {
+        put("N94 Data volume write failed\n");
+        return;
+    }
+#endif
+    if(!check_data_file(path, expected, sizeof(expected)))
+    {
+        put("N94 Data volume file round trip failed\n");
+        return;
+    }
+#ifdef N94_TEST_READ_ONLY
+    put("N94 Data file persisted across cold boot\n");
+#else
+    put("N94 Data volume write, fsync, close and reopen passed\n");
+#endif
+#endif
+#ifdef N94_TEST_IOS9
+    call(36, 0, 0, 0, 0, 0, 0);
+    call(55, 8, 0, 0, 0, 0, 0);
+    put("N94 native shutdown returned\n");
+#endif
 }
 #endif
 

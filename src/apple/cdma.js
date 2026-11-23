@@ -86,8 +86,11 @@ export class AppleCDMA
         const keyLength = 16 + (config >>> 18 & 3) * 8;
         const source = this.descriptors(src), destination = this.descriptors(dst);
         const keySlot = config >>> 20 & 31;
-        const key = keySlot === 0 && keyLength === 16 ? this.uid : keySlot === 1 && keyLength <= 32 ?
-            this.aes_bytes(context + 8, keyLength) : null;
+        let key = null;
+        // A5 uses a 256-bit hardware key for the 13G37 keybag bootstrap.
+        if(keySlot === 4 && keyLength === 32 && this.uid.length === 32) key = this.uid;
+        else if(keySlot === 0 && keyLength === 16) key = this.uid.subarray(0, 16);
+        else if(keySlot === 1 && keyLength <= 32) key = this.aes_bytes(context + 8, keyLength);
         const valid = key && (mode === 2 || mode === 3) && (config >>> 8 & 255) === 1 &&
             count === this.channel[dst + 3] && !(count & 15) && source && destination;
         if(valid)

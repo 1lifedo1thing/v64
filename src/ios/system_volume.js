@@ -12,7 +12,7 @@ const equals = (a, b) => a.length === b.length && a.every((byte, i) => byte === 
 const text = new TextDecoder();
 const encoder = new TextEncoder();
 const STOCK_FSTAB = "/dev/disk0s1 / hfs ro 0 1\n/dev/disk0s2 /private/var hfs rw,nosuid,nodev 0 2\n";
-const V86_FSTAB = "/dev/disk0s1s1 / hfs ro 0 1\n/dev/disk0s1s2 /private/var hfs rw,nosuid,nodev,protect 0 2\n";
+const LWVM_FSTAB = "/dev/disk0s1s1 / hfs ro 0 1\n/dev/disk0s1s2 /private/var hfs rw,nosuid,nodev";
 const deflate = async bytes => new Uint8Array(await new Response(
     new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
 
@@ -38,13 +38,13 @@ async function write_fork(write, volume, id, fork, type, at, bytes)
     expect(done === bytes.length, "Incomplete HFS fork");
 }
 
-async function fix_fstab(volume, write, compress)
+async function fix_fstab(volume, write, compress, fstab)
 {
     const file = await volume.lookup("/private/etc/fstab");
-    expect(file && text.decode(await volume.contents(file)) === STOCK_FSTAB, "Expected the original 10B329 fstab");
+    expect(file && text.decode(await volume.contents(file)) === STOCK_FSTAB, "Expected the original iPhone fstab");
     const attr = await volume.attribute(file.id, "com.apple.decmpfs"), tree = volume.attributes;
     expect(attr && view(attr).getUint32(4, true) === 3, "Expected inline compressed fstab");
-    const contents = encoder.encode(V86_FSTAB), payload = await compress(contents), size = tree.node_size;
+    const contents = encoder.encode(fstab), payload = await compress(contents), size = tree.node_size;
     const updated = new Uint8Array(16 + payload.length);
     updated.set(attr.subarray(0, 16));
     updated.set(payload, 16);
@@ -340,12 +340,18 @@ async function install_system_entry(volume, write, path, library, mode, isDirect
         "Could not read back the installed system entry: " + path);
 }
 
+export async function prepare_system_mounts(volume, write, compress = deflate, data_protection = true)
+{
+    const fstab = LWVM_FSTAB + (data_protection ? ",protect" : "") + " 0 2\n";
+    await fix_fstab(volume, write, compress, fstab);
+    expect(text.decode(await volume.contents(await volume.lookup("/private/etc/fstab"))) === fstab,
+        "Patched fstab could not be read back");
+}
+
 export async function prepare_system_volume(read, write, graphics, compress = deflate, offline = false, library = null, components = null)
 {
     const volume = await new HFSPlus(read).open(), daemons = [];
-    await fix_fstab(volume, write, compress);
-    expect(text.decode(await volume.contents(await volume.lookup("/private/etc/fstab"))) === V86_FSTAB,
-        "Patched fstab could not be read back");
+    await prepare_system_mounts(volume, write, compress);
     if(graphics)
         for(const path of DISPLAY_DAEMONS) daemons.push(await rewrite_daemon(volume, write, path, compress, link_guest_gles));
     if(library)

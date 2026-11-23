@@ -10,6 +10,7 @@ import { AppleGPIO, N90_BUTTONS } from "../../src/apple/s5l8930.js";
 import { AppleUART } from "../../src/apple/uart.js";
 import { AppleI2S } from "../../src/apple/audio.js";
 import { AppleSPI } from "../../src/apple/spi.js";
+import { N94_UID } from "../../src/apple/uid.js";
 
 let now = 0, signals = 0;
 const ports = new Map(), output = [], inputs = new Map();
@@ -1136,6 +1137,10 @@ assert.deepEqual(pairTransfer(0x120100, blockKey, blockIV, encrypted), clear);
 const uid835 = pairTransfer(0x030100, Buffer.alloc(0), Buffer.alloc(16), Buffer.alloc(16, 1));
 assert.equal(uid835.toString("hex"), "75cbb019857f831fffd9e66d0110f2a9");
 console.log("PASS: paired CDMA AES-CBC encrypt/decrypt, fixed N90 UID derivation and both completion interrupts");
+pair.uid = N94_UID;
+const a5_keybag_key = pairTransfer(0x4B0100, Buffer.alloc(0), Buffer.alloc(16), Buffer.alloc(16, 1));
+assert.equal(a5_keybag_key.toString("hex"), "1fc30699f8826751136018428680cfb8");
+console.log("PASS: A5 CDMA AES-CBC 256-bit hardware key used by the 13G37 kernel");
 
 let nativeOff = 0;
 const offPMU = new AppleI2C(cpu,0x83200000,19,vic,true,null,null,null,()=>nativeOff++);

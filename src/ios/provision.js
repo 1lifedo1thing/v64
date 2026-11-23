@@ -1,15 +1,19 @@
-// Simulator-only N90 provisioning. No firmware keys or device secrets.
+// Synthetic keys for the emulated iPhone's initial data volume.
 import { AES, HMAC_SHA1 } from "./crypto.js";
-import { N90_UID } from "../apple/uid.js";
+import { N90_UID, N94_UID } from "../apple/uid.js";
 import { SHA256 } from "../image/sha256.js";
 import { crc32 } from "../android/bytes.js";
 
 const encoder = new TextEncoder();
 const ascii = value => encoder.encode(value);
 const view = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-const derive = label => new SHA256().update(ascii("v86/N90/10B329/" + label)).digest();
-const deviceKey = new Uint8Array(16).fill(1);
-new AES(N90_UID).block(deviceKey, 0, false);
+function provisioning(board)
+{
+    const n94 = board === "N94", prefix = n94 ? "v86/N94/13G37/" : "v86/N90/10B329/";
+    const deviceKey = new Uint8Array(16).fill(1);
+    new AES(n94 ? N94_UID.subarray(0, 16) : N90_UID).block(deviceKey, 0, false);
+    return { derive: label => new SHA256().update(ascii(prefix + label)).digest(), deviceKey };
+}
 
 // The emulated phone has neither a cellular modem nor a SIM. Native
 // Preferences.framework checks ForceNoBuddy before presenting Setup
@@ -44,9 +48,9 @@ function join(parts)
     return out;
 }
 
-function wrap(bytes)
+function wrap(bytes, deviceKey)
 {
-    // RFC 3394, with a fixed 32-byte payload and the N90's synthetic KEK.
+    // RFC 3394 for a 32-byte payload under the simulated device's KEK.
     const result = new Uint8Array(40).fill(0xA6), block = new Uint8Array(16), cipher = new AES(deviceKey);
     result.set(bytes, 8);
     for(let t = 1; t <= 24; t++)
@@ -62,14 +66,16 @@ function wrap(bytes)
     return result;
 }
 
-export function wipe_info()
+export function wipe_info(board = "N90")
 {
+    const { derive } = provisioning(board);
     return { iv: derive("wipe-iv").subarray(0, 16), key: derive("wipe-key") };
 }
 
-export function effaceable_unit()
+export function effaceable_unit(board = "N90")
 {
-    const bytes = new Uint8Array(1024), v = view(bytes), { iv, key } = wipe_info();
+    const { derive, deviceKey } = provisioning(board);
+    const bytes = new Uint8Array(1024), v = view(bytes), { iv, key } = wipe_info(board);
     // The second 16-byte field is zero: these are unencrypted boot pages.
     bytes.set(ascii("ecaF"));
     for(const at of [4, 8, 56]) v.setUint32(at, 1, true);
@@ -80,7 +86,7 @@ export function effaceable_unit()
     v.setUint32(wipe + 8, 0x42414731, true);
     bytes.set(iv, wipe + 12);
     bytes.set(key, wipe + 28);
-    const dkey = wipe + 8 + 52, wrapped = wrap(derive("class4"));
+    const dkey = wipe + 8 + 52, wrapped = wrap(derive("class4"), deviceKey);
     v.setUint16(dkey, 0x4C6B, true);
     v.setUint16(dkey + 2, wrapped.length, true);
     v.setUint32(dkey + 4, 0x446B6579, true);
@@ -129,11 +135,12 @@ function bag_plist(values)
     return join([ascii("bplist00"), ...objects, offsets, trailer]);
 }
 
-export function systembag()
+export function systembag(board = "N90", effaceable = true)
 {
+    const { derive, deviceKey } = provisioning(board);
     const hmacKey = derive("bag-hmac");
     const fields = [field("VERS", 3), field("TYPE", 0), field("UUID", derive("bag-uuid").subarray(0, 16)),
-        field("HMCK", wrap(hmacKey)), field("WRAP", 1), field("SALT", derive("bag-salt").subarray(0, 20)), field("ITER", 1)];
+        field("HMCK", wrap(hmacKey, deviceKey)), field("WRAP", 1), field("SALT", derive("bag-salt").subarray(0, 20)), field("ITER", 1)];
     const cipher = new AES(deviceKey);
     for(const id of [1, 2, 3, 4, 6, 7, 8, 9, 10, 11])
     {
@@ -146,7 +153,8 @@ export function systembag()
     // iOS 6 uses the serialized DATA as the HMAC key, not the message.
     const signature = new HMAC_SHA1(data).mac(hmacKey);
     const inner = bag_plist({ KeyBagKeys: join([field("DATA", data), field("SIGN", signature)]) });
-    const { iv, key } = wipe_info();
+    if(!effaceable) return inner;
+    const { iv, key } = wipe_info(board);
     const pad = 16 - inner.length % 16, payload = join([inner, new Uint8Array(pad).fill(pad)]);
     new AES(key).cbc(payload, iv, false);
     return bag_plist({ _MKBWIPEID: 0x42414731, _MKBIV: iv, _MKBPAYLOAD: payload });

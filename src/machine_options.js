@@ -226,7 +226,9 @@ export function check_machine_options(options)
             throw new Error(`${model} requires ${cores} cooperative ARM32 core(s) and 512 MiB RAM`);
         }
         if(options["apple_model"] !== undefined && options["apple_model"] !== model) throw new Error(`expected apple_model ${model}`);
-        if(options["apple_build"] !== undefined && options["apple_build"] !== "10B329") throw new Error(`expected apple_build 10B329 for ${model}`);
+        const build = options["apple_build"];
+        if(build !== undefined && build !== "10B329" && (!n94 || build !== "13G37"))
+            throw new Error(`unsupported apple_build ${build} for ${model}`);
         for(const name of APPLE_UNAVAILABLE)
         {
             if(options[name]) throw new Error(name + " is not available on " + machine_type);

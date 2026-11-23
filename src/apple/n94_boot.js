@@ -1,6 +1,6 @@
-// Direct XNU handoff for the N94 10B329 diagnostic board.
+// Direct XNU handoff for the N94 board.
 import { CPU_TYPE_ARM, macho_parse } from "./macho.js";
-import { dt_parse, dt_serialize, dt_find, dt_name, dt_property, dt_strings, dt_set } from "./devicetree.js";
+import { dt_parse, dt_serialize, dt_find, dt_name, dt_property, dt_strings, dt_set, dt_walk } from "./devicetree.js";
 import { PPN_CAUS, PPN_BLOCKS_PER_CAU, PPN_DATA, PPN_META, PPN_MLC_PAGES, PPN_SLC_PAGES } from "./ppn_geometry.js";
 
 export const N94_RAM_BASE = 0x80000000;
@@ -54,7 +54,7 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     tree.children = tree.children.filter(child => dt_name(child) !== "baseband");
     const io = required("/arm-io");
     if(has_nand) configure_ppn_tree(tree);
-    const absent = new Set(["isp", "vxe", "vxd", "jpeg", "scaler", "rgbout", "tv-out", "displayport", "usb-complex", "otgphyctrl",
+    const absent = new Set(["isp", "vxe", "vxd", "jpeg", "scaler", "scaler0", "scaler1", "rgbout", "tv-out", "displayport", "usb-complex", "otgphyctrl",
         "ae2", "highland-park", "i2s-switch", "i2s0", "i2s1", "i2s2", "i2s3", "sgx", "clcd", "mipi-dsim"]);
     io.children = io.children.filter(child => !absent.has(dt_name(child)));
     const clock = 24000000;
@@ -72,10 +72,20 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
             "clock-frequency": 800000000, "bus-frequency": 200000000, "memory-frequency": 200000000, "peripheral-frequency": 100000000 }))
             dt_set(cpu, name, cells(hz));
     }
+    const pmgr = dt_find(tree, "/arm-io/pmgr");
+    const voltage_states = pmgr && dt_property(pmgr, "voltage-states1");
+    // Give the iOS 9 memory performance domain a voltage table. The
+    // restore template leaves all three (voltage, latency) entries empty.
+    if(voltage_states?.value.length === 24 && voltage_states.value.every(byte => byte === 0))
+        dt_set(pmgr, "voltage-states1", cells(3, 0, 2, 0, 1, 0));
+
     const chosen = required("/chosen");
     dt_set(chosen, "chip-id", cells(0x8940));
     dt_set(chosen, "firmware-version", encode("v86 direct boot\0"));
     dt_set(chosen, "display-scale", cells(2));
+    // iBoot fills the 64-byte seed in the iOS 9 restore tree on each boot.
+    if(dt_property(chosen, "random-seed")?.value.length === 64)
+        dt_set(chosen, "random-seed", globalThis.crypto.getRandomValues(new Uint8Array(64)));
     // IODTNVRAM needs a bounded proxy partition even when it is empty.
     const nvram = new Uint8Array(8192);
     nvram[0] = 0x70;
@@ -103,6 +113,11 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     dt_set(required("/memory"), "reg", cells(N94_RAM_BASE, usable));
     dt_set(required("/vram"), "reg", cells(N94_RAM_BASE + usable, frame_size));
     if(ramdisk) dt_set(required("/chosen/memory-map"), "RAMDisk", cells(N94_RAM_BASE + ramdisk_offset, ramdisk.length));
+    // Restore trees carry the iBoot placeholder bit in property lengths.
+    // 13G37 walks those lengths as-is in its early device-tree lookup.
+    dt_walk(tree, (_path, node) => {
+        for(const property of node.properties) property.placeholder = false;
+    });
     const dt = dt_serialize(tree);
     const args = align(tree_offset + dt.length, 4096);
     const tables = align(args + 4096, 16384);
