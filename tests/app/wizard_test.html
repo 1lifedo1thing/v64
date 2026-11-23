@@ -887,9 +887,12 @@ const parts = {
         const device = () => wizard.querySelector('select[aria-label="iOS device"]');
         const firmware = () => wizard.querySelector('input[aria-label="iPhone firmware"]');
         check(device().value === "" && !firmware() && !button("Next", wizard), "the device must be selected before choosing firmware");
-        check(device().options.length === 2 && device().options[1].text === "iPhone 4 (GSM) · iOS 6.1.3 (10B329)", "the dropdown lists the supported iPhone and firmware version");
+        check(device().options.length === 4 && device().options[1].text === "iPhone 4 (GSM) · iOS 6.1.3 (10B329)", "the dropdown lists the original iPhone and both iPhone 4s builds");
         device().focus();
-        set(device(), "iPhone3,1");
+        set(device(), "iPhone4,1/13G37");
+        check(steps() === "Source,Keys,Name,Storage,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_9.3.6_13G37_Restore.ipsw"),
+            "the iPhone 4s selection changes the restore file and storage step");
+        set(device(), "iPhone3,1/10B329");
         check(d.activeElement === device(), "the iOS dropdown keeps keyboard focus");
         check(wizard.querySelector(".wizard-body").textContent.includes("iPhone3,1_6.1.3_10B329_Restore.ipsw"), "the exact firmware file is listed");
         check(!button("Next", wizard), "the firmware is required before Keys");

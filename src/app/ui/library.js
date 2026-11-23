@@ -18,6 +18,7 @@ import { reset_ios_data } from "../ios_import.js";
 import { MACHINE_TYPES } from "../../machine_options.js";
 import { recover_symbian_imports } from "../symbian_import.js";
 import { SYBORG_DEVICE } from "../../symbian/catalog.js";
+import { ios_saved_label } from "../../ios/catalog.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
 /** @typedef {import("../vm_config.js").Image} Image */
@@ -57,8 +58,8 @@ async function browser_disks_dialog(store, configs)
                     h("th", null, d.label), h("td", null, format_size(d.size)), h("td", null, users(d.path).join(", ") || "not used"),
                     h("td", null,
                         h("button", { type: "button", onclick: act(async () => {
-                            if((d.ios || configs.some(c => c.ios?.nand?.kind === "browser" && c.ios.nand.path === d.path)) &&
-                                !await confirm("Export the iPhone disk?", "The NAND image contains Apple system files. Keep the export as a personal backup.", "Export")) return;
+                            if((d.ios || configs.some(c => c.ios && browser_disk_paths(c).includes(d.path))) &&
+                                !await confirm("Export the iPhone disk?", "The image contains Apple system files. Keep the export as a personal backup.", "Export")) return;
                             await export_disk(d.id, d.label.replace(/[^\w.-]+/g, "_") + ".img", download);
                         }) }, "Export"), " ",
                         h("button.danger", { type: "button", onclick: act(async () =>
@@ -245,7 +246,7 @@ export async function open_library(root)
             tabindex: "0",
             onclick: () => { selected = c.id; render(); },
             onkeydown: e => { if(e.key === "Enter" || e.key === " ") { selected = c.id; render(); } },
-        }, h("span.vm-name", null, c.name), c.ios ? h("span.vm-state", null, "iPhone 4 · iOS 6.1.3") :
+        }, h("span.vm-name", null, c.name), c.ios ? h("span.vm-state", null, ios_saved_label(c.ios)) :
             c.symbian ? h("span.vm-state", null, c.machine.type === SYBORG_DEVICE.id ?
                 SYBORG_DEVICE.name + " (" + SYBORG_DEVICE.model + ") · " + c.symbian.sw_version : "Unavailable Symbian machine") : null,
         h("span.vm-state", null, running.has(c.id) ? "Running in another tab" :

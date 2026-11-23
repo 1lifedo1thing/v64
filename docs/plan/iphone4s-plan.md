@@ -23,6 +23,15 @@ N90 和 N94 的 6.1.3 共用 build 号。导入器须同时匹配产品型号、
 
 两份 4s 本地固件各自产生对应组件清单。用同为 10B329 的 N90 设备树替换 N94 设备树时，导入器在写盘前报出不匹配的板号。合成固件可覆盖选择逻辑，原版固件与生成卷保留在本地。
 
+两份原版 IPSW 均通过 SHA-1 核对，解出的设备树均为 N94AP，BuildIdentity 均选用擦除安装项。
+
+| iOS build | 设备树节点数 | 内核 | 系统卷格式及字节数 | 共享缓存内 OpenGLES UUID |
+| --- | ---: | --- | --- | --- |
+| 10B329 | 101 | ARM32，Darwin 13.0.0 | HFSX，1,279,774,720 | `f2ede6b206f336de82cc38619692e762` |
+| 13G37 | 102 | ARM32，Darwin 15.6.0 | HFSX，2,113,421,312 | `7ce3ef00504a3af8ad9935aaa4ce9221` |
+
+用 `node tools/ios/ipsw.mjs manifest <ipsw> --keys <json>` 在本机生成含组件路径及 SHA-256 的清单。用 `node tools/ios/ipsw.mjs prepare <ipsw> <boot-media.img> --keys <json>` 保存供 N94 使用的引导素材和原始系统卷。N94 虚拟机按型号与 build 保存这份介质，控制台会显示 A5 的引导能力尚在开发。N90 继续使用既有 NAND 格式。
+
 ### VM 管理器与控制台 UI
 
 现在向导的 IPSW 名称和密钥提示取自 `N90_RESTORE`，虚拟机列表和设置页直接写着 iPhone 4，控制台则用 `machine_type === "s5l8930"` 决定部分操作。S0 先把这几处接到同一份型号与 build 配置。运行时再从当前 VM 读取屏幕、图形桥与安装服务的就绪状态。这套 UI 也供 5s 使用。[新建向导](../../src/app/ui/wizard.js) · [虚拟机列表](../../src/app/ui/library.js) · [配置摘要](../../src/app/ui/describe.js) · [控制台](../../src/app/ui/console.js)

@@ -11,7 +11,10 @@ import { DEFAULT_FORM, settings_to_options } from "../../src/browser/vm_options.
 import { start_settings } from "../../src/browser/query_compat.js";
 import { FORMAT, VERSION, new_config, new_ios_config, with_defaults, migrate, validate_config, check_config, config_to_options, uefi_vars_template } from "../../src/app/vm_config.js";
 import { PRESETS, preset_config } from "../../src/app/guest_presets.js";
-import { N90_RESTORE } from "../../src/ios/catalog.js";
+import { N90_RESTORE, N94_IOS6_RESTORE, N94_IOS9_RESTORE } from "../../src/ios/catalog.js";
+import { ios_media_size } from "../../src/ios/boot_media.js";
+import { change } from "../../src/app/vm_model.js";
+import { config_images } from "../../src/app/vm_store.js";
 
 let passed = 0;
 function test(name, fn)
@@ -517,6 +520,29 @@ test("iPhone 4 enables the ARM32 JIT by default and honors an explicit opt-out",
     assert.deepEqual(config_to_options(migrate(c), ENV).jit_switches, { a64_page: 1, a64_page_hot: 32768, a64_step_stats: 0 });
     c.cpu.jit = "false";
     assert.equal(validate_config(c)[0].path, "cpu.jit");
+});
+
+test("both iPhone 4s builds retain their own media and options when saved and reopened", () =>
+{
+    for(const profile of [N94_IOS6_RESTORE, N94_IOS9_RESTORE])
+    {
+        const media = { kind: "browser", path: `v86/disks/${profile.build}.img`, size: ios_media_size(profile) };
+        const created = new_ios_config(profile.name, media, true, profile);
+        const edited = change(created, "ios.orientation", 90).config;
+        const reopened = migrate(JSON.parse(JSON.stringify(edited)));
+        assert.deepEqual(validate_config(reopened), []);
+        assert.deepEqual(config_images(reopened), [media]);
+        assert.equal(reopened.ios.orientation, 90);
+        assert.equal(reopened.ios.gles_proxy, true);
+        const options = config_to_options(reopened, ENV);
+        assert.equal(options.machine_type, "s5l8940");
+        assert.equal(options.cpu_profile, "cortex-a9");
+        assert.equal(options.cpu_cores, 2);
+        assert.equal(options.apple_build, profile.build);
+        assert.match(options.ios.boot_media.url, new RegExp(profile.build));
+        reopened.ios.model = "iPhone3,1";
+        assert.ok(validate_config(reopened).some(problem => problem.path === "ios"));
+    }
 });
 
 test("UEFI: OVMF's images in place of the BIOS images; on i440FX with QEMU's layout; the library accepts both machines", () =>

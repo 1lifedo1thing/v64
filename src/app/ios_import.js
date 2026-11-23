@@ -2,6 +2,7 @@
 import { delete_disk, finish_disk, make_room, replace_disk_record, reserve_disk } from "./browser_disks.js";
 import { query_append } from "./emulator_bridge.js";
 import { N90_RESTORE } from "../ios/catalog.js";
+import { ios_media_size } from "../ios/boot_media.js";
 
 export { N90_RESTORE };
 
@@ -30,12 +31,12 @@ function worker_request(message, options)
 
 export function inspect_ios_package(file, options = {})
 {
-    return worker_request({ op: "inspect", file }, options);
+    return worker_request({ op: "inspect", file, model: options.profile?.model, build: options.profile?.build }, options);
 }
 
 export function verify_ios_keys(file, keys, options = {})
 {
-    return worker_request({ op: "keys", file, keys }, options);
+    return worker_request({ op: "keys", file, keys, model: options.profile?.model, build: options.profile?.build }, options);
 }
 
 async function discard_import(id)
@@ -66,13 +67,16 @@ export async function reset_ios_data(id, progress)
 export async function import_ios_package(file, keys, label, options)
 {
     // Only written NAND chunks and the original system volume count.
-    const { id } = await reserve_disk(4 * 1024 ** 3, options.prefs);
+    const profile = options.profile || N90_RESTORE;
+    const size = ios_media_size(profile);
+    const { id } = await reserve_disk(profile === N90_RESTORE ? 4 * 1024 ** 3 : size, options.prefs);
     try
     {
         await worker_request({ op: "import", id, file, keys,
+            model: profile.model, build: profile.build,
             acceleration: options.acceleration, library: options.library || null }, options);
-        return await finish_disk(id, label, { source: file.name, size: N90_RESTORE.nand_bytes,
-            ios: { model: N90_RESTORE.model, build: N90_RESTORE.build } });
+        if(options.signal?.aborted) throw new Error("Cancelled");
+        return await finish_disk(id, label, { source: file.name, size, ios: { model: profile.model, build: profile.build } });
     }
     catch(error)
     {

@@ -20,7 +20,9 @@ import { create_disk } from "../browser_disks.js";
 import { inspect_android_package, import_android_package, import_android_package_to_service, sort_android_files, hash_file, USERDATA_GIB,
     DEFAULT_USERDATA_GIB } from "../android_import.js";
 import { ANDROID_CATALOG } from "../android_catalog.js";
-import { N90_RESTORE, import_ios_package, inspect_ios_package, verify_ios_keys } from "../ios_import.js";
+import { import_ios_package, inspect_ios_package, verify_ios_keys } from "../ios_import.js";
+import { IOS_RESTORES, N90_RESTORE, ios_restore, ios_restore_label } from "../../ios/catalog.js";
+import { ios_media_size } from "../../ios/boot_media.js";
 import { new_ios_config } from "../vm_config.js";
 import { check_syborg_package, import_syborg_package } from "../symbian_import.js";
 import { SYBORG_DEVICE, SYMBIAN_DEVICES } from "../../symbian/catalog.js";
@@ -32,6 +34,7 @@ import { MAX_ARRAY_BUFFER_SIZE_MB } from "../../browser/vm_options.js";
 /** @typedef {import("../disk_service_client.js").Service} Service */
 
 const IOS_NAME = `${N90_RESTORE.name} · iOS ${N90_RESTORE.version}`;
+const restore_value = profile => profile ? `${profile.model}/${profile.build}` : "";
 const SOURCES = [
     ["cdrom", "A CD or DVD image (an installation or live CD)"],
     ["floppy", "A floppy image"],
@@ -74,7 +77,8 @@ export function open_wizard(options)
              *     package; checks: each dropped part's against it (ok, checking…, or what differs); room: the site's storage left (null: unknown) */
             android: { file: null, gsi: null, debug_ramdisk: null, info: null, error: "", userdata_gib: DEFAULT_USERDATA_GIB,
                 entry: ANDROID_CATALOG.default_entry, checks: {} },
-            ios: { device: "", name: unique(IOS_NAME), file: /** @type {File | null} */ (null), library: /** @type {File | null} */ (null),
+            ios: { profile: /** @type {typeof IOS_RESTORES[number] | null} */ (null), name: unique(IOS_NAME),
+                file: /** @type {File | null} */ (null), library: /** @type {File | null} */ (null), components: /** @type {Record<string, string> | null} */ (null),
                 checked: false, keys: "", key_file: "", keys_ok: false, acceleration: true, network: true, checking: /** @type {AbortController | null} */ (null),
                 results: /** @type {Array<[string, boolean, string]>} */ ([]) },
             symbian: { device: "", name: unique(SYBORG_DEVICE.name), file: /** @type {File | null} */ (null),
@@ -97,8 +101,9 @@ export function open_wizard(options)
             element.close(); element.remove(); resolve(value);
         };
         element.addEventListener("cancel", e => { e.preventDefault(); if(state.importing) state.importing.abort(); else close(null); });
-        const step_titles = () => state.source === "symbian" ? ["Source", "Name", "Summary"] :
-            state.source === "ios" ? ["Source", "Keys", "Name", "NAND", "Summary"] : ["Source", "System", "Name", "Hard disk", "Summary"];
+        const step_titles = () => state.source === "symbian" ? ["Source", "Name", "Summary"] : state.source === "ios" ?
+            ["Source", "Keys", "Name", state.ios.profile && state.ios.profile !== N90_RESTORE ? "Storage" : "NAND", "Summary"] :
+            ["Source", "System", "Name", "Hard disk", "Summary"];
 
         function unique(name)
         {
@@ -128,8 +133,9 @@ export function open_wizard(options)
         {
             if(state.source === "ios")
             {
-                const config = new_ios_config(state.ios.name.trim() || N90_RESTORE.name,
-                    { kind: "browser", path: made || "(made when finished)", size: N90_RESTORE.nand_bytes }, state.ios.acceleration);
+                const profile = state.ios.profile;
+                const config = new_ios_config(state.ios.name.trim() || profile.name,
+                    { kind: "browser", path: made || "(made when finished)", size: ios_media_size(profile) }, state.ios.acceleration, profile);
                 config.notes = state.notes;
                 if(config.ios) config.ios.network = state.ios.network;
                 return config;
@@ -202,7 +208,7 @@ export function open_wizard(options)
                     state.progress = "Preparing iPhone firmware…";
                     render();
                     const disk = await import_ios_package(i.file, i.keys, i.name, {
-                        prefs: options.store, signal: abort.signal, library: i.library, acceleration: i.acceleration, progress: ios_progress,
+                        prefs: options.store, profile: i.profile, signal: abort.signal, library: i.library, acceleration: i.acceleration, progress: ios_progress,
                     });
                     url = disk.path;
                 }
@@ -435,14 +441,23 @@ export function open_wizard(options)
             const i = state.ios;
             i.checking?.abort();
             const checking = i.checking = new AbortController();
-            Object.assign(i, { file, checked: false, keys_ok: false, results: [] });
+            Object.assign(i, { file, checked: false, keys: "", key_file: "", keys_ok: false, components: null, results: [] });
             state.error = "";
             state.progress = "Checking the IPSW…";
             render();
             try
             {
-                await inspect_ios_package(file, { signal: checking.signal, progress: ios_progress });
-                if(i.checking === checking) i.checked = true;
+                const inspected = await inspect_ios_package(file, { profile: i.profile, signal: checking.signal, progress: ios_progress });
+                if(i.checking === checking)
+                {
+                    if(!i.profile)
+                    {
+                        i.profile = ios_restore(inspected.model, inspected.build);
+                        i.name = unique(`${i.profile.name} · iOS ${i.profile.version}`);
+                    }
+                    i.components = inspected.components;
+                    i.checked = true;
+                }
             }
             catch(error) { if(!checking.signal.aborted) state.error = error.message; }
             finally
@@ -453,22 +468,29 @@ export function open_wizard(options)
 
         function ios_picker()
         {
-            const i = state.ios;
-            const device = source_select("iOS device", i.device, [{ value: "", title: "Choose a device…" },
-                { value: N90_RESTORE.model, title: `${IOS_NAME} (${N90_RESTORE.build})` }], value => {
+            const i = state.ios, profile = i.profile;
+            const device = source_select("iOS device", restore_value(profile), [{ value: "", title: "Choose a device…" },
+                ...IOS_RESTORES.map(p => ({ value: restore_value(p), title: ios_restore_label(p) }))], value => {
                 i.checking?.abort();
-                Object.assign(i, { device: value, file: null, checked: false, keys: "", key_file: "", keys_ok: false, checking: null, results: [] });
+                const next = IOS_RESTORES.find(p => restore_value(p) === value) || null;
+                if(next && next !== profile)
+                    i.name = unique(`${next.name} · iOS ${next.version}`);
+                Object.assign(i, { profile: next, file: null, components: null,
+                    checked: false, keys: "", key_file: "", keys_ok: false, checking: null, results: [] });
                 state.error = "";
                 state.progress = "";
                 render();
             });
-            if(!i.device) return device;
             const input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".ipsw", "aria-label": "iPhone firmware" }));
             input.onchange = () => { if(input.files?.[0]) void take_ipsw(input.files[0]); };
             const zone = h("div.drop-zone", null,
-                h("p", null, "Choose or drop your own " + N90_RESTORE.file + " (" + format_size(N90_RESTORE.size) + ")."),
-                h("p.note", null, "SHA-1: " + N90_RESTORE.sha1), input,
-                i.file ? h("p", null, i.file.name + (i.checked ? " — verified" : "")) : null);
+                profile ? [
+                    "purpose" in profile ? h("p.note", null, profile.purpose + ". Imports can be saved while A5 boot is in development.") : null,
+                    h("p", null, "Choose or drop " + profile.file + " (" + format_size(profile.size) + ")."),
+                    h("p.note", null, "SHA-1: " + profile.sha1), input,
+                ] : h("p", null, "Drop an IPSW to identify the device and iOS version."),
+                i.file ? h("p", null, i.file.name + (i.checked ? " — verified" : "")) : null,
+                i.components ? h("ul", null, Object.values(i.components).filter(Boolean).map(path => h("li", null, path))) : null);
             zone.ondragover = event => { event.preventDefault(); zone.classList.add("over"); };
             zone.ondragleave = () => zone.classList.remove("over");
             zone.ondrop = event => {
@@ -482,7 +504,7 @@ export function open_wizard(options)
 
         function ios_keys_step()
         {
-            const i = state.ios;
+            const i = state.ios, profile = i.profile;
             const input = /** @type {HTMLTextAreaElement} */ (h("textarea", { rows: 8, cols: 56, spellcheck: false,
                 autocomplete: "off", placeholder: "Paste the entire keys JSON here", "aria-label": "iPhone firmware keys" }));
             input.value = i.key_file ? "" : i.keys;
@@ -503,7 +525,7 @@ export function open_wizard(options)
                         if(checking.signal.aborted) return;
                         i.keys = keys;
                     }
-                    const failures = await verify_ios_keys(i.file, i.keys, { signal: checking.signal, progress: ios_progress,
+                    const failures = await verify_ios_keys(i.file, i.keys, { profile, signal: checking.signal, progress: ios_progress,
                         check: (name, ok, message) => i.results.push([name, ok, message]) });
                     if(i.checking === checking) i.keys_ok = failures === 0;
                 }
@@ -534,10 +556,10 @@ export function open_wizard(options)
             return [
                 h("div", null,
                     h("h3", null, "Firmware keys"),
-                    h("p", null, "These public keys let v86 read the iPhone 4 firmware you selected."),
+                    h("p", null, "These public keys let v86 read " + ios_restore_label(profile) + "."),
                     h("ol", null,
-                        h("li", null, h("a", { href: "https://theapplewiki.com/wiki/Keys:" + N90_RESTORE.wiki_keys_title,
-                            target: "_blank", rel: "noopener noreferrer" }, "Open iPhone3,1 (10B329) keys on The Apple Wiki"),
+                        h("li", null, h("a", { href: "https://theapplewiki.com/wiki/Keys:" + profile.wiki_keys_title,
+                            target: "_blank", rel: "noopener noreferrer" }, `Open ${profile.model} (${profile.build}) keys on The Apple Wiki`),
                         ". In the JSON row, click ", h("strong", null, "Keys"), ". If the JSON opens as text, save it with Ctrl+S or ⌘S."),
                         h("li", null, "Choose the saved file below. v86 checks it against your IPSW automatically."))),
                 h("label.field", null, h("span", null, "Keys JSON file"), load),
@@ -707,7 +729,10 @@ export function open_wizard(options)
         {
             if(state.source === "ios")
             {
-                const i = state.ios, library = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".dylib", "aria-label": "Local graphics adapter" }));
+                const i = state.ios;
+                if(i.profile !== N90_RESTORE) return h("p", null,
+                    "Prepare " + format_size(ios_media_size(i.profile)) + " of boot media in this browser. The A5 runtime is still in development.");
+                const library = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".dylib", "aria-label": "Local graphics adapter" }));
                 library.onchange = () => { i.library = library.files?.[0] || null; render(); };
                 return [
                     h("p", null, "Create a 16 GB iPhone NAND disk in this browser. The system and your changes stay on this computer."),
@@ -833,6 +858,7 @@ export function open_wizard(options)
                 h("p.note", null, "The image contains Apple system files. Keep it as a personal backup."),
                 h("table.hardware", null, h("tbody", null, hardware_rows(config).map(([name, value]) =>
                     h("tr", null, h("th", null, name), h("td", null, value))))),
+                state.ios.components ? h("ul", null, Object.values(state.ios.components).filter(Boolean).map(path => h("li", null, path))) : null,
             ];
             const p = /** @type {import("../guest_presets.js").Preset} */ (preset(state.preset));
             return [
@@ -857,8 +883,9 @@ export function open_wizard(options)
                 if(state.source === "ios")
                 {
                     const i = state.ios;
-                    if(!i.device) return "Choose an iOS device";
-                    return i.checked ? "" : i.checking ? "Checking the IPSW…" : "Choose the supported IPSW";
+                    if(i.checking) return "Checking the IPSW…";
+                    if(!i.profile) return "Choose an iOS device or drop an IPSW";
+                    return i.checked ? "" : "Choose the supported IPSW";
                 }
                 if(state.source === "direct") return state.direct.bzimage ? "" : "Choose the kernel";
                 if(state.source === "android")

@@ -51,8 +51,8 @@ export function choices(config)
         cpu_types: CPU_TYPES.slice(),
         /** the CPU models to offer (cpu.profile), null (automatic) first */
         cpu_profiles: [null, ...allowed.cpu_profiles],
-        machine_types: config.ios ? ["s5l8930"] : config.symbian ? [config.machine.type] :
-            allowed.machine_types.filter(machine => !["s5l8930", "symbian-syborg"].includes(machine)),
+        machine_types: config.ios || config.symbian ? [config.machine.type] :
+            allowed.machine_types.filter(machine => !["s5l8930", "s5l8940", "symbian-syborg"].includes(machine)),
         graphics_adapters: allowed.graphics_adapters,
         net_devices: allowed.net_device_types,
         sound_devices: ranchu ? RANCHU_SOUND_DEVICES : virt ? VIRT_SOUND_DEVICES : SOUND_DEVICES,
@@ -96,7 +96,7 @@ function fit(c, notes)
     const virt = c.machine.type === "virt", ranchu = c.machine.type === "ranchu";
     const note = text => { if(!notes.includes(text)) notes.push(text); };
 
-    if(!allowed.machine_types.includes(c.machine.type))
+    if(!allowed.machine_types.includes(c.machine.type) && !(c.ios?.boot_media && c.machine.type === "s5l8940"))
     {
         c.machine.type = allowed.machine_types[0];
         note("Machine: " + c.machine.type + " (the " + c.cpu.type + " CPU's)");

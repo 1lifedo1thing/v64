@@ -1,5 +1,6 @@
-// Local preparation of the single supported 10B329 restore image.
-import { check_payload, extract_system_partition, ipsw_check, ipsw_image, ipsw_open, ipsw_sha1, keys_parse } from "./ipsw.js";
+// Local preparation of restore images. N90 has a bootable NAND layout.
+import { check_payload, extract_system_partition, ipsw_check, ipsw_image, ipsw_restore_key, keys_parse,
+    read_restore_tree, select_ipsw_restore } from "./ipsw.js";
 import { complzss_decompress } from "./lzss.js";
 import { prepare_system_volume } from "./system_volume.js";
 import { check_guest_library, graphics_kernel, has_offline_lockdown, LOCKDOWN_DAEMON } from "./guest_load.js";
@@ -12,39 +13,60 @@ import { write_nand_boot } from "./nand_boot.js";
 import { initial_install_state, install_allowlist } from "./install_trust.js";
 import { NAND_BYTES, NAND_SLOT, nand_offset } from "../apple/nand_geometry.js";
 import { N90_RESTORE } from "./catalog.js";
+import { ios_media_size, SYSTEM_OFFSET, write_ios_media_header } from "./boot_media.js";
 
-export async function inspect_n90_ipsw(read, size, progress = () => {})
+function restore_keys(ipsw, source, profile, components)
 {
-    const model = N90_RESTORE;
-    if(size !== model.size) throw new Error("Choose the original " + model.file + " (" + model.size + " bytes)");
-    const ipsw = await ipsw_open(read, size);
-    if(ipsw.build !== model.build || ipsw.version !== model.version || !ipsw.product_types.includes(model.model) ||
-        !ipsw.boards.includes(model.board)) throw new Error("The IPSW is not for iPhone 4 (GSM), iOS 6.1.3 (10B329)");
-    if(await ipsw_sha1(read, size, done => progress("Checking IPSW", done, size)) !== model.sha1)
-        throw new Error("The IPSW's SHA-1 does not match the supported firmware");
-    return ipsw;
-}
-
-function n90_keys(ipsw, source)
-{
-    const keys = keys_parse(source), model = N90_RESTORE;
-    if(keys.device !== model.model || keys.build !== model.build) throw new Error("The keys must be for iPhone3,1 build 10B329");
-    for(const [name, path] of [["Kernelcache", ipsw.kernelcache], ["DeviceTree", ipsw.devicetree],
-        ["RestoreRamdisk", ipsw.restore_ramdisk], ["RootFileSystem", ipsw.system_image]])
-    {
-        const entry = keys.images[name] && ipsw.member(keys.images[name].file);
-        if(!entry || path && entry.name !== path) throw new Error(name + ": missing key or wrong IPSW member");
-    }
+    const keys = keys_parse(source, profile);
+    for(const name of ["Kernelcache", "DeviceTree", "RestoreRamdisk", "RootFileSystem"])
+        ipsw_restore_key(ipsw, components, keys, name);
+    if(keys.images.AppleLogo) ipsw_restore_key(ipsw, components, keys, "AppleLogo");
     return keys;
 }
 
-export async function verify_n90_keys(ipsw, source, report, progress = () => {})
+export async function verify_restore_keys(ipsw, source, expected, report, progress = () => {})
 {
-    const keys = n90_keys(ipsw, source);
+    const { profile, components } = select_ipsw_restore(ipsw, expected);
+    const keys = restore_keys(ipsw, source, profile, components);
     return ipsw_check(ipsw, keys, report, (name, done) => {
         const entry = ipsw.member(keys.images[name].file);
         progress("Checking " + name, done, entry.compressed_size);
-    });
+    }, profile);
+}
+
+async function restore_boot_files(ipsw, keys, profile, progress)
+{
+    async function payload(name)
+    {
+        const image = keys.images[name], result = await ipsw_image(ipsw, image);
+        check_payload(result.type, result.data);
+        return result.data;
+    }
+    progress("Decrypting boot files", 0, 1);
+    const tree = await payload("DeviceTree");
+    read_restore_tree(tree, profile);
+    const kernel = complzss_decompress(await payload("Kernelcache"));
+    await payload("RestoreRamdisk");
+    const logo = keys.images.AppleLogo ? await payload("AppleLogo") : undefined;
+    return { kernel, tree, ...(logo ? { logo } : {}) };
+}
+
+export async function prepare_ios_boot_media(ipsw, source, profile, progress = () => {})
+{
+    const { components } = select_ipsw_restore(ipsw, profile);
+    const keys = restore_keys(ipsw, source, profile, components);
+    const parts = await restore_boot_files(ipsw, keys, profile, progress);
+    const root = keys.images.RootFileSystem;
+    const entry = ipsw.member(root.file);
+    return async media => {
+        const system = await extract_system_partition(ipsw, root, (offset, bytes) => {
+            if(offset + bytes.length > profile.system_bytes) throw new Error("The system partition exceeds the selected iPhone profile");
+            media.write(SYSTEM_OFFSET + offset, bytes);
+        }, (stage, done) => progress(stage === "check" ? "Checking root filesystem" : "Extracting system volume", done, entry.compressed_size));
+        if(system.size !== profile.system_bytes) throw new Error("The system partition size differs from the selected iPhone profile");
+        media.resize(ios_media_size(profile));
+        write_ios_media_header(media, profile, parts);
+    };
 }
 
 // The system scratch store is a seekable zero-filled file. The data volume
@@ -82,19 +104,11 @@ function sparse_data()
 
 export async function assemble_n90(ipsw, keySource, scratch, nand, library, progress = () => {}, components = null)
 {
-    const keys = n90_keys(ipsw, keySource);
+    const restore = select_ipsw_restore(ipsw, N90_RESTORE);
+    const keys = restore_keys(ipsw, keySource, restore.profile, restore.components);
     if(library) check_guest_library(library);
-    async function payload(name)
-    {
-        const image = keys.images[name], result = await ipsw_image(ipsw, image);
-        check_payload(result.type, result.data);
-        return result.data;
-    }
-    progress("Decrypting boot files", 0, 1);
-    let kernel = complzss_decompress(await payload("Kernelcache"));
-    const tree = await payload("DeviceTree");
-    await payload("RestoreRamdisk"); // check the supplied key, not used for a normal boot
-    const logo = keys.images.AppleLogo ? await payload("AppleLogo") : undefined;
+    const { kernel: original, tree, logo } = await restore_boot_files(ipsw, keys, restore.profile, progress);
+    let kernel = original;
     const root = keys.images.RootFileSystem, entry = ipsw.member(root.file);
     const system = await extract_system_partition(ipsw, root, scratch.write, (stage, done) =>
         progress(stage === "check" ? "Checking root filesystem" : "Extracting system volume", done, entry.compressed_size));

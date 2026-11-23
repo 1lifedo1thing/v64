@@ -37,6 +37,7 @@ export const CPU_PROFILES = {
     "generic-arm64-v1.1": { cpu_type: "arm64", hidden: true },
     "cortex-a15": { cpu_type: "arm32" },
     "cortex-a8": { cpu_type: "arm32" },
+    "cortex-a9": { cpu_type: "arm32" },
     "arm1136-r2": { cpu_type: "arm32" },
 };
 
@@ -46,6 +47,7 @@ export const DEFAULT_CPU_PROFILES = { "x86": "generic-x86", "x86_64": "generic-x
 /** The CPU models a machine takes, where it is choosy: machine_type → cpu_type → models */
 export const MACHINE_CPU_PROFILES = { "virt": { "arm32": ["cortex-a15"] }, "ranchu": { "arm32": ["cortex-a15"] },
     "s5l8930": { "arm32": ["cortex-a8"] },
+    "s5l8940": { "arm32": ["cortex-a9"] },
     [SYBORG_MACHINE]: { "arm32": [SYBORG_PROFILE.cpu] } };
 
 /**
@@ -67,10 +69,10 @@ export function cpu_profiles_of(cpu_type, machine_type)
  * management, AHCI; docs/q35.md), "virt" (the ARM board, docs/virt.md) and
  * "ranchu" (the Android emulator's ARM board: its SDK images, src/virt/ranchu.js)
  */
-export const MACHINE_TYPES = ["i440fx", "q35", "virt", "ranchu", "s5l8930", SYBORG_MACHINE];
+export const MACHINE_TYPES = ["i440fx", "q35", "virt", "ranchu", "s5l8930", "s5l8940", SYBORG_MACHINE];
 /** The ARM CPUs' machines */
-export const ARM_MACHINE_TYPES = ["virt", "ranchu", "s5l8930", SYBORG_MACHINE];
-const ARM32_MACHINES = ["s5l8930", SYBORG_MACHINE];
+export const ARM_MACHINE_TYPES = ["virt", "ranchu", "s5l8930", "s5l8940", SYBORG_MACHINE];
+const ARM32_MACHINES = ["s5l8930", "s5l8940", SYBORG_MACHINE];
 
 /**
  * The most cores (`cpu_cores`) of the PC machines (src/platform.js): must
@@ -154,6 +156,8 @@ export function check_machine_options(options)
             "\"generic-arm64-compat32\" (\"v3\"), \"generic-arm64-v1.1\", \"generic-arm64-v1\"");
     }
     const cpu_profile = options["cpu_profile"];
+    if(options["machine_type"] === "s5l8940" || cpu_profile === "cortex-a9")
+        throw new Error("The iPhone 4s firmware can be prepared and saved. A5 boot is still in development.");
     if(cpu_profile !== undefined && !Object.prototype.hasOwnProperty.call(CPU_PROFILES, cpu_profile))
     {
         throw new Error("Unknown cpu_profile " + JSON.stringify(cpu_profile) + "; supported: " +
@@ -212,7 +216,7 @@ export function check_machine_options(options)
                 "the " + machine_type + " machine needs cpu_type \"arm64\" or \"arm32\""));
     }
     const apple = machine_type === "s5l8930";
-    if((options["ios"] || options["apple_model"]) && !apple) throw new Error("ios and apple_model require machine_type s5l8930");
+    if((options["ios"] || options["apple_model"] || options["apple_build"]) && !apple) throw new Error("ios, apple_model and apple_build require an iPhone machine");
     if(apple)
     {
         if(cpu_type !== "arm32" || options["cpu_cores"] !== undefined && options["cpu_cores"] !== 1 ||
@@ -221,6 +225,7 @@ export function check_machine_options(options)
             throw new Error("iPhone3,1 requires one ARM32 core and 512 MiB RAM");
         }
         if(options["apple_model"] !== undefined && options["apple_model"] !== "iPhone3,1") throw new Error("expected apple_model iPhone3,1");
+        if(options["apple_build"] !== undefined && options["apple_build"] !== "10B329") throw new Error("expected apple_build 10B329 for iPhone3,1");
         for(const name of APPLE_UNAVAILABLE)
         {
             if(options[name]) throw new Error(name + " is not available on s5l8930");
@@ -498,9 +503,9 @@ export function allowed_options(cpu_type, machine_type)
         unavailable["bios"] = unavailable["vga_bios"] = "the virt machine has no PC firmware (it boots its kernel directly)";
         unavailable["fda"] = unavailable["fdb"] = "the virt machine has no floppy controller";
         unavailable["acpi"] = "the virt machine describes itself with a device tree, not ACPI";
-        if(machine_type === "s5l8930")
+        if(machine_type === "s5l8930" || machine_type === "s5l8940")
         {
-            for(const name of APPLE_UNAVAILABLE) unavailable[name] = "the iPhone 4 board has no " + name;
+            for(const name of APPLE_UNAVAILABLE) unavailable[name] = "the iPhone board has no " + name;
         }
         if(syborg)
         {
@@ -525,7 +530,8 @@ export function allowed_options(cpu_type, machine_type)
         }
     }
     return {
-        machine_types: is_arm(cpu_type) ? ARM_MACHINE_TYPES.filter(m => !ARM32_MACHINES.includes(m) || cpu_type === "arm32") : MACHINE_TYPES.filter(m => !ARM_MACHINE_TYPES.includes(m)),
+        machine_types: is_arm(cpu_type) ? ARM_MACHINE_TYPES.filter(m => m !== "s5l8940" &&
+            (!ARM32_MACHINES.includes(m) || cpu_type === "arm32")) : MACHINE_TYPES.filter(m => !ARM_MACHINE_TYPES.includes(m)),
         graphics_adapters: machine_type === "ranchu" || ARM32_MACHINES.includes(machine_type) ? ["none"] : virt ? VIRT_GRAPHICS_ADAPTERS.slice() : GRAPHICS_ADAPTERS.slice(),
         net_device_types: ARM32_MACHINES.includes(machine_type) ? ["none"] : virt ? VIRT_NET_DEVICE_TYPES.slice() : NET_DEVICE_TYPES.slice(),
         // (the virt machine's sound is virtio_sound)
@@ -533,7 +539,7 @@ export function allowed_options(cpu_type, machine_type)
         // (the virt machine's input is virtio_input)
         usb_controllers: virt ? [] : USB_CONTROLLERS.slice(),
         cpu_profiles: cpu_profiles_of(cpu_type, machine_type),
-        max_cores: ARM32_MACHINES.includes(machine_type) ? 1 : MAX_CORES,
+        max_cores: machine_type === "s5l8940" ? 2 : ARM32_MACHINES.includes(machine_type) ? 1 : MAX_CORES,
         acpi: virt ? "none" : machine_type === "q35" ? "required" : "with_cores",
         unavailable,
     };

@@ -27,6 +27,7 @@ import { make_transfer_card, transfer_card_packages } from "../../symbian/transf
 import { syborg_controls } from "./syborg_controls.js";
 import { hardware_rows } from "./describe.js";
 import { SYBORG_DEVICE } from "../../symbian/catalog.js";
+import { ios_saved_label } from "../../ios/catalog.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
 /** @typedef {import("../vm_config.js").Image} Image */
@@ -255,6 +256,11 @@ export async function open_console(root, target)
                 return;
             }
             set_title(config.name);
+            if(config.ios?.boot_media)
+            {
+                fail(ios_saved_label(config.ios) + ": firmware prepared. A5 boot is still in development.");
+                return;
+            }
             if(config.symbian && config.machine.type !== SYBORG_DEVICE.id)
             {
                 fail("This Symbian machine is unavailable. Create a Nokia 5800 VM using an RM-356 firmware archive.");

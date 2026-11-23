@@ -9,7 +9,8 @@ import { CPU_PROFILES, MACHINE_CPU_PROFILES, ARM_MACHINE_TYPES, CPU_TYPES, FIRMW
     check_machine_options } from "../machine_options.js";
 import { ANDROID_DEVICES as ANDROID_DEVICE_MODELS } from "../android/bootloader.js";
 import { DEFAULT_GLES_VERSION, GLES_VERSIONS } from "../android/devices.js";
-import { N90_RESTORE } from "../ios/catalog.js";
+import { IOS_RESTORES, N90_RESTORE, ios_restore } from "../ios/catalog.js";
+import { ios_media_size } from "../ios/boot_media.js";
 import { IOS_NETWORK_RELAY } from "../ios/network.js";
 import { SYBORG_DEVICE, SYBORG_MEDIA } from "../symbian/catalog.js";
 import { SYBORG_MACHINE, SYBORG_PROFILE, SYBORG_C_SEEDS, SYBORG_MIB, syborg_wisp_url } from "../symbian/syborg_profile.js";
@@ -164,7 +165,7 @@ export const ANDROID_SELINUX = ["enforcing", "permissive"];
 export const ANDROID_DISPLAYS = ["device", "window"];
 /** the GLES version an emulator image announces on the host's GPU (docs/plan/gles3-plan.md) */
 export const ANDROID_GLES_VERSIONS = Object.keys(GLES_VERSIONS);
-/** @typedef {{model: string, build: string, nand: Image | null, boot_args: string, verbose: boolean,
+/** @typedef {{model: string, build: string, nand: Image | null, boot_media?: Image | null, boot_args: string, verbose: boolean,
  *     gles_proxy: boolean, orientation: 0 | 90 | 180 | 270, network: boolean, network_relay: string}} IOS */
 /** @type {IOS} */
 const IOS_DEFAULTS = { model: N90_RESTORE.model, build: N90_RESTORE.build, nand: null,
@@ -228,20 +229,22 @@ export function new_config(fields = {})
 
 /**
  * @param {string} name
- * @param {Image} nand
+ * @param {Image} media
  * @param {boolean} gles_proxy
+ * @param {typeof IOS_RESTORES[number]} [profile]
  * @return {VMConfig}
  */
-export function new_ios_config(name, nand, gles_proxy)
+export function new_ios_config(name, media, gles_proxy, profile = N90_RESTORE)
 {
     const c = new_config({ name, guest: "ios" });
-    Object.assign(c.machine, { type: "s5l8930", acpi: false });
-    Object.assign(c.cpu, { type: "arm32", profile: "cortex-a8", cores: 1, parallel: false });
+    Object.assign(c.machine, { type: profile.machine, acpi: false });
+    Object.assign(c.cpu, { type: "arm32", profile: profile.cpu, cores: profile.cores, parallel: false });
     c.memory.mb = 512;
     Object.assign(c.display, { adapter: "none", vram_mb: null, proxy: false });
     c.network = [];
     c.sound.device = "none";
-    c.ios = { ...IOS_DEFAULTS, nand, gles_proxy, network: true };
+    c.ios = { ...IOS_DEFAULTS, model: profile.model, build: profile.build, gles_proxy, network: profile === N90_RESTORE,
+        ...(profile === N90_RESTORE ? { nand: media } : { boot_media: media }) };
     return c;
 }
 
@@ -513,17 +516,24 @@ export function validate_config(config)
         problem("machine.type", "This Symbian machine is unavailable. Create a Nokia 5800 VM using an RM-356 firmware archive.");
         return problems;
     }
-    if(machine.type === "s5l8930")
+    if(IOS_RESTORES.some(profile => profile.machine === machine.type))
     {
         const ios = config.ios;
-        if(!ios) problem("ios", "An iPhone needs a prepared NAND image");
+        const profile = ios && ios_restore(ios.model, ios.build);
+        if(!ios) problem("ios", "An iPhone needs prepared boot media");
         else
         {
-            if(ios.model !== N90_RESTORE.model || ios.build !== N90_RESTORE.build)
-                problem("ios", "This emulator supports iPhone 4 (GSM), iOS 6.1.3 (10B329)");
-            check_image(ios.nand, "ios.nand", problems);
-            if(!ios.nand || ios.nand.kind !== "browser" || ios.nand.size !== N90_RESTORE.nand_bytes)
-                problem("ios.nand", "Choose the iPhone's prepared browser NAND disk");
+            if(!profile || machine.type !== profile.machine) problem("ios", "The iPhone machine must match the selected model and firmware build");
+            if(profile)
+            {
+                const path = profile === N90_RESTORE ? "nand" : "boot_media";
+                const media = ios[path];
+                check_image(media, "ios." + path, problems);
+                if(media?.kind !== "browser" || media.size !== ios_media_size(profile))
+                    problem("ios." + path, "Choose prepared browser media for this firmware build");
+                if(profile === N90_RESTORE ? ios.boot_media : ios.nand)
+                    problem("ios", "Remove the media for the other iPhone machine type");
+            }
             if(typeof ios.boot_args !== "string" || /[\0\r\n]/.test(ios.boot_args) || ios.boot_args.length > 160)
                 problem("ios.boot_args", "Use a single line of up to 160 characters");
             bool(ios.verbose, "ios.verbose");
@@ -533,18 +543,18 @@ export function validate_config(config)
                 problem("ios.network_relay", "Use a wisp:// or wisps:// relay URL, or fetch for HTTP with CORS");
             if(![0, 90, 180, 270].includes(ios.orientation)) problem("ios.orientation", "Choose portrait or a right-angle rotation");
         }
-        if(cpu.type !== "arm32" || cpu.cores !== 1 || cpu.parallel || cpu.profile !== "cortex-a8" || config.memory.mb !== 512)
-            problem("ios", "iPhone 4 has one Cortex-A8 CPU and 512 MB of memory");
+        if(profile && (cpu.type !== "arm32" || cpu.cores !== profile.cores || cpu.parallel || cpu.profile !== profile.cpu || config.memory.mb !== 512))
+            problem("ios", `${profile.name} uses ${profile.processor} and 512 MiB of memory`);
         bool(cpu.jit, "cpu.jit");
         if(machine.acpi || machine.hpet || machine.smbus || machine.pcie_root_ports || machine.bios || machine.vga_bios ||
             machine.firmware !== "seabios" || machine.uefi_vars || machine.secure_boot || machine.boot_order || machine.fastboot || machine.bootmenu)
-            problem("ios", "iPhone 4 uses its built-in boot configuration");
+            problem("ios", "The iPhone uses its built-in boot configuration");
         if(config.disks.length || config.cdrom.image || config.floppies.length || config.usb || config.tpm ||
             config.network.some(n => n.device !== "none" || n.backend !== "none") || config.filesystem || config.kernel || config.android ||
             config.display.adapter !== "none" || config.display.proxy || config.display.vulkan !== "none" || config.display.displays !== 1 ||
             config.virt.input || config.virt.console_ports || config.virt.vsock || config.virt.transport !== "mmio")
             problem("ios", "PC, Android and virt hardware cannot be attached to an iPhone");
-        if(config.sound.device !== "none") problem("ios", "iPhone 4 has built-in audio controls");
+        if(config.sound.device !== "none") problem("ios", "The iPhone has built-in audio controls");
         if(config.serial.length > 1 || config.serial.some(s => s.port !== 0 || !["terminal", "none"].includes(s.attach)))
             problem("serial", "Choose the iPhone's boot terminal or none");
         return problems;
@@ -998,13 +1008,15 @@ export function config_to_options(config, env)
             initial_state: image(config.initial_state), autostart: true, disable_mouse: true, disable_keyboard: true,
         };
     }
-    if(machine.type === "s5l8930" && config.ios)
+    if(config.ios)
     {
-        const ios = config.ios, nand = image(ios.nand);
+        const ios = config.ios, profile = ios_restore(ios.model, ios.build);
+        if(!profile || machine.type !== profile.machine) throw new Error("The iPhone model and build do not match the machine");
+        const nand = image(ios.nand), prepared = image(ios.boot_media);
         const boot_args = [ios.verbose ? "-v serial=3" : "serial=3", "rd=disk0s1s1", ios.boot_args.trim()].filter(Boolean).join(" ");
         return {
-            machine_type: "s5l8930", apple_model: ios.model, cpu_type: "arm32", cpu_profile: "cortex-a8",
-            cpu_cores: 1, memory_size: 512 * MB, cpu_worker: true,
+            machine_type: profile.machine, apple_model: ios.model, apple_build: ios.build, cpu_type: "arm32", cpu_profile: profile.cpu,
+            cpu_cores: profile.cores, memory_size: 512 * MB, cpu_worker: true,
             // Cold boot touches thousands of pages briefly. Wait for more
             // interpreted instructions on a page before compiling it.
             "jit_switches": { "a64_page": cpu.jit ? 1 : 0, "a64_page_hot": 32768, "a64_step_stats": env.debug ? 1 : 0 },
@@ -1012,7 +1024,9 @@ export function config_to_options(config, env)
             wasm_path: "build/" + (env.debug ? "v86-arm64-debug.wasm" : "v86-arm64.wasm") + env.query_append,
             screen: { container: env.screen_container }, graphics_adapter: "none", net_device: { type: "none" },
             network_relay_url: ios.network ? ios.network_relay : undefined,
-            gles_backdoor: ios.gles_proxy, ios: { nand_boot: true, nand: { ...nand, disk_option: "read_write" }, boot_args, network: ios.network },
+            gles_backdoor: profile === N90_RESTORE && ios.gles_proxy,
+            ios: profile === N90_RESTORE ? { nand_boot: true, nand: { ...nand, disk_option: "read_write" }, boot_args, network: ios.network } :
+                { boot_media: prepared, boot_args, network: ios.network },
             initial_state: image(config.initial_state), disable_speaker: false, autostart: true,
         };
     }

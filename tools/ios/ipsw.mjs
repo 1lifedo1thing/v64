@@ -4,6 +4,8 @@
 // --keys or IPHONE4_KEYS (build/ios/keys/, never committed).
 //
 //   node tools/ios/ipsw.mjs info <ipsw>
+//   node tools/ios/ipsw.mjs manifest <ipsw> [--keys <file>]
+//   node tools/ios/ipsw.mjs prepare <ipsw> <boot-media.img> --keys <file>
 //   node tools/ios/ipsw.mjs sha1 <ipsw>
 //   node tools/ios/ipsw.mjs check <ipsw> [--keys <file>]
 //   node tools/ios/ipsw.mjs extract <ipsw> <dir> [--keys <file>] [--no-rootfs]
@@ -12,8 +14,12 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { ipsw_open, ipsw_sha1, ipsw_check, ipsw_image, keys_parse, extract_system_partition } from "../../src/ios/ipsw.js";
+import { ipsw_open, ipsw_sha1, ipsw_check, ipsw_image, keys_parse, extract_system_partition, inspect_ipsw_restore,
+    select_ipsw_restore } from "../../src/ios/ipsw.js";
 import { complzss_decompress } from "../../src/ios/lzss.js";
+import { restore_manifest } from "./restore-manifest.mjs";
+import { prepare_ios_boot_media } from "../../src/ios/assemble.js";
+import { ios_restore } from "../../src/ios/catalog.js";
 
 const args = process.argv.slice(2);
 const option = name => { const i = args.indexOf(name); return i < 0 ? undefined : args.splice(i, 2)[1]; };
@@ -21,8 +27,9 @@ const flag = name => { const i = args.indexOf(name); return i >= 0 && !!args.spl
 const keys_file = option("--keys") || process.env.IPHONE4_KEYS;
 const no_rootfs = flag("--no-rootfs");
 const [command, file, out_dir] = args;
-const usage = "node tools/ios/ipsw.mjs info|sha1|check|extract <ipsw> [<dir>] [--keys <file>] [--no-rootfs]";
-if(!file || !["info", "sha1", "check", "extract"].includes(command) || (command === "extract") !== !!out_dir) throw new Error(usage);
+const usage = "node tools/ios/ipsw.mjs info|manifest|sha1|check|extract|prepare <ipsw> [<output>] [--keys <file>] [--no-rootfs]";
+if(!file || !["info", "manifest", "sha1", "check", "extract", "prepare"].includes(command) || ["extract", "prepare"].includes(command) !== !!out_dir)
+    throw new Error(usage);
 
 const fd = fs.openSync(file, "r");
 const size = fs.fstatSync(fd).size;
@@ -43,6 +50,12 @@ if(command === "sha1")
 }
 
 const ipsw = await ipsw_open(read, size);
+if(command === "manifest")
+{
+    const report = await restore_manifest(ipsw, keys_file ? fs.readFileSync(keys_file, "utf8") : null);
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(report.issues.length ? 1 : 0);
+}
 console.log(`${path.basename(file)}: iOS ${ipsw.version} (${ipsw.build}) for ${ipsw.product_types.join(", ")}` +
     (ipsw.boards.length ? `, boards ${ipsw.boards.join(", ")}` : "") + `, ${size} bytes`);
 if(command === "info")
@@ -53,17 +66,40 @@ if(command === "info")
 }
 
 if(!keys_file) throw new Error("no key file: --keys <file> or IPHONE4_KEYS");
-const keys = keys_parse(fs.readFileSync(keys_file, "utf8"));
+const key_source = fs.readFileSync(keys_file, "utf8");
+const keys = keys_parse(key_source);
 if(keys.build !== ipsw.build || !ipsw.product_types.includes(keys.device))
 {
     throw new Error(`the key file is for ${keys.device} ${keys.build}, the IPSW is ${ipsw.product_types.join(", ")} ${ipsw.build}`);
 }
+const profile = ios_restore(keys.device, keys.build);
 const rootfs_size = name => ipsw.member(keys.images[name].file)?.compressed_size || 1;
+
+if(command === "prepare")
+{
+    if(!profile || !("system_bytes" in profile)) throw new Error("prepare requires an N94 IPSW");
+    const checked = await inspect_ipsw_restore(read, size, profile, progress_line);
+    const prepare = await prepare_ios_boot_media(checked, key_source, profile, progress_line);
+    const directory = fs.mkdtempSync(path.join(path.dirname(path.resolve(out_dir)), ".v64-ios-"));
+    const temporary = path.join(directory, "boot-media.img");
+    try
+    {
+        const out = fs.openSync(temporary, "wx");
+        try {
+            await prepare({ write: (offset, bytes) => fs.writeSync(out, bytes, 0, bytes.length, offset), resize: size => fs.ftruncateSync(out, size) });
+        }
+        finally { fs.closeSync(out); }
+        fs.renameSync(temporary, out_dir);
+    }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+    console.log(`${out_dir}: ${fs.statSync(out_dir).size} bytes`);
+    process.exit(0);
+}
 
 if(command === "check")
 {
     const failures = await ipsw_check(ipsw, keys, (name, ok, text) => console.log(`${ok ? "ok  " : "FAIL"}  ${name.padEnd(17)} ${text}`),
-        (name, done) => progress_line(name, done, rootfs_size(name)));
+        (name, done) => progress_line(name, done, rootfs_size(name)), profile && select_ipsw_restore(ipsw, profile).profile);
     console.log(`${Object.keys(keys.images).length - failures}/${Object.keys(keys.images).length} images decrypt and check out`);
     process.exit(failures ? 1 : 0);
 }

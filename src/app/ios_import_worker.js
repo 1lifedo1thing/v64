@@ -1,7 +1,7 @@
 // The iPhone firmware never leaves this browser worker or its local disk.
-import { assemble_n90, inspect_n90_ipsw, verify_n90_keys, write_prepared_n90 } from "../ios/assemble.js";
-import { N90_RESTORE } from "../ios/catalog.js";
-import { ipsw_open } from "../ios/ipsw.js";
+import { assemble_n90, prepare_ios_boot_media, verify_restore_keys, write_prepared_n90 } from "../ios/assemble.js";
+import { ios_restore, N90_RESTORE } from "../ios/catalog.js";
+import { inspect_ipsw_restore, ipsw_open } from "../ios/ipsw.js";
 import { read_nand_boot } from "../ios/nand_boot.js";
 import { open_sparse_nand } from "../ios/sparse_nand.js";
 import { reset_install_trust } from "../ios/install_trust.js";
@@ -44,23 +44,41 @@ globalThis.onmessage = async ({ data }) => {
     try
     {
         const read = reader(data.file);
+        const profile = data.model === undefined && data.build === undefined ? undefined : ios_restore(data.model, data.build);
+        if((data.model !== undefined || data.build !== undefined) && !profile) throw new Error("Unknown iPhone firmware profile");
         if(data.op === "inspect")
         {
-            await inspect_n90_ipsw(read, data.file.size, progress);
-            globalThis.postMessage({ result: N90_RESTORE });
+            const ipsw = await inspect_ipsw_restore(read, data.file.size, profile, progress);
+            globalThis.postMessage({ result: { model: ipsw.profile.model, build: ipsw.profile.build, components: ipsw.components } });
             return;
         }
         if(data.op === "keys")
         {
             const ipsw = await ipsw_open(read, data.file.size);
-            const failures = await verify_n90_keys(ipsw, data.keys, (name, ok, message) =>
+            const failures = await verify_restore_keys(ipsw, data.keys, profile, (name, ok, message) =>
                 globalThis.postMessage({ check: [name, ok, message] }), progress);
             globalThis.postMessage({ result: failures });
             return;
         }
         if(!["import", "reset"].includes(data.op) || !/^[A-Za-z0-9_-]+$/.test(data.id)) throw new Error("Invalid iPhone disk request");
+        const selected = profile || N90_RESTORE;
+        if(data.op === "reset" && selected !== N90_RESTORE) throw new Error("This iPhone does not yet support resetting its data");
+        const ipsw = data.op === "import" ? await inspect_ipsw_restore(read, data.file.size, selected, progress) : null;
+        const prepare = selected === N90_RESTORE ? null : await prepare_ios_boot_media(ipsw, data.keys, selected, progress);
         directory = await navigator.storage.getDirectory();
         for(const name of ["v86", "disks"]) directory = await directory.getDirectoryHandle(name, { create: true });
+        if(prepare)
+        {
+            cleanup = data.id + ".img";
+            nand = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
+            await prepare(disk_store(nand));
+            nand.flush();
+            nand.close();
+            nand = null;
+            cleanup = null;
+            globalThis.postMessage({ result: true });
+            return;
+        }
         if(data.op === "reset")
         {
             const name = data.id + ".img";
@@ -93,7 +111,6 @@ globalThis.onmessage = async ({ data }) => {
             globalThis.postMessage({ result: true });
             return;
         }
-        const ipsw = await inspect_n90_ipsw(read, data.file.size, progress);
         let library = null;
         if(data.acceleration)
         {

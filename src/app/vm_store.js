@@ -61,7 +61,7 @@ export function config_images(config)
     const symbian = /** @type {(typeof config.symbian & {bootrom?: Image, emmc?: Image})} */ (config.symbian);
     return [config.machine.bios, config.machine.vga_bios, config.machine.uefi_vars, config.tpm && config.tpm.state,
         ...config.disks.map(d => d.image), ...(config.usb ? config.usb.disks.map(d => d.image) : []),
-        config.cdrom.image, config.ios && config.ios.nand, symbian?.bootrom, symbian?.emmc, symbian?.sd,
+        config.cdrom.image, config.ios?.nand, config.ios?.boot_media, symbian?.bootrom, symbian?.emmc, symbian?.sd,
         ...Object.values(config.symbian?.media || {}),
         ...config.floppies.map(f => f.image), config.kernel && config.kernel.bzimage, config.kernel && config.kernel.initrd,
         config.kernel && config.kernel.multiboot, config.initial_state].filter(image => !!image);
