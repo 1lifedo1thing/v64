@@ -76,11 +76,17 @@ async function fix_fstab(volume, write, compress, fstab)
 export async function rewrite_daemon(volume, write, path, compress, patch)
 {
     const file = await volume.lookup(path);
-    expect(file?.compressed && file.resource.size, "Expected compressed daemon: " + path);
-    const attr = await volume.attribute(file.id, "com.apple.decmpfs");
-    expect(attr && view(attr).getUint32(4, true) === 4, "Expected a compressed resource fork: " + path);
+    expect(file?.type === "file", "Expected a system executable: " + path);
     const original = await volume.contents(file), patched = patch(original);
     expect(original.length === patched.length, "A daemon patch changed its uncompressed size: " + path);
+    if(!file.compressed)
+    {
+        await write_fork(write, volume, file.id, file.data, 0, 0, patched);
+        expect(equals(await volume.contents(file), patched), "Patched daemon verification failed: " + path);
+        return patched;
+    }
+    const attr = await volume.attribute(file.id, "com.apple.decmpfs");
+    expect(file.resource.size && attr && view(attr).getUint32(4, true) === 4, "Expected a compressed resource fork: " + path);
     const source = await volume.read_fork(file.id, file.resource, 0, file.resource.size, 255);
     const src = view(source), base = src.getUint32(0), table = base + 4;
     const capacity = src.getUint32(base), count = src.getUint32(table, true);

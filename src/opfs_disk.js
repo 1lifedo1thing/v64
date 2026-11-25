@@ -21,7 +21,7 @@
 import { disk_error, WRITEBACK_STATE, WRITEBACK_STATE_VERSION, FLUSH_IDLE_MS, FLUSH_MAX_MS, is_writeback_state } from "./disk_writeback.js";
 import { dbg_log } from "./log.js";
 import { LOG_DISK } from "./const.js";
-import { open_sparse_nand } from "./ios/sparse_nand.js";
+import { open_sparse_nand, open_sparse_ppn } from "./ios/sparse_nand.js";
 
 const SECTOR_SIZE = 512;
 export const OPFS_SCHEME = "opfs:";
@@ -168,7 +168,7 @@ OpfsDisk.prototype.load = async function()
     }
     if(this.name === "ios_nand")
     {
-        try { this.sparse = open_sparse_nand(this.access); }
+        try { this.sparse = open_sparse_nand(this.access) || open_sparse_ppn(this.access); }
         catch(error) { this.close_now(); fail(error.message); }
     }
     const size = this.sparse?.size ?? this.access["getSize"]();

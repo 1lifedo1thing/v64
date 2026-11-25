@@ -2,9 +2,11 @@
 import { assemble_n90, prepare_ios_boot_media, verify_restore_keys, write_prepared_n90 } from "../ios/assemble.js";
 import { ios_restore, N90_RESTORE } from "../ios/catalog.js";
 import { inspect_ipsw_restore, ipsw_open } from "../ios/ipsw.js";
+import { ios_media_size, read_ios_media } from "../ios/boot_media.js";
 import { read_nand_boot } from "../ios/nand_boot.js";
-import { open_sparse_nand } from "../ios/sparse_nand.js";
+import { is_sparse_ppn_header, open_sparse_nand, open_sparse_ppn } from "../ios/sparse_nand.js";
 import { reset_install_trust } from "../ios/install_trust.js";
+import { n94_ppn_geometry, ppn_offset } from "../apple/ppn_geometry.js";
 
 const reader = file => async (at, size) => new Uint8Array(await file.slice(at, at + size).arrayBuffer());
 
@@ -28,6 +30,14 @@ function nand_store(handle)
     return { write: disk.write, resize(size) {
         if(size !== disk.size) throw new Error("Incorrect iPhone NAND size");
     } };
+}
+
+async function check_n94_partitions(read)
+{
+    const signatures = await Promise.all([0, 1].flatMap(bus => [0, 1].map(row => read(ppn_offset(bus, 0, row), 4))));
+    const grdn = new TextEncoder().encode("ndrG");
+    if(!signatures.some(bytes => grdn.every((byte, at) => bytes[at] === (byte ^ 255))))
+        throw new Error("The NAND does not contain an N94 partition table");
 }
 
 globalThis.onmessage = async ({ data }) => {
@@ -60,13 +70,59 @@ globalThis.onmessage = async ({ data }) => {
             globalThis.postMessage({ result: failures });
             return;
         }
-        if(!["import", "reset"].includes(data.op) || !/^[A-Za-z0-9_-]+$/.test(data.id)) throw new Error("Invalid iPhone disk request");
+        const import_nand = data.op === "import-n94-nand";
+        const boot_media = data.op === "import-n94-boot-media";
+        if(!(import_nand || boot_media || data.op === "import" || data.op === "reset") || !/^[A-Za-z0-9_-]+$/.test(data.id))
+            throw new Error("Invalid iPhone disk request");
         const selected = profile || N90_RESTORE;
         if(data.op === "reset" && selected !== N90_RESTORE) throw new Error("This iPhone does not yet support resetting its data");
         const ipsw = data.op === "import" ? await inspect_ipsw_restore(read, data.file.size, selected, progress) : null;
-        const prepare = selected === N90_RESTORE ? null : await prepare_ios_boot_media(ipsw, data.keys, selected, progress);
+        const prepare = ipsw && selected !== N90_RESTORE ? await prepare_ios_boot_media(ipsw, data.keys, selected, progress) : null;
         directory = await navigator.storage.getDirectory();
         for(const name of ["v86", "disks"]) directory = await directory.getDirectoryHandle(name, { create: true });
+        if(import_nand || boot_media)
+        {
+            const raw_nand = import_nand && n94_ppn_geometry(data.file.size);
+            if(import_nand)
+            {
+                if(selected.machine !== "s5l8940" || !raw_nand && !is_sparse_ppn_header(await read(0, 8)))
+                    throw new Error("Choose a raw or packed N94 PPN NAND image");
+                if(raw_nand) await check_n94_partitions(read);
+            }
+            else
+            {
+                if(selected.machine !== "s5l8940" || data.file.size !== ios_media_size(selected))
+                    throw new Error("Choose prepared N94 boot media for this firmware build");
+                await read_ios_media(read, selected);
+            }
+            cleanup = data.id + ".img";
+            nand = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
+            const target = raw_nand ? open_sparse_ppn(nand, true) : disk_store(nand);
+            const stage = import_nand ? "Copying N94 NAND" : "Copying N94 boot media";
+            for(let at = 0; at < data.file.size;)
+            {
+                const length = Math.min(4 * 1024 * 1024, data.file.size - at);
+                const bytes = await read(at, length);
+                if(bytes.length !== length) throw new Error("Short read from N94 image");
+                if(!raw_nand || new Uint32Array(bytes.buffer).some(word => word !== 0)) target.write(at, bytes);
+                at += length;
+                progress(stage, at, data.file.size);
+            }
+            let size = raw_nand ? target.size : data.file.size;
+            if(import_nand && !raw_nand)
+            {
+                const packed = open_sparse_ppn(nand);
+                if(!packed) throw new Error("Invalid packed N94 NAND image");
+                await check_n94_partitions(packed.read);
+                size = packed.size;
+            }
+            nand.flush();
+            nand.close();
+            nand = null;
+            cleanup = null;
+            globalThis.postMessage({ result: size });
+            return;
+        }
         if(prepare)
         {
             cleanup = data.id + ".img";

@@ -20,7 +20,10 @@ function ppn_parameters()
     bytes.set(new TextEncoder().encode("PPN Device Info"), 0);
     fields(0x10, [PPN_CAUS, 4, PPN_BLOCKS_PER_CAU, 11, PPN_MLC_PAGES, PPN_SLC_PAGES, 8, 1, 2, PPN_PAGE]);
     bytes.set([20, 12, 10, 5, 20, 5, 10, 0, 20, 10, 10], 0xA0);
-    fields(0xE0, [4, 2, 4, 4, 10, 20, 100, 100]);
+    // PPN's prepare buffer holds page addresses, not page data. The 13G37
+    // IOP checks this limit before queuing a multi-page program command.
+    const prep_pages = (1 << 20) / PPN_DATA;
+    fields(0xE0, [4, 2, 4, prep_pages, 10, 20, 100, 100]);
     return bytes;
 }
 
@@ -65,6 +68,7 @@ export class AppleH2FMI
         this.ppn_pages = new Map();
         this.ppn_poll_chip = -1;
         this.ppn_chip_status = new Map();
+        this.ppn_erase_rows = new Map();
         this.ppn_program_confirm = false;
         this.ppn_program_started = false;
         this.ppn_boot_program = false;
@@ -88,6 +92,7 @@ export class AppleH2FMI
         this.cache.clear();
         this.pending.clear();
         this.failed_chips.clear();
+        this.ppn_erase_rows.clear();
         if(!ids || ids.length !== 256) return;
         for(let ce = 0; ce < 16; ce++)
         {
@@ -112,6 +117,7 @@ export class AppleH2FMI
         this.ppn_pages.clear();
         this.ppn_poll_chip = -1;
         this.ppn_chip_status.clear();
+        this.ppn_erase_rows.clear();
         this.ppn_program_confirm = false;
         this.ppn_program_started = false;
         this.ppn_boot_program = false;
@@ -330,9 +336,18 @@ export class AppleH2FMI
             if(this.column !== 1536) this.fail = true;
             this.ppn_commit();
         }
-        else if(command === 0xD76A && control === 0xB)
+        else if((command === 0xD767 || command === 0xD76A) && control === 0xB)
         {
-            this.ppn_mutate(this.chip(), this.regs[0x1018 >>> 2] & 0xFFFFFF, null);
+            const ce = this.chip(), row = this.regs[0x1018 >>> 2] & 0xFFFFFF;
+            // The native IOP stages the first CAU with 0x67 and starts
+            // the erase of both CAUs with 0x6A.
+            if(command === 0xD767) this.ppn_erase_rows.set(ce, row);
+            else
+            {
+                const first = this.ppn_erase_rows.get(ce);
+                this.ppn_erase_rows.delete(ce);
+                this.ppn_mutate(ce, row, null, first);
+            }
         }
         else if(![0xD767, 0x7D77, 0x79, 0x7D, 0x7A, 0x77].includes(command)) return false;
         if(command === 0x77) this.ppn_data = null;
@@ -369,7 +384,7 @@ export class AppleH2FMI
         else complete(null, false);
     }
 
-    ppn_mutate(ce, row, page)
+    ppn_mutate(ce, row, page, first_erase_row = undefined)
     {
         const token = this.begin_operation(ce);
         this.ppn_chip_status.delete(ce);
@@ -387,7 +402,15 @@ export class AppleH2FMI
         if(this.chips.has(ce) && page && this.nand?.program && !this.fail)
             this.nand.program(this.bus, ce, row, page, () => finish(false), () => finish(true));
         else if(this.chips.has(ce) && !page && this.nand?.erase)
-            this.nand.erase(this.bus, ce, row, () => finish(false), () => finish(true));
+        {
+            const rows = first_erase_row === undefined ? [row] : [first_erase_row, row];
+            let remaining = rows.length, failed = false;
+            const complete = error => {
+                failed = failed || error;
+                if(--remaining === 0) finish(failed);
+            };
+            for(const address of rows) this.nand.erase(this.bus, ce, address, () => complete(false), () => complete(true));
+        }
         else finish(true);
     }
 
@@ -727,7 +750,7 @@ export class AppleH2FMI
             Array.from(this.ppn_pages, ([ce, pages]) => [ce, pages.map(({ page, status, transfer }) => [page, status || 0x51, transfer])]),
             this.ppn_poll_chip, Array.from(this.ppn_chip_status), this.ppn_program_confirm, this.ppn_program_started,
             this.ppn_read_started, list && [list.ce, list.bytes.slice(), list.offset, list.status, list.requested, list.confirm],
-            this.ppn_immediate_register, this.ppn_operand_register, this.ppn_boot_program] : null;
+            this.ppn_immediate_register, this.ppn_operand_register, this.ppn_boot_program, Array.from(this.ppn_erase_rows)] : null;
         return [this.regs.slice(), this.id_offset, Array.from(this.chips), this.page?.slice() || null, this.column,
             this.fail, this.requests, this.program?.slice() || null, this.program_address?.slice() || null, Array.from(this.cache),
             this.page_chip, this.pio_left, Array.from(this.failed_chips), this.fifo_offset.slice(), this.read_stream, ppn];
@@ -752,7 +775,8 @@ export class AppleH2FMI
         this.pio_left = state[11] || 0;
         const [data, offset, left, status = 0x40, operands = [], pages = [], poll_chip = -1,
             chip_status = [], program_confirm = false, program_started = false, read_started = false,
-            address_list = null, immediate_register = 0, operand_register = 0, boot_program = false] = state[15] || [null, 0, 0];
+            address_list = null, immediate_register = 0, operand_register = 0, boot_program = false,
+            erase_rows = []] = state[15] || [null, 0, 0];
         this.ppn_data = data;
         this.ppn_offset = offset;
         this.ppn_left = left;
@@ -760,6 +784,7 @@ export class AppleH2FMI
         this.ppn_operands = operands;
         this.ppn_pages = new Map(pages.map(([ce, entries]) => [ce, entries.map(([page, status, transfer = PPN_PAGE]) => ({ page, status, transfer }))]));
         this.ppn_chip_status = new Map(chip_status);
+        this.ppn_erase_rows = new Map(erase_rows);
         this.ppn_program_confirm = program_confirm;
         this.ppn_program_started = program_started;
         this.ppn_boot_program = boot_program;

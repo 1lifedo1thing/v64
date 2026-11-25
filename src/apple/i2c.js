@@ -147,3 +147,213 @@ export class AppleI2C
         this.vic.set_line(this.irq, !!(this.regs[2] & this.regs[3]));
     }
 }
+
+// N94 uses a PA Semi-style command FIFO. The S5L8940 driver clears
+// completion in SMSTA and sends START, READ and STOP in MTXFIFO words.
+const TX_START = 0x100, TX_STOP = 0x200, TX_READ = 0x400;
+const RX_EMPTY = 0x100, BUS_PINS_HIGH = 0x18;
+const TRANSFER_END = 0x08000000, NO_ACK = 0x00200000, RX_THRESHOLD = 0x00100000;
+
+export class AppleFifoI2C
+{
+    constructor(cpu, base, irq, aic, slaves)
+    {
+        this.irq = irq;
+        this.aic = aic;
+        this.slaves = slaves;
+        this.regs = new Uint32Array(0x40 / 4);
+        this.rx = [];
+        this.status = 0;
+        this.address = -1;
+        this.register = 0;
+        this.position = 0;
+        this.first = false;
+        cpu.io.register_mmio(base, 0x1000, {
+            name: "i2c-fifo",
+            read: offset => this.read(offset),
+            write: (offset, width, value) => this.write(offset, Number(value)),
+        });
+    }
+
+    reset()
+    {
+        this.regs.fill(0);
+        this.rx = [];
+        this.status = 0;
+        this.address = -1;
+        this.register = 0;
+        this.position = 0;
+        this.first = false;
+        this.update_irq();
+    }
+
+    status_value()
+    {
+        const threshold = this.regs[0x2C >>> 2] >>> 8 & 0xFF;
+        return this.status | (threshold && this.rx.length >= threshold ? RX_THRESHOLD : 0);
+    }
+
+    update_irq() { this.aic.set_line(this.irq, !!(this.regs[6] & this.status_value())); }
+
+    read(offset)
+    {
+        if(offset === 0x04)
+        {
+            const value = this.rx.shift() ?? RX_EMPTY;
+            this.update_irq();
+            return value;
+        }
+        if(offset === 0x08) return this.rx.length << 8;
+        if(offset === 0x14) return this.status_value() | BUS_PINS_HIGH;
+        return this.regs[offset >>> 2] || 0;
+    }
+
+    write(offset, value)
+    {
+        if(offset === 0x00) this.command(value);
+        else if(offset === 0x14) this.status &= ~value;
+        else if(offset === 0x1C)
+        {
+            if(value & 0x400) this.rx.length = 0;
+            if(value & 0x200) this.address = -1;
+            this.regs[7] = value & ~0x600;
+        }
+        else if(offset < this.regs.byteLength) this.regs[offset >>> 2] = value;
+        this.update_irq();
+    }
+
+    command(value)
+    {
+        const byte = value & 255;
+        if(value & TX_START)
+        {
+            this.address = byte >>> 1;
+            this.first = (byte & 1) === 0;
+            this.position = 0;
+            const slave = this.slaves.get(this.address);
+            if(!slave) this.status |= NO_ACK;
+            else if(!this.first) slave.begin_read?.();
+        }
+        else
+        {
+            const slave = this.slaves.get(this.address);
+            if(slave)
+            {
+                if(value & TX_READ)
+                {
+                    for(let i = 0; i < byte && this.rx.length < 256; i++) this.rx.push(slave.read(this.next_register(slave)) & 255);
+                }
+                else if(this.first)
+                {
+                    this.register = byte;
+                    this.first = false;
+                }
+                else slave.write(this.next_register(slave), byte);
+            }
+        }
+        if(value & TX_STOP)
+        {
+            this.status |= TRANSFER_END;
+            this.address = -1;
+        }
+    }
+
+    next_register(slave)
+    {
+        const position = this.position++;
+        return (slave.transfer_register?.(this.register, position) ?? (this.register + position)) & 255;
+    }
+
+    get_state()
+    {
+        return [this.regs.slice(), this.rx.slice(), this.status, this.address, this.register, this.position, this.first];
+    }
+
+    set_state(state)
+    {
+        this.regs.set(state[0]);
+        this.rx = state[1].slice();
+        [, , this.status, this.address, this.register, this.position, this.first] = state;
+        this.update_irq();
+    }
+}
+
+const D1881_EVENT_B = 0x02;
+const D1881_MASK_B = 0x0F;
+const D1881_ADC_CONTROL = 0x43;
+const D1881_ADC_RESULT_LO = 0x44;
+const D1881_ADC_RESULT_HI = 0x45;
+const D1881_ADC_START = 0x20;
+const D1881_ADC_READY = 0x20;
+const D1881_ADC_CONVERSION_MS = 20;
+const D1881_RTC = 0x5D;
+
+export class AppleD1881
+{
+    constructor(power_off = null, clock = null, interrupt = null)
+    {
+        this.regs = new Uint8Array(256);
+        this.power_off = power_off;
+        this.clock = clock;
+        this.interrupt = interrupt;
+        this.rtc_seconds = 0;
+        this.adc_deadline = null;
+    }
+    // The native driver reads the little-endian counter twice and compares
+    // the samples. Each addressed read must deliver one coherent value.
+    begin_read() { this.rtc_seconds = Math.floor((this.clock?.wall_time() ?? 0) / 1000) >>> 0; }
+    read(reg)
+    {
+        if(reg >= D1881_RTC && reg < D1881_RTC + 4) return this.rtc_seconds >>> ((reg - D1881_RTC) * 8) & 255;
+        const value = this.regs[reg];
+        if(reg === D1881_EVENT_B) this.regs[reg] &= ~D1881_ADC_READY;
+        return value;
+    }
+
+    write(reg, value)
+    {
+        if(reg >= D1881_RTC && reg < D1881_RTC + 4) return;
+        const previous = this.regs[reg];
+        const unmask_can_assert = reg === D1881_MASK_B && this.irq_pin_level();
+        this.regs[reg] = value;
+        if(unmask_can_assert && !this.irq_pin_level()) this.interrupt?.();
+        if(reg === D1881_ADC_CONTROL && (value & D1881_ADC_START) && !(previous & D1881_ADC_START))
+        {
+            this.adc_deadline = (this.clock?.now?.() ?? 0) + D1881_ADC_CONVERSION_MS;
+        }
+        // The native shutdown sequence programs the standby rails first,
+        // then sets bit zero of D1881's power control register.
+        if(reg === 0x15 && (value & 1) && !(previous & 1)) this.power_off?.();
+    }
+
+    irq_pin_level()
+    {
+        return !(this.regs[D1881_EVENT_B] & ~this.regs[D1881_MASK_B] & D1881_ADC_READY);
+    }
+
+    timer(now)
+    {
+        if(this.adc_deadline === null) return 100;
+        if(now < this.adc_deadline) return this.adc_deadline - now;
+        this.adc_deadline = null;
+        // Supply a fixed sample for the N94 boot-time ADC channel.
+        const channel = this.regs[D1881_ADC_CONTROL] & 0x1F;
+        const sample = channel === 3 ? 32 : 0;
+        this.regs[D1881_ADC_RESULT_LO] = sample & 0x0F;
+        this.regs[D1881_ADC_RESULT_HI] = sample >>> 4;
+        const pin_was_high = this.irq_pin_level();
+        // The native driver's IRQ descriptor 0x120 selects event 13, bank B bit 5.
+        this.regs[D1881_EVENT_B] |= D1881_ADC_READY;
+        if(pin_was_high && !this.irq_pin_level()) this.interrupt?.();
+        return 100;
+    }
+
+    reset() { this.regs.fill(0); this.rtc_seconds = 0; this.adc_deadline = null; }
+    get_state() { return [this.regs.slice(), this.rtc_seconds, this.adc_deadline]; }
+    set_state(state)
+    {
+        this.regs.set(state[0]);
+        this.rtc_seconds = state[1] ?? 0;
+        this.adc_deadline = state[2] ?? null;
+    }
+}

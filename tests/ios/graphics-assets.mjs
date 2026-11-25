@@ -9,11 +9,12 @@ import { cdhashes, check_guest_library } from "../../src/ios/guest_load.js";
 
 const repository = path.resolve(import.meta.dirname, "../.."), asset = "bios/ios-guest/" + GRAPHICS_LIBRARY;
 
-function fixture(t)
+function fixture(t, build = "10B329")
 {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "v86-graphics-assets-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    for(const name of [...GRAPHICS_SOURCES, asset, "bios/ios-guest/manifest.json"])
+    const directory = build === "10B329" ? "bios/ios-guest" : "bios/ios-guest/" + build;
+    for(const name of [...GRAPHICS_SOURCES, directory + "/" + GRAPHICS_LIBRARY, directory + "/manifest.json"])
     {
         const target = path.join(root, name);
         fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -28,6 +29,22 @@ test("release adapter is signed ARMv7 and stages without Apple tools or firmware
     assert.ok(cdhashes(bytes).length > 0);
     assert.deepEqual(fs.readFileSync(path.join(root, "build/ios-guest", GRAPHICS_LIBRARY)), bytes);
     assert.equal(fs.existsSync(path.join(root, "build/ios")), false);
+});
+
+test("iPhone 4s release selects the 13G37 bridge without replacing the iPhone 4 output", t => {
+    const root = fixture(t, "13G37"), bytes = prepare_graphics_asset(root, "13G37");
+    assert.deepEqual(fs.readFileSync(path.join(root, "build/ios-guest/13G37", GRAPHICS_LIBRARY)), bytes);
+    assert.equal(fs.existsSync(path.join(root, "build/ios-guest", GRAPHICS_LIBRARY)), false);
+    const file = path.join(root, "bios/ios-guest/13G37/manifest.json"), manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+    manifest.build = "10B329";
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    assert.throws(() => read_graphics_asset(root, "13G37"), /manifest/);
+    const iphone4 = fs.readFileSync(path.join(repository, asset));
+    fs.writeFileSync(path.join(root, "bios/ios-guest/13G37", GRAPHICS_LIBRARY), iphone4);
+    manifest.build = "13G37";
+    manifest.files[GRAPHICS_LIBRARY] = createHash("sha256").update(iphone4).digest("hex");
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    assert.throws(() => read_graphics_asset(root, "13G37"), /OpenGLES UUID for 13G37/);
 });
 
 test("missing release library fails even when a local development copy exists", t => {

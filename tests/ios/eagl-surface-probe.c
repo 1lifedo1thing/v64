@@ -1,4 +1,6 @@
 // Only linked in the explicitly requested private GPU/pixel test image.
+#include "gl-slots.h"
+
 extern void *CFNumberCreate(void *, int, const void *), *CFDictionaryCreateMutable(void *, int, const void *, const void *);
 extern void CFDictionarySetValue(void *, const void *, const void *), CFRelease(void *);
 extern const char kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks;
@@ -16,6 +18,57 @@ extern void glFramebufferRenderbuffer(unsigned, unsigned, unsigned, unsigned), g
 extern unsigned glCheckFramebufferStatus(unsigned), glGetError(void);
 extern void glClearColor(float, float, float, float), glClear(unsigned), glEnable(unsigned), glScissor(int, int, int, int);
 extern void glReadPixels(int, int, int, int, unsigned, unsigned, void *);
+
+#ifdef IOS_OPEN_GLES_13G37
+extern void *dlsym(void *, const char *);
+
+int n94_fixed_pixels(void)
+{
+    void *scope = (void *)-2;
+    void (*gen_framebuffers)(int, unsigned *) = dlsym(scope, "glGenFramebuffersOES");
+    void (*delete_framebuffers)(int, const unsigned *) = dlsym(scope, "glDeleteFramebuffersOES");
+    void (*bind_framebuffer)(unsigned, unsigned) = dlsym(scope, "glBindFramebufferOES");
+    void (*gen_renderbuffers)(int, unsigned *) = dlsym(scope, "glGenRenderbuffersOES");
+    void (*delete_renderbuffers)(int, const unsigned *) = dlsym(scope, "glDeleteRenderbuffersOES");
+    void (*bind_renderbuffer)(unsigned, unsigned) = dlsym(scope, "glBindRenderbufferOES");
+    void (*allocate_renderbuffer)(unsigned, unsigned, int, int) = dlsym(scope, "glRenderbufferStorageOES");
+    void (*attach_renderbuffer)(unsigned, unsigned, unsigned, unsigned) = dlsym(scope, "glFramebufferRenderbufferOES");
+    unsigned (*framebuffer_status)(unsigned) = dlsym(scope, "glCheckFramebufferStatusOES");
+    if(!gen_framebuffers || !delete_framebuffers || !bind_framebuffer || !gen_renderbuffers || !delete_renderbuffers ||
+        !bind_renderbuffer || !allocate_renderbuffer || !attach_renderbuffer || !framebuffer_status)
+        return 1;
+
+    enum { FRAMEBUFFER = 0x8d40, RENDERBUFFER = 0x8d41, COLOR_ATTACHMENT = 0x8ce0,
+        RGBA4 = 0x8056, FRAMEBUFFER_COMPLETE = 0x8cd5, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401 };
+    unsigned framebuffer = 0, color = 0;
+    unsigned char actual[8 * 8 * 4] = {0};
+    int step = 2;
+    gen_framebuffers(1, &framebuffer);
+    gen_renderbuffers(1, &color);
+    if(framebuffer && color)
+    {
+        bind_framebuffer(FRAMEBUFFER, framebuffer);
+        bind_renderbuffer(RENDERBUFFER, color);
+        allocate_renderbuffer(RENDERBUFFER, RGBA4, 8, 8);
+        attach_renderbuffer(FRAMEBUFFER, COLOR_ATTACHMENT, RENDERBUFFER, color);
+        step = 3;
+        if(framebuffer_status(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE)
+        {
+            glClearColor(1, 0, 1, 1);
+            glClear(0x4000);
+            glReadPixels(0, 0, 8, 8, RGBA, UNSIGNED_BYTE, actual);
+            step = glGetError() ? 4 : 0;
+            for(unsigned i = 0; !step && i < sizeof(actual); i += 4)
+                if(actual[i] != 255 || actual[i + 1] || actual[i + 2] != 255 || actual[i + 3] != 255) step = 5;
+        }
+        bind_renderbuffer(RENDERBUFFER, 0);
+        bind_framebuffer(FRAMEBUFFER, 0);
+    }
+    if(color) delete_renderbuffers(1, &color);
+    if(framebuffer) delete_framebuffers(1, &framebuffer);
+    return step;
+}
+#endif
 
 static void property(void *d, void *key, int value)
 {

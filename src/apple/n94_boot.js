@@ -2,6 +2,8 @@
 import { CPU_TYPE_ARM, macho_parse } from "./macho.js";
 import { dt_parse, dt_serialize, dt_find, dt_name, dt_property, dt_strings, dt_set, dt_walk } from "./devicetree.js";
 import { PPN_CAUS, PPN_BLOCKS_PER_CAU, PPN_DATA, PPN_META, PPN_MLC_PAGES, PPN_SLC_PAGES } from "./ppn_geometry.js";
+import { fill_sensor_calibration } from "./sensors.js";
+import { N94_WLAN_MAC } from "./n94_wlan.js";
 
 export const N94_RAM_BASE = 0x80000000;
 const KERNEL_VIRT_BASE = 0x80000000;
@@ -36,7 +38,8 @@ export function configure_ppn_tree(tree)
     for(const [name, value] of Object.entries(properties)) dt_set(flash, name, cells(value));
 }
 
-export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, has_nand = false)
+export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, has_nand = false, has_display = false, has_gles = false,
+    no_effaceable = false, has_usb_host = false)
 {
     const kernel = macho_parse(kernelcache);
     if(kernel.is64 || kernel.cputype !== CPU_TYPE_ARM || kernel.filetype !== 2 ||
@@ -50,19 +53,69 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
         if(!node) throw new Error("Missing N94 device-tree node " + path);
         return node;
     };
-    // Omit peripherals without endpoints on the serial diagnostic board.
-    tree.children = tree.children.filter(child => dt_name(child) !== "baseband");
+    // CommCenter needs the native baseband controls on system boots. The
+    // recovery ramdisk has no radio service to coordinate modem shutdown.
+    if(ramdisk) tree.children = tree.children.filter(child => dt_name(child) !== "baseband");
     const io = required("/arm-io");
     if(has_nand) configure_ppn_tree(tree);
+    if(no_effaceable) dt_set(required("/defaults"), "no-effaceable-storage", new Uint8Array(0));
     const absent = new Set(["isp", "vxe", "vxd", "jpeg", "scaler", "scaler0", "scaler1", "rgbout", "tv-out", "displayport", "usb-complex", "otgphyctrl",
-        "ae2", "highland-park", "i2s-switch", "i2s0", "i2s1", "i2s2", "i2s3", "sgx", "clcd", "mipi-dsim"]);
+        "ae2", "highland-park", "i2s-switch", "i2s0", "i2s1", "i2s2", "i2s3", "sgx"]);
+    if(has_usb_host)
+    {
+        const usb = required("/arm-io/usb-complex");
+        const ehci = required("/arm-io/usb-complex/usb-ehci");
+        const wlan = required("/arm-io/usb-complex/usb-ehci/wlan");
+        usb.children = [ehci];
+        ehci.children = [wlan];
+        if(!dt_property(wlan, "local-mac-address")?.value.some(byte => byte !== 0))
+            dt_set(wlan, "local-mac-address", N94_WLAN_MAC);
+        absent.delete("usb-complex");
+        absent.delete("otgphyctrl");
+    }
+    const sgx = has_gles && dt_find(tree, "/arm-io/sgx");
+    if(sgx)
+    {
+        // MobileGestalt reads the supported GL version from this DT path.
+        // The paravirtual GL provider owns rendering and has no SGX MMIO ABI.
+        absent.delete("sgx");
+        dt_set(sgx, "compatible", encode("v86,gles-proxy\0"));
+    }
+    if(has_display)
+    {
+        const lcd = required("/arm-io/mipi-dsim/lcd");
+        // Use the Pinot panel identified by N94 iBoot, as recorded in the
+        // hardware serial log linked from the iPhone 4s plan.
+        if(!dt_property(lcd, "lcd-panel-id")?.value.some(byte => byte !== 0)) dt_set(lcd, "lcd-panel-id", cells(0xA6C20DC8));
+    }
+    else
+    {
+        absent.add("clcd");
+        absent.add("mipi-dsim");
+    }
     io.children = io.children.filter(child => !absent.has(dt_name(child)));
+    fill_sensor_calibration(dt_find(tree, "/arm-io/i2c2/accelerometer"), "accel-sensitivity-calibration");
+    const gyro = dt_find(tree, "/arm-io/i2c2/gyro");
+    if(fill_sensor_calibration(gyro, "gyro-sensitivity-calibration"))
+        fill_sensor_calibration(gyro, "gyro-sens-matrix-inverse");
     const clock = 24000000;
+    // AppleS5L8940XIO publishes the named usbphyclk from this property.
+    if(has_usb_host && !dt_property(io, "usbphy-frequency")?.value.some(byte => byte !== 0))
+        dt_set(io, "usbphy-frequency", cells(clock));
     const io_clocks = dt_property(io, "clock-frequencies");
     if(io_clocks?.value.length >= 0x30 * 4)
     {
         const clocks = new DataView(io_clocks.value.buffer, io_clocks.value.byteOffset, io_clocks.value.byteLength);
         for(const id of [0x21, 0x2B, 0x2F]) if(!clocks.getUint32(id * 4, true)) clocks.setUint32(id * 4, 100000000, true);
+        // The PMU reference clock is needed even without a connected panel.
+        if(!clocks.getUint32(0x1E * 4, true)) clocks.setUint32(0x1E * 4, clock, true);
+    }
+    // The restore tree leaves both SPI1 clocks empty. The native touch
+    // driver needs them for firmware upload and event acquisition.
+    if(has_display && io_clocks?.value.length >= 0x34 * 4)
+    {
+        const clocks = new DataView(io_clocks.value.buffer, io_clocks.value.byteOffset, io_clocks.value.byteLength);
+        for(const id of [0x30, 0x33]) if(!clocks.getUint32(id * 4, true)) clocks.setUint32(id * 4, clock, true);
     }
     dt_set(tree, "clock-frequency", cells(clock));
     for(const path of ["/cpus/cpu0", "/cpus/cpu1"])
@@ -76,16 +129,21 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     const voltage_states = pmgr && dt_property(pmgr, "voltage-states1");
     // Give the iOS 9 memory performance domain a voltage table. The
     // restore template leaves all three (voltage, latency) entries empty.
-    if(voltage_states?.value.length === 24 && voltage_states.value.every(byte => byte === 0))
+    if(pmgr && voltage_states?.value.length === 24 && voltage_states.value.every(byte => byte === 0))
         dt_set(pmgr, "voltage-states1", cells(3, 0, 2, 0, 1, 0));
 
     const chosen = required("/chosen");
     dt_set(chosen, "chip-id", cells(0x8940));
     dt_set(chosen, "firmware-version", encode("v86 direct boot\0"));
     dt_set(chosen, "display-scale", cells(2));
+    if(has_gles) dt_set(chosen, "v86,gles-backdoor", cells(1));
     // iBoot fills the 64-byte seed in the iOS 9 restore tree on each boot.
     if(dt_property(chosen, "random-seed")?.value.length === 64)
-        dt_set(chosen, "random-seed", globalThis.crypto.getRandomValues(new Uint8Array(64)));
+    {
+        const random_seed = new Uint8Array(64);
+        globalThis.crypto.getRandomValues(random_seed);
+        dt_set(chosen, "random-seed", random_seed);
+    }
     // IODTNVRAM needs a bounded proxy partition even when it is empty.
     const nvram = new Uint8Array(8192);
     nvram[0] = 0x70;

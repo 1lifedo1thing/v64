@@ -23,6 +23,7 @@
 //   pictures, textures (one rendered to), a buffer's bytes, programs linked
 //   again, an EGL image, GLES 1.1's state.
 import { encode_command } from "../../src/gles/gles_wire.js";
+import { IOSURFACE_READ_FLIP, IOSURFACE_READ_RGBA } from "../../src/gles/gles_batch.js";
 import { GLES, GLES_MAGIC, GXWriter } from "../../src/graphics_adapters/renderer_protocol.js";
 
 const result = document.getElementById("result");
@@ -258,6 +259,17 @@ const check = (value, message) => { if(!value) throw new Error(message); checks.
                 const row = 1 + (flip ? 1 - (i / 16 | 0) : i / 16 | 0);
                 return v === bytes[row * 16 + (i % 16 & ~3) + [2, 1, 0, 3][i & 3]];
             }), "native BGRA readback subrectangle, reversed rows=" + flip);
+        }
+        for(const flip of [0, IOSURFACE_READ_FLIP])
+        {
+            const id = request++;
+            record(GLES.IOSURFACE_READ, 50, 1, 2, IOSURFACE_READ_RGBA | flip, id);
+            await run();
+            const native = answers.get(id);
+            check(native && native.length === 32 && native.every((value, i) => {
+                const row = 1 + (flip ? 1 - Math.floor(i / 16) : Math.floor(i / 16));
+                return value === bytes[row * 16 + i % 16];
+            }), "native RGBA strips preserve RGB order and alpha, reversed rows=" + !!flip);
         }
         for(const flip of [0,1])
         {

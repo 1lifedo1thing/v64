@@ -125,7 +125,10 @@ export function macho_parse(bytes)
 // Device applications prefer ARMv7 and may fall back to ARMv6. Keep a
 // strict ARMv7 entry point for callers requiring the newer architecture.
 export function macho_armv7(bytes) { return device_slice(bytes, [9], "ARMv7"); }
-export function macho_ios_app(bytes) { return device_slice(bytes, [9, 6], "ARMv7 or ARMv6"); }
+export function macho_ios_app(bytes, supported = [9, 6], description = "ARMv7 or ARMv6")
+{
+    return device_slice(bytes, supported, description);
+}
 
 function device_slice(bytes, supported, description)
 {
@@ -137,6 +140,7 @@ function device_slice(bytes, supported, description)
         const le = magic === 0xBEBAFECA, count = v.getUint32(4, le), spans = [];
         if(!count || count > 64 || 8 + count * 20 > bytes.length) throw new Error("Mach-O: invalid Fat header");
         const matches = [];
+        let arm64 = false;
         for(let i = 0; i < count; i++)
         {
             const at = 8 + i * 20, type = v.getUint32(at, le), subtype = v.getUint32(at + 4, le);
@@ -145,16 +149,20 @@ function device_slice(bytes, supported, description)
                 offset % 2 ** alignment || spans.some(([a, b]) => offset < b && offset + size > a))
                 throw new Error("Mach-O: invalid Fat slice bounds");
             spans.push([offset, offset + size]);
+            if(type === (CPU_TYPE_ARM | 0x01000000)) arm64 = true;
             if(type === CPU_TYPE_ARM && supported.includes(subtype & 0xFFFFFF))
                 matches.push({ subtype: subtype & 0xFFFFFF, bytes: bytes.subarray(offset, offset + size) });
         }
         const subtype = supported.find(s => matches.some(m => m.subtype === s));
         const preferred = matches.filter(m => m.subtype === subtype);
+        if(!preferred.length && arm64) throw new Error("Mach-O: ARM64 source has no " + description + " device slice");
         if(preferred.length !== 1) throw new Error("Mach-O: expected one " + description + " slice");
         selected = preferred[0].bytes; fat_subtype = subtype;
     }
     const parsed = macho_parse(selected);
     const subtype = parsed.cpusubtype & 0xFFFFFF;
+    if(parsed.is64 && parsed.cputype === (CPU_TYPE_ARM | 0x01000000))
+        throw new Error("Mach-O: ARM64 source has no " + description + " device slice");
     if(parsed.is64 || parsed.cputype !== CPU_TYPE_ARM || !supported.includes(subtype))
         throw new Error("Mach-O: app requires an " + description + " device slice");
     if(fat_subtype !== null && subtype !== fat_subtype)

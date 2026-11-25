@@ -2,6 +2,7 @@
 // device tree. No Apple code or images are part of this test.
 import assert from "node:assert/strict";
 import { load_n90_kernel } from "../../src/apple/boot.js";
+import { load_n94_kernel, N94_RAM_BASE } from "../../src/apple/n94_boot.js";
 import { dt_parse, dt_serialize, dt_find, dt_property, dt_cells } from "../../src/apple/devicetree.js";
 
 const kernel = new Uint8Array(4096), k = new DataView(kernel.buffer);
@@ -69,3 +70,43 @@ const calibration = cells(65537, 1, 0, -1, 65535, 0, 0, 0, 65536, 0);
 assert.deepEqual(dt_property(dt_find(handoff(2, 0, calibration), "/arm-io/i2c2/accelerometer"),
     "accel-sensitivity-calibration").value, calibration);
 console.log("PASS: N90 Retina scale, panel, SPI clocks and sensor calibration fill zero placeholders and preserve configured values");
+
+function n94_calibration(input, ramdisk = null, gles = false)
+{
+    const tree = node("device-tree", { compatible: ascii("N94AP\0iPhone4,1") }, [
+        node("chosen", {}, [node("memory-map")]), node("cpus", {}, [node("cpu0"), node("cpu1")]),
+        node("memory"), node("vram"), node("pram"),
+        node("baseband", { compatible: ascii("baseband,n94") }),
+        node("arm-io", {}, [node("sgx", { compatible: ascii("gpu,s5l8940x"), "opengl-standard": cells(0x200) }),
+            node("i2c2", {}, [node("accelerometer", { "accel-sensitivity-calibration": input }),
+            node("gyro", { "gyro-sensitivity-calibration": input })])]),
+    ]);
+    const ram = new Uint8Array(4 << 20);
+    const { r0 } = load_n94_kernel(ram, kernel, dt_serialize(tree), ramdisk, undefined, false, false, gles);
+    const args = r0 - N94_RAM_BASE, view = new DataView(ram.buffer);
+    const start = view.getUint32(args + 0x30, true) - 0x80000000, length = view.getUint32(args + 0x34, true);
+    const loaded = dt_parse(ram.subarray(start, start + length));
+    const sgx = dt_find(loaded, "/arm-io/sgx");
+    if(gles)
+    {
+        assert.deepEqual(dt_property(sgx, "compatible").value, ascii("v86,gles-proxy"));
+        assert.deepEqual(dt_cells(dt_property(sgx, "opengl-standard").value), [0x200]);
+    }
+    else assert.equal(sgx, null);
+    const baseband = dt_find(loaded, "/baseband");
+    if(ramdisk) assert.equal(baseband, null);
+    else assert.deepEqual(dt_property(baseband, "compatible").value, ascii("baseband,n94"));
+    const accel = dt_find(loaded, "/arm-io/i2c2/accelerometer");
+    const gyro = dt_find(loaded, "/arm-io/i2c2/gyro");
+    const gain = dt_property(accel, "accel-sensitivity-calibration").value;
+    assert.deepEqual(dt_property(gyro, "gyro-sensitivity-calibration").value, gain);
+    const inverse = dt_property(gyro, "gyro-sens-matrix-inverse");
+    if(input.some(byte => byte !== 0)) assert.equal(inverse, null);
+    else assert.deepEqual(dt_cells(inverse.value), [65536, 0, 0, 0, 65536, 0, 0, 0, 65536, 0]);
+    return gain;
+}
+assert.deepEqual(dt_cells(n94_calibration(new Uint8Array(48))), [65536, 0, 0, 0, 65536, 0, 0, 0, 65536, 0, 0, 0]);
+assert.deepEqual(n94_calibration(calibration), calibration);
+assert.deepEqual(n94_calibration(calibration, Uint8Array.of(1)), calibration);
+assert.deepEqual(n94_calibration(calibration, null, true), calibration);
+console.log("PASS: N94 system boots expose native baseband controls and preserve configured sensor calibration");

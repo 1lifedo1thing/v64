@@ -26,7 +26,7 @@ import { decode_paletted, paletted_layout } from "../paletted.js";
 // one-pixel primitives.
 
 import { GLESShadow } from "../gles_shadow.js";
-import { read_gles_batch } from "../gles_batch.js";
+import { IOSURFACE_READ_FLIP, IOSURFACE_READ_RGBA, read_gles_batch } from "../gles_batch.js";
 import { GL, RENDERBUFFER_FORMATS } from "../gles_formats.js";
 import { CONFIGS, CONFIG_ATTRIBUTES, EGL } from "../gles_caps.js";
 import { decode_etc1, pack_rgba8, to_rgba8 } from "./gles_textures.js";
@@ -331,22 +331,32 @@ GLESExecutor.prototype.run = function(record)
         case "IOSURFACE_READ":
         {
             const cb = this.rc.color_buffers.get(record.color_buffer);
-            if(!cb || record.flip > 1 || !record.height || record.y > cb.height || record.height > cb.height - record.y)
+            if(!cb || record.flags > (IOSURFACE_READ_FLIP | IOSURFACE_READ_RGBA) ||
+                !record.height || record.y > cb.height || record.height > cb.height - record.y)
             {
                 this.native_read = null;
                 return this.answer_failed(record.request);
             }
+            const flip = !!(record.flags & IOSURFACE_READ_FLIP);
+            const native_pixels = rgba => {
+                if(!(record.flags & IOSURFACE_READ_RGBA))
+                    for(let i = 0; i < rgba.length; i += 4)
+                    {
+                        const r = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = r;
+                    }
+                return rgba;
+            };
             // The native publication's last strip establishes its memory
             // row order. A window renderbuffer retains GL rows; a compositor
             // sampling this IOSurface must see the same rows as its CPU bytes.
-            if(record.y + record.height === cb.height) cb.native_flip = !!record.flip;
+            if(record.y + record.height === cb.height) cb.native_flip = flip;
             let cached = this.native_read;
             const answer = sink => {
-                const row = record.flip ? cb.height - record.y - record.height : record.y;
+                const row = flip ? cb.height - record.y - record.height : record.y;
                 this.answer(sink, record.request, cached.bytes.subarray(row * cb.width * 4, (row + record.height) * cb.width * 4));
             };
             if(cached && cached.texture === cb.texture && cached.handle === record.color_buffer &&
-                cached.flip === record.flip && record.y === cached.next_y)
+                cached.flags === record.flags && record.y === cached.next_y)
             {
                 cached.next_y += record.height;
                 if(cached.next_y === cb.height) this.native_read = null;
@@ -358,26 +368,15 @@ GLESExecutor.prototype.run = function(record)
             this.native_read = null;
             if(record.y === 0 && record.height < cb.height && cb.width * cb.height * 4 <= 16 * 1024 * 1024)
             {
-                cached = this.native_read = { texture: cb.texture, handle: record.color_buffer, flip: record.flip,
+                cached = this.native_read = { texture: cb.texture, handle: record.color_buffer, flags: record.flags,
                     next_y: record.height, bytes: null };
-                return this.read_texture(cb.texture, 0, 0, cb.width, cb.height, !!record.flip, (rgba, sink) => {
-                    for(let i = 0; i < rgba.length; i += 4)
-                    {
-                        const r = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = r;
-                    }
-                    cached.bytes = rgba;
+                return this.read_texture(cb.texture, 0, 0, cb.width, cb.height, flip, (rgba, sink) => {
+                    cached.bytes = native_pixels(rgba);
                     answer(sink);
                 });
             }
-            return this.read_texture(cb.texture, 0, record.y, cb.width, record.height, !!record.flip,
-                (rgba, sink) =>
-                {
-                    for(let i = 0; i < rgba.length; i += 4)
-                    {
-                        const r = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = r;
-                    }
-                    this.answer(sink, record.request, rgba);
-                });
+            return this.read_texture(cb.texture, 0, record.y, cb.width, record.height, flip,
+                (rgba, sink) => this.answer(sink, record.request, native_pixels(rgba)));
         }
         case "COLOR_BUFFER_BIND":
         {

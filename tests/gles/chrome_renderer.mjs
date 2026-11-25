@@ -16,7 +16,8 @@
 // chrome_renderer({ record }) resolves to the channel once the page is up;
 // with `record` every batch also goes into that file (as recording_renderer
 // writes them). close() ends Chrome and the server. GL_CHROME names another
-// Chromium.
+// Chromium. GL_RENDERER_MANUAL=1 prints the URL for an already-running
+// browser with WebGPU support instead of starting a headless Chrome.
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -148,7 +149,7 @@ export async function chrome_renderer(options = {})
             waiting = res;
             send_waiting();
             // (an empty answer now and then: the page asks again)
-            setTimeout(() => { if(waiting === res) { waiting = null; answer(res, Buffer.alloc(0)); } }, 15000);
+            setTimeout(() => { if(waiting === res) { waiting = null; answer(res, Buffer.alloc(0)); } }, 15000).unref();
             return;
         }
         if(url.pathname === "/gles/reply" && req.method === "POST")
@@ -194,23 +195,47 @@ export async function chrome_renderer(options = {})
             res.end(data);
         });
     });
-    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "gles-renderer-"));
+    await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+    });
     const url = `http://127.0.0.1:${server.address().port}/tests/glbridge/gles_remote_renderer.html`;
-    const browser = spawn(process.env.GL_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", [
-        "--headless=new", "--enable-unsafe-webgpu", "--no-first-run", "--no-default-browser-check",
-        "--disable-background-networking", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-        `--user-data-dir=${profile}`, url,
-    ], { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    browser.stderr.on("data", d => { stderr = (stderr + d).slice(-4000); });
-    // (Chrome goes with the test, however it ends)
-    process.once("exit", () => browser.kill());
-    for(const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => { browser.kill(); process.exit(128 + (signal === "SIGINT" ? 2 : 15)); });
-    const timer = setTimeout(() => ready(new Error("Chrome's renderer page did not start\n" + stderr)), options.timeout || 30000);
+    const manual = process.env.GL_RENDERER_MANUAL === "1";
+    let browser, profile, stderr = "";
+    const stop_browser = () => browser?.kill();
+    const clean_profile = () => { if(profile) fs.rmSync(profile, { recursive: true, force: true }); };
+    const signals = { SIGINT: () => stop(130), SIGTERM: () => stop(143) };
+    function stop(code) { stop_browser(); process.exit(code); }
+    const remove_handlers = () => {
+        process.removeListener("exit", stop_browser);
+        for(const [signal, quit] of Object.entries(signals)) process.removeListener(signal, quit);
+    };
+    if(manual) console.log(url);
+    else
+    {
+        profile = fs.mkdtempSync(path.join(os.tmpdir(), "gles-renderer-"));
+        browser = spawn(process.env.GL_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", [
+            "--headless=new", "--enable-unsafe-webgpu", "--no-first-run", "--no-default-browser-check",
+            "--disable-background-networking", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+            `--user-data-dir=${profile}`, url,
+        ], { stdio: ["ignore", "ignore", "pipe"] });
+        browser.stderr.on("data", d => { stderr = (stderr + d).slice(-4000); });
+        browser.once("error", ready);
+        browser.once("close", (code, signal) => ready(new Error("Chrome exited (" + (signal || code) + ")\n" + stderr)));
+        process.once("exit", stop_browser);
+        for(const [signal, quit] of Object.entries(signals)) process.once(signal, quit);
+    }
+    const timer = setTimeout(() => ready(new Error("The renderer page did not start\n" + stderr)), options.timeout || (manual ? 300000 : 30000));
     const started = await up;
     clearTimeout(timer);
-    if(started instanceof Error) throw started;
+    if(started instanceof Error)
+    {
+        stop_browser();
+        remove_handlers();
+        server.close();
+        clean_profile();
+        throw started;
+    }
     const queue = message =>
     {
         outbox.push(message);
@@ -243,12 +268,17 @@ export async function chrome_renderer(options = {})
         lose_answers() { lose.next = lose.reply = true; },
         close()
         {
-            browser.kill();
+            if(browser && (browser.exitCode !== null || browser.signalCode !== null))
+                clean_profile();
+            else if(browser)
+            {
+                browser.once("close", clean_profile);
+                stop_browser();
+            }
+            remove_handlers();
             if(waiting) waiting.end(Buffer.alloc(0));
             server.close();
             server.closeAllConnections?.();
-            // (Chrome may still be writing its profile: removed once it is gone)
-            browser.once("exit", () => { try { fs.rmSync(profile, { recursive: true, force: true }); } catch(e) { /* left in the temporary directory */ } });
         },
     };
 }

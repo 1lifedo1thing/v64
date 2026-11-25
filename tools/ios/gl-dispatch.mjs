@@ -1,7 +1,20 @@
-// Locate OpenGLES wrappers in the local iOS 6 ARM dyld shared cache. Symbol
+// Locate OpenGLES wrappers in the local ARMv7 dyld shared cache. Symbol
 // and string table offsets in its Mach-O headers are cache-file offsets.
 import assert from "node:assert/strict";
 import { macho_parse, macho_symbols } from "../../src/apple/macho.js";
+
+export const OPEN_GLES_BUILDS = new Map([
+    ["f2ede6b206f336de82cc38619692e762", "10B329"],
+    ["7ce3ef00504a3af8ad9935aaa4ce9221", "13G37"],
+]);
+
+// These 13G37 entries use a different dispatch path from the TLS wrappers.
+const NON_TLS_13G37 = new Set([
+    "glInvalidateFramebuffer", "glInvalidateSubFramebuffer", "glTexStorage2D", "glTexStorage3D",
+    "glGetInternalformativ", "glDrawTexivOES", "glDrawTexxvOES", "glDrawTexfOES", "glDrawTexfvOES",
+    "glDiscardFramebufferEXT", "glTexStorage2DEXT", "glCopyTextureLevelsAPPLE",
+    "glResolveMultisampleFramebufferAPPLE", "glFramebufferParameteriAPPLE", "glGetFramebufferParameteriAPPLE",
+]);
 
 export function gl_wrappers(cache)
 {
@@ -27,21 +40,25 @@ export function gl_wrappers(cache)
             break;
         }
     }
-    assert.equal(macho?.uuid, "f2ede6b206f336de82cc38619692e762", "expected the 10B329 armv7 OpenGLES image");
+    const build = OPEN_GLES_BUILDS.get(macho?.uuid);
+    assert.ok(build, "expected a supported armv7 OpenGLES image");
     const symbols = macho_symbols(cache, macho).filter(s => s.sect === 1 && s.value).sort((a, b) => a.value - b.value);
     const functions = new Map();
     for(const symbol of symbols.filter(s => /^_gl[A-Z]/.test(s.name)))
     {
+        const name = symbol.name.slice(1);
+        if(build === "13G37" && NON_TLS_13G37.has(name)) continue;
         assert.ok(symbol.desc & 8, symbol.name + " is not a Thumb entry");
         const end = symbols.find(s => s.value > symbol.value);
         assert.ok(end && end.value - symbol.value <= 256, symbol.name);
-        functions.set(symbol.name.slice(1), cache.subarray(offset(symbol.value), offset(end.value)));
+        functions.set(name, cache.subarray(offset(symbol.value), offset(end.value)));
     }
+    functions.build = build;
     return functions;
 }
 
 // Decode only the TLS lookup, immediate word loads and indirect call of a
-// 10B329 wrapper. A missing or ambiguous call must not select a driver slot.
+// Thumb wrapper. A missing or ambiguous call must not select a driver slot.
 export function dispatch_slot(code)
 {
     let tls = -1, aligned = -1, table = -1;
@@ -66,7 +83,7 @@ export function dispatch_slot(code)
         else if((h & 0xFF07) === 0x4700 && targets.has(h >>> 3 & 15))
             slots.add(targets.get(h >>> 3 & 15)); // bx or blx
     }
-    if(slots.size !== 1) throw new Error("no unique N90 driver slot");
+    if(slots.size !== 1) throw new Error("no unique OpenGLES driver slot");
     return [...slots][0];
 }
 
@@ -81,5 +98,6 @@ export function gl_slot_header(wrappers)
         slots.push(slot);
         lines.push("#define N90_" + name + " " + slot);
     }
-    return lines.concat("#define N90_GL_TABLE_WORDS " + (Math.max(...slots) + 1), "").join("\n");
+    return lines.concat("#define IOS_OPEN_GLES_" + wrappers.build + " 1",
+        "#define N90_GL_TABLE_WORDS " + (Math.max(...slots) + 1), "").join("\n");
 }

@@ -9,9 +9,9 @@ import { write_ipa_zip } from "./ipa_zip.js";
 
 const hex = bytes => [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
 
-export async function prepare_ipa(read, size, sink, { graphics = true, progress = () => {} } = {})
+export async function prepare_ipa(read, size, sink, { graphics = true, progress = () => {}, target = undefined } = {})
 {
-    const app = await inspect_ipa(read, size, progress), replacements = new Map(), removed = new Set();
+    const app = await inspect_ipa(read, size, progress, target), replacements = new Map(), removed = new Set();
     const entries = new Map(app.entries.map(e => [e.name, e])), prefix = app.root + "/";
     const bundles = [{ root: app.root, info: app.info, executable: app.main.path }];
     for(const entry of app.entries)

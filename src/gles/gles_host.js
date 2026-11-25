@@ -37,6 +37,8 @@ import { pack_program } from "./glsl_program.js";
 import { GLESStream } from "./gles_stream.js";
 import { RenderControl } from "./render_control.js";
 import { CONFIGS } from "./gles_caps.js";
+import { IOSURFACE_READ_FLIP, IOSURFACE_READ_RGBA } from "./gles_batch.js";
+import { GL } from "./gles_formats.js";
 import { GLESShadow, SHADOW_CLASSES } from "./gles_shadow.js";
 import { pack, shadow_skip, unpack } from "./gles_snapshot.js";
 import { GLES, GLES_MAGIC, GXWriter, READBACK_HEADER_BYTES, RESPONSE_OK } from "../graphics_adapters/renderer_protocol.js";
@@ -303,7 +305,8 @@ GLESHost.prototype.rc_call = function(conn, command, args)
             y > cb.height || rows > cb.height - y || pixels.size !== cb.width * rows * 4) return 0;
         const request = this.request(pixels, true);
         const started = performance.now();
-        this.record(GLES.IOSURFACE_READ, [handle, y, rows, flip, request.id]);
+        const flags = (flip ? IOSURFACE_READ_FLIP : 0) | (cb.iosurface_format === GL.RGBA ? IOSURFACE_READ_RGBA : 0);
+        this.record(GLES.IOSURFACE_READ, [handle, y, rows, flags, request.id]);
         this.flush();
         return request.done.then(ok => {
             let meter = this.iosurface_reads.get(cb);

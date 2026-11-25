@@ -368,6 +368,20 @@ const check = (value, message) => { if(!value) throw new Error(message); checks.
         gl("glBlitFramebuffer", 0, 0, W, W, 0, 0, W, W, 0x4000, 0x2600);
         gl("glBindFramebuffer", 0x8CA8, rgba_fbo);
         const rgb_blitted = pixel(await read_pixels(0, 0, W, W), W, 3, 3);
+        gl("glTexParameteri", 0x0DE1, 0x2801, 0x2600);
+        gl("glClearBufferfv", 0x1800, 0, floats([0.25, 0, 0, 0.25]));
+        const color_feedback = program(`#version 300 es
+            layout(location = 0) in vec2 position;
+            void main() { gl_Position = vec4(position, 0.0, 1.0); }`, `#version 300 es
+            precision highp float;
+            uniform sampler2D previous;
+            out vec4 o;
+            void main() { o = texelFetch(previous, ivec2(1, 1), 0) + vec4(0.0, 0.25, 0.0, 0.0); }`);
+        gl("glUniform1i", color_feedback.at("previous"), 7);
+        gl("glDrawArrays", 5, 0, 4);
+        gl("glDrawArrays", 5, 0, 4);
+        const feedback_pixel = pixel(await read_pixels(0, 0, W, W), W, 3, 3);
+        check(near(feedback_pixel, [64, 128, 0, 64]), "RGBA color feedback sees the previous draw and preserves alpha: " + feedback_pixel);
         gl("glBindFramebuffer", 0x8D40, 0);
         check(near(rgb_cleared, [128, 0, 0, 255]) && near(rgb_drawn, [0, 255, 0, 255]) && near(rgb_blitted, [0, 255, 0, 255]),
             "RGB8 read with alpha 1, cleared, drawn and blitted: " + [rgb_cleared, rgb_drawn, rgb_blitted].join(" / "));

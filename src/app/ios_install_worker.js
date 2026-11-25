@@ -7,7 +7,7 @@ globalThis.onmessage=async({data})=>{
     const progress=(stage,done,total)=>globalThis.postMessage({progress:{stage,done,total}});
     try {
         if(data.op==="inspect"){
-            const result=await inspect_ipa(reader(data.file),data.file.size,progress);
+            const result=await inspect_ipa(reader(data.file),data.file.size,progress,data.target);
             globalThis.postMessage({result:result.report});return;
         }
         if(data.op!=="prepare" || !/^[a-zA-Z0-9-]+\.ipa$/.test(data.name)) throw new Error("Invalid IPA preparation request");
@@ -19,7 +19,7 @@ globalThis.onmessage=async({data})=>{
         let at=0;
         const manifest=await prepare_ipa(reader(data.file),data.file.size,bytes=>{
             if(access.write(bytes,{at})!==bytes.length) throw new Error("Incomplete write while preparing the IPA");at+=bytes.length;
-        },{graphics:data.graphics,progress});
+        },{graphics:data.graphics,progress,target:data.target});
         access.flush();access.close();access=null;
         globalThis.postMessage({result:{manifest,file:await handle.getFile()}});
     } catch(error){globalThis.postMessage({error:error?.message||String(error)});}

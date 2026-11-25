@@ -1017,7 +1017,8 @@ export interface V86Options {
     machine_type?: "i440fx" | "q35" | "virt" | "ranchu" | "s5l8930" | "s5l8940" | "symbian-syborg";
     apple_model?: "iPhone3,1" | "iPhone4,1";
     apple_build?: "10B329" | "13G37";
-    ios?: { kernelcache?: V86Image; devicetree?: V86Image; ramdisk?: V86Image; nand?: V86HardDiskImage; bootlogo?: V86Image; boot_args?: string; nand_boot?: boolean };
+    ios?: { kernelcache?: V86Image; devicetree?: V86Image; ramdisk?: V86Image; nand?: V86HardDiskImage; bootlogo?: V86Image; boot_args?: string; nand_boot?: boolean;
+        network?: boolean; display?: boolean; boot_media?: V86Image };
     /** Nokia 5800 Syborg boot media. */
     symbian?: V86SyborgMedia;
 

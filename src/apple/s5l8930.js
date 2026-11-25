@@ -111,12 +111,13 @@ export class AppleVectors
 // sampled/driven value; its mode and pull configuration share the word.
 export class AppleGPIO
 {
-    constructor(cpu, vic, { base = 0xBFA00000, irq = 0x74, ports = 22, groups = 6, buttons = true } = {})
+    constructor(cpu, vic, { base = 0xBFA00000, irq = 0x74, ports = 22, groups = 6, buttons = true, button_names = N90_BUTTONS } = {})
     {
         this.vic = vic;
         this.clock = cpu.clock;
         this.irq = irq;
-        this.button_count = buttons ? N90_BUTTONS.length : 0;
+        this.button_names = button_names;
+        this.button_count = buttons ? button_names.length : 0;
         this.buttons = 0;
         this.button_active = 0;
         this.button_sampled = 0;
@@ -153,7 +154,7 @@ export class AppleGPIO
 
     set_button(name, pressed)
     {
-        const pin = N90_BUTTONS.indexOf(name);
+        const pin = this.button_names.indexOf(name);
         if(pin < 0 || typeof pressed !== "boolean") return;
         const bit = 1 << pin;
         if(!!(this.buttons & bit) === pressed) return;
@@ -166,7 +167,7 @@ export class AppleGPIO
     // replacing a press with its release before the guest ever samples it.
     queue_button(name, pressed)
     {
-        const pin = N90_BUTTONS.indexOf(name);
+        const pin = this.button_names.indexOf(name);
         if(pin < 0 || typeof pressed !== "boolean") return;
         const bit = 1 << pin, queue = this.button_queue[pin];
         const last = queue.length ? !!queue[queue.length - 1] : !!(this.buttons & bit);
@@ -187,13 +188,13 @@ export class AppleGPIO
         this.button_active |= bit;
         this.button_sampled &= ~bit;
         this.button_due[pin] = Infinity;
-        this.set_button(N90_BUTTONS[pin], pressed);
+        this.set_button(this.button_names[pin], pressed);
     }
 
     timer(now)
     {
         let next = 100;
-        for(let pin = 0; pin < N90_BUTTONS.length; pin++)
+        for(let pin = 0; pin < this.button_count; pin++)
         {
             const bit = 1 << pin;
             if(!(this.button_active & this.button_sampled & bit) || this.pending[0] & bit) continue;
@@ -295,15 +296,29 @@ export class AppleRegisterWindow
         this.regs = new Uint32Array(size / 4);
         cpu.io.register_mmio(base, size, {
             name,
-            read: offset => this.regs[offset >>> 2],
+            read: offset => this.read(offset),
             write: (offset, width, value) => this.write(offset, Number(value)),
         });
     }
 
+    read(offset) { return this.regs[offset >>> 2]; }
     write(offset, value) { this.regs[offset >>> 2] = value; }
     reset() { this.regs.fill(0); }
     get_state() { return [this.regs.slice()]; }
     set_state(state) { this.regs.set(state[0]); }
+}
+
+export class AppleDSIClock extends AppleRegisterWindow
+{
+    constructor(cpu) { super(cpu, "mipi-clock", 0x3F110000, 0x1000); }
+
+    read(offset)
+    {
+        const value = super.read(offset);
+        // The N94 DSIM driver enables the PLL with bit 0, waits for bit 8,
+        // then enables the output clock with bit 1.
+        return offset === 0 ? (value & ~0x100) | (value & 1) << 8 : value;
+    }
 }
 
 

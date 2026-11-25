@@ -8,6 +8,8 @@
     .global main
 main:
     ldr r4, =MAILBOX
+    ldr r1, =quantum_probe
+    str r1, [r4, #40]
     mov r7, #0xA0
     mrc p15, 0, r0, c0, c0, 0
     str r0, [r4]
@@ -106,3 +108,21 @@ timer:
     mov r1, #1
     str r1, [r0, #0x18]
     subs pc, lr, #4
+
+    @ Both APs publish progress and retain their maximum lead over the other.
+quantum_probe:
+    mrc p15, 0, r0, c0, c0, 5
+    and r0, r0, #1
+    eor r1, r0, #1
+    ldr r2, =MAILBOX
+    add r4, r2, r0, lsl #2
+    add r5, r2, r1, lsl #2
+    mov r6, #0
+    mov r7, #0
+2:  add r6, r6, #1
+    str r6, [r4]
+    ldr r8, [r5]
+    sub r8, r6, r8
+    cmp r8, r7
+    movgt r7, r8
+    b 2b

@@ -679,7 +679,16 @@ pub fn a64_run_slice(_now: f64) -> f64 {
     }
     let cores = local();
     let count = cores.len();
-    let budget = if core_count() == 1 { SLICE } else { QUANTUM };
+    let budget = if core_count() == 1 {
+        SLICE
+    } else if cpu::cortex_a9() && !crate::parallel::active() {
+        // An A5 waiter can time out against the shared wall clock while the
+        // cooperative scheduler still owes its lock holder a turn. Bound
+        // the consecutive work before the other application core runs.
+        1024
+    } else {
+        QUANTUM
+    };
     let mut executed = 0;
     // (other cores' code writes, publications and TLB maintenance, P8.2, P8.3)
     crate::aarch64::isa_hooks::poll();

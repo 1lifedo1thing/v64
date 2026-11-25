@@ -6,6 +6,7 @@ import { macho_parse, CPU_TYPE_ARM } from "./macho.js";
 import { dt_parse, dt_serialize, dt_find, dt_name, dt_property, dt_strings, dt_set } from "./devicetree.js";
 import { IOS_TRUST_ARENA_BYTES, IOS_STATIC_TRUST_HEAD } from "../ios/runtime_trust.js";
 import { n90_ethernet, n90_i2c_counters } from "./n90_compat.js";
+import { fill_sensor_calibration } from "./sensors.js";
 
 const PHYS = 0x40000000, VIRT = 0x80000000;
 const page = n => Math.ceil(n / 4096) * 4096;
@@ -77,21 +78,8 @@ export function load_n90_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
             if(!view.getUint32(slot * 4, true)) view.setUint32(slot * 4, hz, true);
         dt_set(io, "clock-frequencies", clocks);
     }
-    // The native drivers require nonzero per-device calibration matrices.
-    // The simulated motion sensors have unit gain and no cross-axis error.
-    for(const [path, key] of [["accelerometer", "accel-sensitivity-calibration"], ["inv-gyro", "gyro-sensitivity-calibration"]])
-    {
-        const sensor = dt_find(tree, "/arm-io/i2c2/" + path);
-        if(!sensor) continue;
-        const calibration = dt_property(sensor, key);
-        if(!calibration || calibration.value.every(byte => byte === 0))
-        {
-            const matrix = new Uint8Array(Math.max(40, calibration?.value.length || 0));
-            const view = new DataView(matrix.buffer);
-            for(const at of [0, 16, 32]) view.setUint32(at, 0x10000, true);
-            dt_set(sensor, key, matrix);
-        }
-    }
+    fill_sensor_calibration(dt_find(tree, "/arm-io/i2c2/accelerometer"), "accel-sensitivity-calibration");
+    fill_sensor_calibration(dt_find(tree, "/arm-io/i2c2/inv-gyro"), "gyro-sensitivity-calibration");
     const light = dt_find(tree, "/arm-io/i2c0/als");
     if(light)
     {

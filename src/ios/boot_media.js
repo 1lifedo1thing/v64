@@ -1,12 +1,24 @@
 // Prepared N94 media stores the original HFSX partition and the authenticated
 // boot inputs together. Its layout is independent of the emulated NAND geometry.
 import { SHA256 } from "../image/sha256.js";
-import { read_restore_tree } from "./ipsw.js";
+import { dt_parse, dt_property, dt_strings } from "../apple/devicetree.js";
 
 const HEADER_BYTES = 4096;
 export const SYSTEM_OFFSET = 32 * 1024 * 1024;
 const FORMAT = "v64-ios-boot-media-v1";
 const digest = bytes => new SHA256().update(bytes).hex();
+
+export function read_restore_tree(plain, profile)
+{
+    const root = dt_parse(plain);
+    const compatible = dt_strings(dt_property(root, "compatible")?.value || new Uint8Array(0));
+    const board = compatible.find(value => /^n\d+[a-z0-9]*ap$/i.test(value));
+    if(board?.toLowerCase() !== profile.board)
+        throw new Error(`DeviceTree: expected board ${profile.board}, found ${board || compatible.join(", ") || "no board"}`);
+    if(!compatible.includes(profile.model))
+        throw new Error(`DeviceTree: expected model ${profile.model}, found ${compatible.join(", ")}`);
+    return { root, board: board.toLowerCase(), compatible };
+}
 
 export function ios_media_size(profile)
 {

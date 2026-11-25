@@ -22,6 +22,9 @@ import { SHA1 } from "./crypto.js";
 import { dt_parse, dt_property, dt_strings, dt_walk } from "../apple/devicetree.js";
 import { macho_parse, CPU_TYPE_ARM } from "../apple/macho.js";
 import { IOS_RESTORES, ios_restore_label } from "./catalog.js";
+import { read_restore_tree } from "./boot_media.js";
+
+export { read_restore_tree };
 
 export const KEY_FORMAT = "v86-ios-keys";
 
@@ -163,18 +166,6 @@ export function ipsw_restore_key(ipsw, components, keys, name)
     const entry = image && ipsw.member(image.file);
     if(!path || !entry || entry.name !== path) throw new Error(`${name}: missing key or wrong IPSW member for ${path || "the selected BuildIdentity"}`);
     return image;
-}
-
-export function read_restore_tree(plain, profile)
-{
-    const root = dt_parse(plain);
-    const compatible = dt_strings(dt_property(root, "compatible")?.value || new Uint8Array(0));
-    const board = compatible.find(value => /^n\d+[a-z0-9]*ap$/i.test(value));
-    if(board?.toLowerCase() !== profile.board)
-        throw new Error(`DeviceTree: expected board ${profile.board}, found ${board || compatible.join(", ") || "no board"}`);
-    if(!compatible.includes(profile.model))
-        throw new Error(`DeviceTree: expected model ${profile.model}, found ${compatible.join(", ")}`);
-    return { root, board: board.toLowerCase(), compatible };
 }
 
 /**

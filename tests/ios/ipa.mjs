@@ -97,6 +97,22 @@ test("IPA: rejects encrypted code, ARMv7s and newer OS versions", async () => {
     await assert.rejects(inspect(archive({ main: executable({ minimum: 0x70000 }) })), /requires iOS 7/);
     await assert.rejects(inspect(archive({ plist: info("<key>MinimumOSVersion</key><string>7.0</string>") })), /requires iOS 7/);
 });
+test("IPA: N94 13G37 accepts iOS 9 ARMv7 code and identifies ARM64-only code", async () => {
+    const target = { model: "iPhone4,1", build: "13G37" };
+    const for_n94 = b => inspect_ipa((at, n) => b.subarray(at, at + n), b.length, undefined, target);
+    const plist = info("<key>MinimumOSVersion</key><string>9.0</string>");
+    const armv7 = archive({ main: executable({ minimum: 0x90000 }), plist });
+    await assert.rejects(inspect(armv7), /requires iOS 9/);
+    const result = await for_n94(armv7);
+    assert.equal(result.report.architecture, "armv7");
+    assert.equal(result.report.minimum_ios, "9.0");
+
+    const arm64 = new Uint8Array(32), view = new DataView(arm64.buffer);
+    view.setUint32(0, 0xFEEDFACF, true);
+    view.setUint32(4, 0x0100000C, true);
+    view.setUint32(12, 2, true);
+    await assert.rejects(for_n94(archive({ main: arm64, plist })), /ARM64 source has no ARMv7/);
+});
 test("IPA: rejects traversal, duplicate paths, extra payloads and missing executable", async () => {
     for(const name of ["../bad", "Payload/Fixture.app/../bad", "/absolute", "Payload/Fixture.app/Info.plist", "Payload/Other.app/Info.plist"])
         await assert.rejects(inspect(archive({ extra: [{ name, data: enc("bad") }] })), /IPA:/);

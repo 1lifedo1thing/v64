@@ -15,6 +15,7 @@
 //   node tests/app/browser_runner.mjs <page> [query arguments...]
 //   node tests/app/browser_runner.mjs tests/app/store_test.html
 // Needs Chrome (CHROME); TIMEOUT_MS (default 300000); BROWSER_DEBUG_PORT (DevTools).
+// BROWSER_MANUAL=1 prints a URL for an already-running local browser.
 // BROWSER_PROFILE keeps a caller-owned disposable profile; BROWSER_PORT
 // preserves its origin for checkpoint benchmarks. BROWSER_WASM overrides
 // only build/v86-arm64.wasm, without replacing another test's build.
@@ -341,6 +342,13 @@ server.listen(Number(process.env.BROWSER_PORT || 0), "127.0.0.1", async () =>
     }
     const url = origin + "/" + page + (query ? "?" + query : "");
     console.log(url);
+    let stderr = "";
+    timeout = setTimeout(() =>
+    {
+        console.error("FAIL: timed out\n" + stderr);
+        finish(1);
+    }, +process.env.TIMEOUT_MS || 300000);
+    if(process.env.BROWSER_MANUAL === "1") return;
     browser = spawn(process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", [
         "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
         ...(AUTOPLAY ? ["--autoplay-policy=no-user-gesture-required"] : []),
@@ -349,7 +357,6 @@ server.listen(Number(process.env.BROWSER_PORT || 0), "127.0.0.1", async () =>
         ...(process.env.BROWSER_DEBUG_PORT || focused ? ["--remote-debugging-port=" + (process.env.BROWSER_DEBUG_PORT || "0")] : []),
         "--user-data-dir=" + profile, url,
     ], { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
     let focusing=false;
     browser.stderr.on("data", d => {
         stderr = (stderr + d).slice(-4000);
@@ -357,16 +364,10 @@ server.listen(Number(process.env.BROWSER_PORT || 0), "127.0.0.1", async () =>
         if(endpoint){focusing=true;focus_page(endpoint).catch(error=>{console.error(error);finish(1);});}
     });
     browser.on("error", error => { console.error(error); finish(1); });
-    browser.on("exit", (code, signal) =>
+    browser.on("close", (code, signal) =>
     {
-        browser.stderr.destroy();
         if(finished) return;
-        console.error("FAIL: Chrome exited before the test result (" + (signal || code) + ")");
+        console.error("FAIL: Chrome exited before the test result (" + (signal || code) + ")\n" + stderr);
         finish(1);
     });
-    timeout = setTimeout(() =>
-    {
-        console.error("FAIL: timed out\n" + stderr);
-        finish(1);
-    }, +process.env.TIMEOUT_MS || 300000);
 });

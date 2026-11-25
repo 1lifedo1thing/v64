@@ -5,6 +5,7 @@ import { restore_disk_state } from "../disk_writeback.js";
 import { BlockBackend } from "../block_backend.js";
 import { begin_state_io } from "../state_io.js";
 import { dt_find, dt_property, dt_set } from "./devicetree.js";
+import { N94_PPN, ppn_offset, ppn_upgrade_nvram_partition } from "./ppn_geometry.js";
 import { NAND_DATA, NAND_SPARE, NAND_PAGE, NAND_SLOT, NAND_BLOCK_PAGES, NAND_BLOCKS, NAND_BYTES,
     NAND_NVRAM_ENTRY, NAND_PARTITION_BLOCK_MAPPED, nand_offset } from "./nand_geometry.js";
 export { NAND_DATA, NAND_SPARE, NAND_PAGE, NAND_SLOT, NAND_BLOCK_PAGES, NAND_BLOCKS, NAND_ROWS, NAND_BYTES, nand_offset } from "./nand_geometry.js";
@@ -125,6 +126,10 @@ export class AppleNAND
                 {
                     table.setUint32(entry + 12, NAND_PARTITION_BLOCK_MAPPED, true);
                 }
+            }
+            if(this.geometry === N94_PPN && offset <= ppn_offset(chip, 0, 1) && offset >= ppn_offset(chip, 0, 0))
+            {
+                ppn_upgrade_nvram_partition(page);
             }
             this.bytes_read += data;
             done(page);

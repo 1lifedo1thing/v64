@@ -4,6 +4,7 @@ import { zip_entries, zip_read, zip_stream } from "../android/zip.js";
 import { plist_parse } from "./plist.js";
 import { macho_ios_app } from "../apple/macho.js";
 import { SHA256 } from "../image/sha256.js";
+import { ios_restore, N90_RESTORE } from "./catalog.js";
 
 export const IPA_LIMITS = Object.freeze({ archive: 2 * 1024 ** 3, expanded: 4 * 1024 ** 3,
     member: 512 * 1024 ** 2, code: 128 * 1024 ** 2, entries: 100000, plist: 4 * 1024 ** 2 });
@@ -29,8 +30,11 @@ function archive_path(name)
     return parts.join("/").normalize("NFC");
 }
 
-export async function inspect_ipa(read, size, progress = () => {})
+export async function inspect_ipa(read, size, progress = () => {}, target = undefined)
 {
+    const profile = target === undefined ? N90_RESTORE : ios_restore(target.model, target.build);
+    if(!profile?.ipa) fail("unknown iPhone model or iOS build");
+    const version = ios_version(profile.version), supported = profile.ipa;
     if(!Number.isSafeInteger(size) || size > IPA_LIMITS.archive) fail("archive exceeds the 2 GiB limit");
     const entries = await zip_entries(read, size, { max_entries: IPA_LIMITS.entries, max_directory_bytes: 32 << 20 });
     const names = new Map(); let expanded = 0;
@@ -78,17 +82,14 @@ export async function inspect_ipa(read, size, progress = () => {})
     if(typeof executable !== "string" || !executable || executable.includes("/") || archive_path(executable) !== executable)
         fail("invalid CFBundleExecutable");
     const minimum = info.MinimumOSVersion || "0";
-    if(ios_version(minimum) > ios_version("6.1.3")) fail("application requires iOS " + minimum);
+    if(ios_version(minimum) > version) fail("application requires iOS " + minimum);
     if(info.UIDeviceFamily && (!Array.isArray(info.UIDeviceFamily) || !info.UIDeviceFamily.includes(1)))
         fail("application does not support iPhone");
     if(info.CFBundleSupportedPlatforms && (!Array.isArray(info.CFBundleSupportedPlatforms) ||
         !info.CFBundleSupportedPlatforms.includes("iPhoneOS"))) fail("not an iPhoneOS device application");
     const required = info.UIRequiredDeviceCapabilities;
-    if(Array.isArray(required) && required.some(x => ["arm64", "armv7s", "opengles-3", "metal"].includes(x)))
-        fail("application requires hardware newer than iPhone 4");
-    if(required && !Array.isArray(required) && typeof required === "object" &&
-        ["arm64", "armv7s", "opengles-3", "metal"].some(k => required[k] === true))
-        fail("application requires hardware newer than iPhone 4");
+    const unavailable = supported.unsupported_capabilities.find(k => Array.isArray(required) ? required.includes(k) : required?.[k] === true);
+    if(unavailable) fail(`application requires ${unavailable}, which ${profile.name} does not support`);
     const code = [], links = new Map(); let checked = 0;
     for(const entry of entries)
     {
@@ -119,8 +120,8 @@ export async function inspect_ipa(read, size, progress = () => {})
                 if([0xCEFAEDFE, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA].includes(magic))
                 {
                     if(entry.size > IPA_LIMITS.code) fail("code exceeds the 128 MiB limit");
-                    const slice = macho_ios_app(await zip_read(read, entry));
-                    if(slice.parsed.min_ios && ios_version(slice.parsed.min_ios) > ios_version("6.1.3"))
+                    const slice = macho_ios_app(await zip_read(read, entry), supported.slices, supported.architecture);
+                    if(slice.parsed.min_ios && ios_version(slice.parsed.min_ios) > version)
                         fail(entry.name + " requires iOS " + slice.parsed.min_ios);
                     code.push({ path: entry.name, ...slice });
                 }
@@ -149,7 +150,7 @@ export async function inspect_ipa(read, size, progress = () => {})
         }
     }
     const main = code.find(c => c.path === prefix + executable);
-    if(!main || main.parsed.filetype !== 2) fail("missing ARMv7 or ARMv6 application executable");
+    if(!main || main.parsed.filetype !== 2) fail(`missing ${supported.architecture} application executable`);
     const digest = new SHA256();
     for(let at = 0; at < size; at += 1 << 20)
     {

@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { fileURLToPath, pathToFileURL as path_to_file_url } from "node:url";
 import { GLESHost } from "../../src/gles/gles_host.js";
+import { GLESExecutor } from "../../src/gles/page/gles_executor.js";
 import { CONFIGS, CONFIG_ATTRIBUTES, EGL, choose_configs } from "../../src/gles/gles_caps.js";
 import { encode_command } from "../../src/gles/gles_wire.js";
 import { client, fake_renderer, i32s, ints, settle, text } from "./lib.mjs";
@@ -44,23 +45,62 @@ const DISPLAY = { width: 480, height: 800, dpi: 240 };
     assert.equal((await ca("v86UploadIOSurface", first, 0, bytes)).ret, 1);
     assert.equal((await ca("v86IOSurfaceIsCurrent", first, 0)).ret, 1, "zero is a valid kernel seed");
     assert.equal(await open(cb, 7), first);
-    assert.equal(await open(cb, 7, 16), 0);
+    const recycled = await open(cb, 7, 16);
+    assert.ok(recycled && recycled !== first, "reusing a kernel ID at a new size creates another backing");
+    assert.equal((await cb("v86IOSurfaceIsCurrent", recycled, 0)).ret, 0);
+    assert.equal((await cb("v86IOSurfaceIsCurrent", first, 0)).ret, 1);
     assert.equal(await open(cb, 7, 64, 48, 0), 0);
     assert.equal(await open(ca, 0), 0);
     assert.equal(await open(ca, 8, 0), 0);
     const other = await open(cb, 8);
     assert.ok(other && other !== first);
+    delete host.rc.color_buffers.get(first).iosurface_format;
     host.set_state(host.get_state());
     assert.equal(await open(cb, 7), first);
+    assert.equal(await open(cb, 7, 16), recycled);
     await cb("rcCloseColorBuffer", first);
     a.process_pipe.close();
     assert.ok(host.rc.color_buffers.has(first));
     await cb("rcCloseColorBuffer", first);
     assert.ok(!host.rc.color_buffers.has(first));
+    assert.ok(host.rc.color_buffers.has(recycled));
     assert.notEqual(await open(cb, 7, 16, 8), first);
     b.process_pipe.close();
     assert.equal(host.rc.color_buffers.size, 0);
     console.log("PASS: IOSurface identity, geometry and color-buffer lifetime across processes and restore");
+}
+
+{
+    const renderer = fake_renderer();
+    const host = new GLESHost(DISPLAY, renderer);
+    const { call } = await client(host).connect();
+    const gpuPixels = Uint8Array.of(11, 22, 33, 255);
+    for(const [fourcc, format, expected] of [
+        [0x42475241, 0x80E1, [33, 22, 11, 255]],
+        [0x52474241, 0x1908, [11, 22, 33, 255]],
+    ])
+    {
+        const { ret: handle } = await call("v86AcquireIOSurface", format, 1, 1, fourcc);
+        assert.ok(handle);
+        const wrong = fourcc === 0x42475241 ? 0x52474241 : 0x42475241;
+        const { ret: other } = await call("v86AcquireIOSurface", format, 1, 1, wrong);
+        assert.ok(other && other !== handle);
+        await host.prepare_save();
+        host.set_state(host.get_state());
+        assert.equal((await call("v86UploadIOSurface", handle, 0, Uint8Array.from(expected))).ret, 1);
+        assert.equal((await call("v86ReadIOSurface", handle, 0, 1, 0, 4)).ret, 1);
+        const records = renderer.records();
+        const upload = records.findLast(record => record.name === "COLOR_BUFFER_UPDATE");
+        assert.equal(upload.format, format);
+        assert.deepEqual([...upload.bytes], expected);
+        const read = records.findLast(record => record.name === "IOSURFACE_READ");
+        GLESExecutor.prototype.run.call({
+            rc: { color_buffers: new Map([[handle, { width: 1, height: 1 }]]) },
+            read_texture(texture, x, y, w, h, flip, complete) { complete(gpuPixels.slice(), null); },
+            answer(sink, request, bytes) { assert.deepEqual([...bytes], expected); },
+        }, read);
+    }
+    console.log("PASS: native BGRA and RGBA IOSurfaces retain their byte order across upload, snapshot and readback");
 }
 
 // ---- configurations

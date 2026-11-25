@@ -4,10 +4,14 @@ export const N90_VIDEO = { base: 0x5F700000, width: 640, height: 960, stride: 25
 
 export class AppleCLCD
 {
-    constructor(cpu, hub, vic)
+    constructor(cpu, hub, vic, { base = 0x89000000, color = 0x89200000, dsi = 0x89500000, irq = 42,
+        frame = N90_VIDEO.base, color_status_w1c = false, h4p_window = false, dma = null, command_port = 0 } = {})
     {
         this.cpu = cpu;
         this.vic = vic;
+        this.irq = irq;
+        this.frame = frame;
+        this.h4p_window = h4p_window;
         this.hub = hub;
         this.backlight = 2047;
         this.rgba = new Uint8ClampedArray(N90_VIDEO.stride * N90_VIDEO.height);
@@ -28,23 +32,44 @@ export class AppleCLCD
         this.dsi = new Uint32Array(0x1000 / 4);
         this.ulps = 0;
         this.panel_on = true;
-        this.performance = { scans: 0, scan_ms: 0, frames: 0 };
+        this.performance = { scans: 0, scan_ms: 0, frames: 0, swaps: 0 };
+        this.frame_times = new Float64Array(4096);
         this.command = null;
         this.commands = [];
         this.dirty = true;
         this.reset();
-        cpu.io.register_mmio(0x89000000, 0x7000, {
+        this.read_dma_commands = null;
+        this.dma_command_bytes = 0;
+        if(dma && command_port)
+        {
+            const bytes = new Uint8Array(4096), words = new DataView(bytes.buffer);
+            this.read_dma_commands = () => dma.transfer(command_port, bytes, false, used => {
+                this.dma_command_bytes += used;
+                for(let at = 0; at + 4 <= used; at += 4) this.command_word(words.getUint32(at, true));
+            });
+            dma.ports.set(command_port, this.read_dma_commands);
+        }
+        cpu.io.register_mmio(base, 0x7000, {
             name: "clcd",
             read: offset => this.regs[offset >>> 2],
             write: (offset, width, value) => this.write(offset, Number(value)),
         });
         // The second CLCD region in the N90 tree holds the color engine.
-        cpu.io.register_mmio(0x89200000, 0x2000, {
+        cpu.io.register_mmio(color, 0x2000, {
             name: "clcd-color",
             read: offset => this.color[offset >>> 2],
-            write: (offset, width, value) => { this.color[offset >>> 2] = offset === 0x50 ? (Number(value) & ~2) | (Number(value) & 1 ? 0 : 2) : Number(value); },
+            write: (offset, width, value) => {
+                const slot = offset >>> 2, word = Number(value);
+                // H4P color soft reset is a strobe. Wake polls until it clears.
+                if(this.h4p_window && offset === 0) this.color[slot] = word & ~0x100;
+                else if(offset === 0x50) this.color[slot] = (word & ~2) | (word & 1 ? 0 : 2);
+                // N94's interrupt handler acknowledges color status by writing
+                // each set bit back. The initialization write clears the bank.
+                else if(color_status_w1c && offset === 0x68) this.color[slot] &= ~word;
+                else this.color[slot] = word;
+            },
         });
-        cpu.io.register_mmio(0x89500000, 0x1000, {
+        cpu.io.register_mmio(dsi, 0x1000, {
             name: "mipi-dsim",
             read: offset => this.dsi[offset >>> 2],
             write: (offset, width, value) => this.write_dsi(offset, Number(value)),
@@ -64,6 +89,7 @@ export class AppleCLCD
         this.color[0x60 >>> 2] = (N90_VIDEO.width - 1) << 16 | (N90_VIDEO.height - 1);
         this.ulps = 0;
         this.panel_on = true;
+        if(this.h4p_window) this.backlight = 2047;
         this.blank = false;
         this.next_blank_scan = 0;
         this.command = null;
@@ -75,8 +101,10 @@ export class AppleCLCD
         this.regs.fill(0);
         this.regs[0x4040 >>> 2] = 1;
         this.regs[0x4048 >>> 2] = N90_VIDEO.stride | 2;
-        this.regs[0x4060 >>> 2] = N90_VIDEO.width << 16 | N90_VIDEO.height;
-        this.regs[0x4044 >>> 2] = N90_VIDEO.base;
+        // AppleH4PCLCD reads the first window's size as the difference
+        // between the corners at 0x4060 and 0x4070.
+        this.regs[(this.h4p_window ? 0x4070 : 0x4060) >>> 2] = N90_VIDEO.width << 16 | N90_VIDEO.height;
+        this.regs[0x4044 >>> 2] = this.frame;
         this.regs[0x1030 >>> 2] = N90_VIDEO.width << 16 | N90_VIDEO.height;
         this.regs[0x1038 >>> 2] = 0x100;
         this.update_irq();
@@ -163,11 +191,12 @@ export class AppleCLCD
     vblank_period() { return 1000 / 60; }
     update_irq()
     {
-        this.vic.set_line(42, !!(this.regs[0x1028 >>> 2] & this.regs[0x102C >>> 2]));
+        this.vic.set_line(this.irq, !!(this.regs[0x1028 >>> 2] & this.regs[0x102C >>> 2]));
     }
 
     on_vblank()
     {
+        this.read_dma_commands?.();
         if(this.color[0x50 >>> 2] & 1)
         {
             const frame = this.regs[0x1034 >>> 2] = (this.regs[0x1034 >>> 2] + 1) & 0xFFFF;
@@ -176,6 +205,7 @@ export class AppleCLCD
                 const command = this.commands[0];
                 if(command[5] && (frame - command[0] & 0x8000)) break;
                 this.commands.shift();
+                this.performance.swaps++;
                 for(const [offset, value] of command[4]) this.regs[offset >>> 2] = value;
                 this.regs[0x1048 >>> 2] = command[0];
                 this.regs[0x102C >>> 2] |= 0x100;
@@ -234,28 +264,44 @@ export class AppleCLCD
         this.next_blank_scan = 0;
     }
 
-    surface_pages(base, length)
+    translate_window(address, layer)
+    {
+        // H4P programs one window-local table for each 4 MiB of its
+        // 64 MiB address space. The entries map 4 KiB pages directly to RAM.
+        if(address < 0 || address >= 0x4000000) return -1;
+        const table = this.regs[((0x4098 + layer * 0x1000) >>> 2) + (address >>> 22)];
+        if(!table || (table & 4095)) return -1;
+        const offset = this.cpu.ram_offset(table + (address >>> 12 & 1023) * 4, 4);
+        if(offset < 0) return -1;
+        const entry = new DataView(this.cpu.mem8.buffer, this.cpu.mem8.byteOffset + offset, 4).getUint32(0, true);
+        return entry & 1 ? ((entry & 0xFFFFF000) + (address & 4095)) >>> 0 : -1;
+    }
+
+    surface_pages(base, length, layer = 0)
     {
         const pages = [];
-        if(this.cpu.ram_offset(base, length) >= 0) return [[base, length]];
+        const window_table = this.h4p_window && (this.regs[(0x4090 + layer * 0x1000) >>> 2] & 1);
+        if(!window_table && this.cpu.ram_offset(base, length) >= 0) return [[base, length]];
         for(let at = 0; at < length;)
         {
             const address = base + at, size = Math.min(4096 - (address & 4095), length - at);
-            const physical = this.translate(address);
+            const physical = window_table ? this.translate_window(address, layer) : this.translate(address);
             if(physical < 0 || this.cpu.ram_offset(physical, size) < 0) return null;
             pages.push([physical, size]); at += size;
         }
         return pages;
     }
 
-    surface_words(base, staging = null, count = this.shown.length)
+    surface_words(base, staging = null, count = this.shown.length, layer = 0)
     {
-        const size = count * 4, offset = this.cpu.ram_offset(base, size);
-        if(offset >= 0 && !(offset & 3))
-            return new Uint32Array(this.cpu.mem8.buffer, this.cpu.mem8.byteOffset + offset, count);
         if(base & 3) return null;
-        const pages = this.surface_pages(base, size);
+        const size = count * 4, pages = this.surface_pages(base, size, layer);
         if(!pages) return null;
+        if(pages.length === 1)
+        {
+            const offset = this.cpu.ram_offset(pages[0][0], size);
+            if(!(offset & 3)) return new Uint32Array(this.cpu.mem8.buffer, this.cpu.mem8.byteOffset + offset, count);
+        }
         const bytes = staging || (this.scanout_bytes?.length >= size ? this.scanout_bytes :
             (this.scanout_bytes = new Uint8Array(Math.max(size, this.rgba.length))));
         let at = 0;
@@ -290,7 +336,7 @@ export class AppleCLCD
         const address = reg(0x44) + (sy * stride + sx) * 4;
         const count = (sh - 1) * stride + sw;
         if(address + count * 4 > 0x100000000) return;
-        const source = this.surface_words(address, null, count);
+        const source = this.surface_words(address, null, count, layer);
         if(!source) return;
         for(let y = 0; y < rows; y++)
         {
@@ -415,23 +461,33 @@ export class AppleCLCD
 
     update_display()
     {
+        this.frame_times[this.performance.frames % this.frame_times.length] = performance.now();
         this.performance.frames++;
         const { width, height } = N90_VIDEO;
         this.hub.update_buffer([{ pixels: { data: this.rgba, width, height }, screen_x: 0, screen_y: 0,
             buffer_x: 0, buffer_y: 0, buffer_width: width, buffer_height: height }]);
     }
 
+    frame_timestamps()
+    {
+        const frames = this.performance.frames;
+        return Array.from({ length: Math.min(frames, this.frame_times.length) }, (_, index) =>
+            this.frame_times[(Math.max(0, frames - this.frame_times.length) + index) % this.frame_times.length]);
+    }
+
     copy_command(command) { return command ? [...command.slice(0, 4), command[4].map(pair => pair.slice()), !!command[5]] : null; }
     get_state()
     {
         return [this.regs.slice(), this.dsi.slice(), this.ulps, this.color.slice(),
-            this.copy_command(this.command), this.commands.map(command => this.copy_command(command)), this.panel_on];
+            this.copy_command(this.command), this.commands.map(command => this.copy_command(command)), this.panel_on, this.backlight];
     }
     set_state(state)
     {
         this.regs.set(state[0]); this.dsi.set(state[1]); this.ulps = state[2]; this.color.set(state[3]);
+        if(this.h4p_window) this.color[0] &= ~0x100;
         this.command = this.copy_command(state[4]); this.commands = (state[5] || []).map(command => this.copy_command(command));
         this.panel_on = state[6] !== false;
+        this.backlight = state[7] ?? (this.h4p_window ? 2047 : this.backlight);
         this.regs[0x1044 >>> 2] = 0;
         this.update_irq(); this.invalidate();
         this.notify_screen_state();

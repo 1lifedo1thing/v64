@@ -1,9 +1,10 @@
-import { PPN_CAUS, PPN_BLOCKS_PER_CAU, PPN_MLC_PAGES, PPN_META, PPN_PAGE } from "../apple/ppn_geometry.js";
+import { PPN_CAUS, PPN_BLOCKS_PER_CAU, PPN_MLC_PAGES, PPN_META, PPN_PAGE,
+    PPN_NVRAM_FIRST_BLOCK, PPN_NVRAM_BLOCKS, PPN_NVRAM_FLAGS } from "../apple/ppn_geometry.js";
 import { physical_partitions } from "./nand_layout.js";
 import { NAND_PARTITION_BLOCK_MAPPED } from "../apple/nand_geometry.js";
 
 // The stock partition scheme uses these Grdn copies to format a new device.
-// Keep raw boot, key and NVRAM blocks outside the translated filesystem.
+// Put the writable NVRAM banks in the raw reserve beyond the FTL geometry.
 export function ppn_partition_table()
 {
     const page = new Uint8Array(PPN_PAGE).fill(255), table = new DataView(page.buffer);
@@ -13,7 +14,7 @@ export function ppn_partition_table()
     geometry.forEach((value, index) => table.setUint32(0x208 + index * 4, value, true));
     const partitions = [
         ["boot", 0, 1, NAND_PARTITION_BLOCK_MAPPED], ["plog", 4, 4, NAND_PARTITION_BLOCK_MAPPED],
-        ["nvrm", 8, 2, NAND_PARTITION_BLOCK_MAPPED], ["firm", 10, 1, 0x308],
+        ["nvrm", PPN_NVRAM_FIRST_BLOCK, PPN_NVRAM_BLOCKS, PPN_NVRAM_FLAGS], ["firm", 10, 1, 0x308],
         ["fsys", 16, blocks - 16, 6], ["scfg", 0, 1, 1],
         ["diag", 0, 1, 1], ["fbbt", 0, 1, 1],
     ];

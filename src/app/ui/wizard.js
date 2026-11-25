@@ -21,7 +21,7 @@ import { inspect_android_package, import_android_package, import_android_package
     DEFAULT_USERDATA_GIB } from "../android_import.js";
 import { ANDROID_CATALOG } from "../android_catalog.js";
 import { import_ios_package, inspect_ios_package, verify_ios_keys } from "../ios_import.js";
-import { IOS_RESTORES, N90_RESTORE, ios_restore, ios_restore_label } from "../../ios/catalog.js";
+import { IOS_RESTORES, N90_RESTORE, N94_IOS9_RESTORE, ios_restore, ios_restore_label } from "../../ios/catalog.js";
 import { ios_media_size } from "../../ios/boot_media.js";
 import { new_ios_config } from "../vm_config.js";
 import { check_syborg_package, import_syborg_package } from "../symbian_import.js";
@@ -137,7 +137,7 @@ export function open_wizard(options)
                 const config = new_ios_config(state.ios.name.trim() || profile.name,
                     { kind: "browser", path: made || "(made when finished)", size: ios_media_size(profile) }, state.ios.acceleration, profile);
                 config.notes = state.notes;
-                if(config.ios) config.ios.network = state.ios.network;
+                if(config.ios) config.ios.network = state.ios.network && (profile === N90_RESTORE || profile === N94_IOS9_RESTORE);
                 return config;
             }
             const p = /** @type {import("../guest_presets.js").Preset} */ (preset(state.preset));
@@ -485,7 +485,7 @@ export function open_wizard(options)
             input.onchange = () => { if(input.files?.[0]) void take_ipsw(input.files[0]); };
             const zone = h("div.drop-zone", null,
                 profile ? [
-                    "purpose" in profile ? h("p.note", null, profile.purpose + ". Imports can be saved while A5 boot is in development.") : null,
+                    "purpose" in profile ? h("p.note", null, profile.purpose + ". After preparing the firmware, attach a restored N94 NAND image in the console.") : null,
                     h("p", null, "Choose or drop " + profile.file + " (" + format_size(profile.size) + ")."),
                     h("p.note", null, "SHA-1: " + profile.sha1), input,
                 ] : h("p", null, "Drop an IPSW to identify the device and iOS version."),
@@ -730,8 +730,11 @@ export function open_wizard(options)
             if(state.source === "ios")
             {
                 const i = state.ios;
-                if(i.profile !== N90_RESTORE) return h("p", null,
-                    "Prepare " + format_size(ios_media_size(i.profile)) + " of boot media in this browser. The A5 runtime is still in development.");
+                if(i.profile !== N90_RESTORE) return [h("p", null,
+                    "Prepare " + format_size(ios_media_size(i.profile)) + " of boot media in this browser. The A5 runtime is still in development."),
+                    i.profile === N94_IOS9_RESTORE ? h("label.check", null, h("input", { type: "checkbox", checked: i.network, onchange: e => {
+                        i.network = e.target.checked;
+                    } }), " Enable virtual Wi-Fi") : null];
                 const library = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".dylib", "aria-label": "Local graphics adapter" }));
                 library.onchange = () => { i.library = library.files?.[0] || null; render(); };
                 return [

@@ -13,6 +13,8 @@ import { FORMAT, VERSION, new_config, new_ios_config, with_defaults, migrate, va
 import { PRESETS, preset_config } from "../../src/app/guest_presets.js";
 import { N90_RESTORE, N94_IOS6_RESTORE, N94_IOS9_RESTORE } from "../../src/ios/catalog.js";
 import { ios_media_size } from "../../src/ios/boot_media.js";
+import { N94_PPN } from "../../src/apple/ppn_geometry.js";
+import { encode_worker_options } from "../../src/browser/cpu_worker.js";
 import { change } from "../../src/app/vm_model.js";
 import { config_images } from "../../src/app/vm_store.js";
 
@@ -539,7 +541,39 @@ test("both iPhone 4s builds retain their own media and options when saved and re
         assert.equal(options.cpu_profile, "cortex-a9");
         assert.equal(options.cpu_cores, 2);
         assert.equal(options.apple_build, profile.build);
+        assert.equal(options.gles_backdoor, profile === N94_IOS9_RESTORE);
+        assert.equal(options.ios.network, false);
+        assert.equal(options.network_relay_url, undefined);
+        assert.equal(config_to_options(change(reopened, "ios.gles_proxy", false).config, ENV).gles_backdoor, false);
         assert.match(options.ios.boot_media.url, new RegExp(profile.build));
+        const nand = { kind: "browser", path: `v86/disks/${profile.build}-nand.img`, size: N94_PPN.bytes };
+        reopened.ios.nand = nand;
+        reopened.ios.network = true;
+        assert.deepEqual(validate_config(reopened), []);
+        assert.deepEqual(config_images(reopened), [nand, media]);
+        const with_nand = config_to_options(reopened, ENV);
+        assert.equal(with_nand.network_relay_url, profile === N94_IOS9_RESTORE ? reopened.ios.network_relay : undefined);
+        const location = globalThis.location;
+        try
+        {
+            globalThis.location = new URL("https://v86.test/");
+            const wire = encode_worker_options(with_nand);
+            assert.equal(wire.apple_build, profile.build);
+            assert.equal(wire.ios.boot_media.url, "opfs:" + media.path);
+            assert.equal(wire.ios.nand.url, "opfs:" + nand.path);
+            assert.equal(wire.ios.nand.disk_option, "read_write");
+            assert.equal(wire.ios.display, true);
+            assert.equal(wire.ios.network, profile === N94_IOS9_RESTORE);
+            assert.equal(encode_worker_options({ ...with_nand, net_device: undefined }).net_device.type, "none");
+        }
+        finally { globalThis.location = location; }
+        if(profile === N94_IOS9_RESTORE)
+        {
+            const invalid_relay = { ...reopened, ios: { ...reopened.ios, network_relay: "fetch" } };
+            assert.deepEqual(validate_config(invalid_relay).map(problem => problem.path), ["ios.network_relay"]);
+        }
+        reopened.ios.nand = { ...nand, path: media.path };
+        assert.ok(validate_config(reopened).some(problem => problem.path === "ios.nand"));
         reopened.ios.model = "iPhone3,1";
         assert.ok(validate_config(reopened).some(problem => problem.path === "ios"));
     }

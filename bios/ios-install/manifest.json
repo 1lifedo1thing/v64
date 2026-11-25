@@ -6,8 +6,9 @@
   "sources": {
     "tools/ios/guest/ios-api.h": "fd47c2ad74d136550b25ffbc3734987399c1f7949c535830ef93e5b1efd164b3",
     "tools/ios/guest/app-native.h": "de005b8ae457308889521702000e99094993f31b5e6117a6e189d4d0ff535995",
+    "tools/ios/guest/app-native-ios9.h": "70ea08e041d7efcba1ae2eb19896d81f7b07f783d73b305c9d7df3a6761e2503",
     "tools/ios/guest/app-code-hash.h": "07248f7b77d526c0fe10c8c37983419e8dbbe6546ce027ee3e95ccff5b4132ca",
-    "tools/ios/guest/app-agent.c": "c00bb99ea8c356773285af079a92909d8960608603aa563ee15bf4549dc50b85",
+    "tools/ios/guest/app-agent.c": "a96ed9578350caf4b35cfdcc542264e589921926febb3debbf16d7b4fc3fafe8",
     "tools/ios/guest/app-agent.entitlements.plist": "32ab2d5f22fb4b20fa2acf259420c62bcabe7d8394df3ac8450bbf09ea0e839a",
     "tools/ios/guest/app-service.c": "a674426748df7fdbb3a381e838a6f478186301aab6daa1b194ea7121248ff560",
     "tools/ios/guest/app-network.c": "39bcf7de631a56bb4d4b7e954bfde24743e00d24de6c538c125bca104bae3d8a",
@@ -17,7 +18,7 @@
     "tools/ios/guest/build-apps.sh": "bfa041c6ab5dac80b4122767e90d248728a2f6ea9ed21876d1917425aed2fa6a"
   },
   "files": {
-    "v86-app-agent": "ddbbeb709ae3c020c1cdf0421bddbd472900a20a72a4d5dd390ea5c3cf5c79cb",
+    "v86-app-agent": "1cb9fac567cce2f0b53617624515f04d507874c7ae3d8296be2047f5207cb3af",
     "libv86appbootstrap.dylib": "23c7c057580722753ce23d3c9ce5c2df0dded8b1b9ea5dae90c196e8227ae30a",
     "libv86install.dylib": "8307a9737c2dc6738f22da2f3ad55169ffa874d26fa5d073b632dca3d32737e4"
   }

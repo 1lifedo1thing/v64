@@ -7,6 +7,9 @@
 import { GLES, GLES_MAGIC } from "../graphics_adapters/renderer_protocol.js";
 import { command_of_opcode, decode_arguments } from "./gles_wire.js";
 
+export const IOSURFACE_READ_FLIP = 1;
+export const IOSURFACE_READ_RGBA = 2;
+
 /** Each record's dwords, by name (gles_host.js writes them so) */
 export const GLES_FIELDS = {
     COMMAND: ["conn", "ret", "length"],
@@ -30,7 +33,7 @@ export const GLES_FIELDS = {
     PROGRAM_LINK: ["conn", "program", "length"],
     BUFFER_READ: ["conn", "request", "buffer", "offset", "length"],
     QUERY_READ: ["conn", "request", "query"],
-    IOSURFACE_READ: ["color_buffer", "y", "height", "flip", "request"],
+    IOSURFACE_READ: ["color_buffer", "y", "height", "flags", "request"],
 };
 
 /** Record names by opcode */

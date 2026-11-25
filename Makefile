@@ -20,7 +20,7 @@ default: build/v86-debug.wasm
 # host threads with them where the page allows it; see `make parallel`)
 all: build/cpu-worker.js build/v86_app.js build/libv86.js build/libv86.mjs build/v86.wasm build/v86-parallel.wasm build/vcpu-worker.js glbridge
 all-debug: build/cpu-worker.js build/libv86-debug.js build/libv86-debug.mjs build/v86-debug.wasm glbridge
-browser: build/cpu-worker.js build/v86_app.js
+browser: build/cpu-worker.js build/v86_app.js build/libv86.mjs glbridge
 
 # CPU benchmark suite (tests/bench): one IR core against another, see docs/perf/cpu-benchmarks.md.
 .PHONY: bench-build bench bench-quick bench-same-source replay-check replay-record
@@ -182,7 +182,9 @@ CORE_FILES=cjs.js const.js io.js machine_clock.js machine_options.js main.js lib
 	   bus.js log.js cpu.js \
 	   elf.js kernel.js extended_memory.js \
 	   parallel/relocate.js parallel/control.js parallel/machine.js \
+	   ios/boot_media.js ios/catalog.js \
 	   ios/crypto.js ios/lzss.js ios/nand_boot.js ios/sparse_nand.js ios/guest_load.js ios/install_trust.js ios/install_protocol.js ios/install_service.js ios/network.js ios/runtime_trust.js ios/install_api.js apple/a5_smp.js apple/n94_boot.js apple/pl310.js apple/amc.js apple/amc_codec.js apple/audio_decode.js apple/audio.js apple/boot.js apple/n90_compat.js apple/bootlogo.js apple/cdma.js apple/uid.js apple/clcd.js apple/dart.js apple/devicetree.js apple/dwi.js apple/h2fmi.js apple/i2c.js apple/iop.js apple/macho.js apple/multitouch.js apple/nand.js apple/nand_geometry.js apple/ppn_geometry.js apple/s5l8930.js apple/sensors.js apple/spi.js apple/timer.js apple/uart.js apple/vic.js \
+	   apple/n94_usb_host.js apple/n94_wlan.js usb/usb.js usb/usb_device.js usb/ehci.js \
 	   arm/state_layout.js arm/cpu.js arm/backdoor_a32.js virt/platform.js virt/io.js virt/pl011.js virt/pl031.js virt/inflate.js virt/dtb.js virt/ranchu.js virt/goldfish.js virt/loader.js \
 	   symbian/syborg_board.js symbian/syborg_accelerometer.js symbian/syborg_devices.js symbian/syborg_audio.js symbian/syborg_framebuffer.js symbian/syborg_graphics.js symbian/syborg_input.js symbian/syborg_modem.js symbian/syborg_nvmemory.js \
 	   symbian/syborg_profile.js symbian/syborg_import.js symbian/syborg_packet_data.js symbian/syborg_isc_data.js symbian/syborg_install_channel.js symbian/syborg_install_rom.js symbian/syborg_install_binary.js symbian/syborg_xip.js symbian/firmware_partitions.js symbian/fpsx.js symbian/rom.js \
@@ -236,6 +238,7 @@ build/jit-defaults: FORCE
 FORCE:
 
 CORE_FILES:=$(addprefix src/,$(CORE_FILES))
+IOS_CORE_FILES:=$(filter src/ios/%,$(CORE_FILES))
 LIB_FILES:=$(addprefix lib/,$(LIB_FILES))
 BROWSER_FILES:=$(addprefix src/browser/,$(BROWSER_FILES))
 
@@ -365,7 +368,7 @@ build/v86-gles.js: src/gles/*.js src/graphics_adapters/renderer_protocol.js src/
 
 device-plugins: $(DEVICE_PLUGINS)
 
-build/libv86.js: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js lib/*.js src/browser/*.js
+build/libv86.js: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js lib/*.js src/browser/*.js $(IOS_CORE_FILES)
 	mkdir -p build
 	-ls -lh build/libv86.js
 	java -jar $(CLOSURE) \
@@ -380,7 +383,7 @@ build/libv86.js: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm
 		--js $(LIB_FILES)
 	ls -lh build/libv86.js
 
-build/libv86.mjs: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js src/android/*.js lib/*.js src/browser/*.js
+build/libv86.mjs: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js src/android/*.js lib/*.js src/browser/*.js $(IOS_CORE_FILES)
 	mkdir -p build
 	-ls -lh build/libv86.js
 	java -jar $(CLOSURE) \
@@ -397,7 +400,7 @@ build/libv86.mjs: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/ar
 		--emit_use_strict=false
 	ls -lh build/libv86.mjs
 
-build/libv86-debug.js: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js lib/*.js src/browser/*.js
+build/libv86-debug.js: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js lib/*.js src/browser/*.js $(IOS_CORE_FILES)
 	mkdir -p build
 	java -jar $(CLOSURE) \
 		--js_output_file build/libv86-debug.js\
@@ -412,7 +415,7 @@ build/libv86-debug.js: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js s
 		--js $(LIB_FILES)
 	ls -lh build/libv86-debug.js
 
-build/libv86-debug.mjs: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js src/android/*.js lib/*.js src/browser/*.js
+build/libv86-debug.mjs: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js src/android/*.js lib/*.js src/browser/*.js $(IOS_CORE_FILES)
 	mkdir -p build
 	java -jar $(CLOSURE) \
 		--js_output_file build/libv86-debug.mjs\
@@ -578,7 +581,7 @@ clean:
 	-rm build/*.o
 	$(MAKE) -C $(NASM_TEST_DIR) clean
 
-run: browser glbridge build/v86.wasm
+run: browser build/v86.wasm
 	python3 tools/dev-server.py 2> /dev/null
 
 # The VM manager as a static site in build/pages (tools/pages_dist.mjs, for
@@ -1025,17 +1028,27 @@ build/symbian-archive-LICENSE.txt: package-lock.json | node_modules/.bin/esbuild
 	cp node_modules/sevenzip-wasm/LICENSE $@
 
 # Locally built v86 graphics adapter, using exports from the owner's 10B329 cache.
-.PHONY: ios-guest
+.PHONY: ios-guest ios-guest-n94
 ios-guest:
 	test -n "$(IPHONE4_DYLD_CACHE)"
 	sh tools/ios/guest/build-gles.sh build/ios-guest --host-contexts "$(IPHONE4_DYLD_CACHE)"
 
-.PHONY: ios-graphics-assets ios-graphics-assets-refresh
+ios-guest-n94:
+	test -n "$(IPHONE4S_DYLD_CACHE)"
+	sh tools/ios/guest/build-gles.sh build/ios-guest/13G37 --host-contexts "$(IPHONE4S_DYLD_CACHE)"
+
+.PHONY: ios-graphics-assets ios-graphics-assets-refresh ios-graphics-assets-n94 ios-graphics-assets-n94-refresh
 ios-graphics-assets:
 	node tools/ios/graphics-assets.mjs
 
 ios-graphics-assets-refresh: ios-guest
 	node tools/ios/graphics-assets.mjs --refresh
+
+ios-graphics-assets-n94:
+	node tools/ios/graphics-assets.mjs --build 13G37
+
+ios-graphics-assets-n94-refresh: ios-guest-n94
+	node tools/ios/graphics-assets.mjs --refresh --build 13G37
 
 .PHONY: ios-install-fixtures
 ios-install-fixtures:
@@ -1167,7 +1180,7 @@ sse3-tests: build/libv86.mjs build/jit-capacity.bin build/v86.wasm build/v86-fal
 	node tests/rust/sse3.mjs build/v86-debug.wasm
 
 # Keep the worker's public option/event wire names stable across bundles.
-build/cpu-worker.js: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js src/android/*.js src/browser/*.js lib/*.js
+build/cpu-worker.js: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js src/android/*.js src/browser/*.js lib/*.js $(IOS_CORE_FILES)
 	mkdir -p build
 	java -jar $(CLOSURE) --js_output_file $@ --define=DEBUG=false $(CLOSURE_FLAGS) \
 		--compilation_level SIMPLE --jscomp_off=missingProperties \
@@ -1176,7 +1189,7 @@ build/cpu-worker.js: $(DEVICE_PLUGINS) $(CLOSURE) src/*.js src/parallel/*.js src
 
 # The vCPU workers of the host-parallel build (src/parallel/vcpu.js), paired
 # with v86-parallel.wasm: `parallel: true` loads both next to the bundles
-build/vcpu-worker.js: $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js src/android/*.js src/browser/*.js lib/*.js
+build/vcpu-worker.js: $(CLOSURE) src/*.js src/parallel/*.js src/arm/*.js src/apple/*.js src/virt/*.js src/image/*.js src/android/*.js src/browser/*.js lib/*.js $(IOS_CORE_FILES)
 	mkdir -p build
 	java -jar $(CLOSURE) --js_output_file $@ --define=DEBUG=false $(CLOSURE_FLAGS) \
 		--compilation_level SIMPLE --jscomp_off=missingProperties \
@@ -1229,7 +1242,7 @@ display-browser-tests: build/cpu-worker.js build/libv86.mjs build/libv86.js buil
 
 # A browser/library rebuild must ship the matching wire-protocol implementation.
 build/libv86.js build/libv86.mjs build/libv86-debug.js build/libv86-debug.mjs: $(wildcard src/symbian/*.js) | build/cpu-worker.js
-build/cpu-worker.js: $(wildcard src/symbian/*.js)
+build/cpu-worker.js: $(wildcard src/symbian/*.js) $(IOS_CORE_FILES)
 
 # Keep the terminal available even when building the page bundle directly.
 build/v86_app.js: | build/xterm.js

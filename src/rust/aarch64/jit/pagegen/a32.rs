@@ -2104,9 +2104,15 @@ fn t32_native32(hw1: u32, hw2: u32, rn: u8, rd: u8, rt: u8, rm: u8, s: bool) -> 
     }
     if hw1 >> 11 == 0b11110 && hw2 & 0x8000 == 0 {
         if hw1 & 1 << 9 == 0 {
+            let op = hw1 >> 5 & 15;
+            if rd == 13 && rn != 13
+                && (op != 0b1101 || s || !crate::aarch64::t32::ios_sub_sp_from_register(rn.into()))
+            {
+                return None;
+            }
             let (value, carry) =
                 thumb_expand((hw1 >> 10 & 1) << 11 | (hw2 >> 12 & 7) << 8 | hw2 & 0xFF)?;
-            return t32_data(hw1 >> 5 & 15, s, rd, rn, Operand::Imm { value, carry });
+            return t32_data(op, s, rd, rn, Operand::Imm { value, carry });
         }
         // the plain binary immediates: ADDW, SUBW (ADR with the PC), MOVW, MOVT
         let imm12 = (hw1 >> 10 & 1) << 11 | (hw2 >> 12 & 7) << 8 | hw2 & 0xFF;

@@ -3,6 +3,7 @@ import { delete_disk, finish_disk, make_room, replace_disk_record, reserve_disk 
 import { query_append } from "./emulator_bridge.js";
 import { N90_RESTORE } from "../ios/catalog.js";
 import { ios_media_size } from "../ios/boot_media.js";
+import { n94_ppn_geometry } from "../apple/ppn_geometry.js";
 
 export { N90_RESTORE };
 
@@ -77,6 +78,40 @@ export async function import_ios_package(file, keys, label, options)
             acceleration: options.acceleration, library: options.library || null }, options);
         if(options.signal?.aborted) throw new Error("Cancelled");
         return await finish_disk(id, label, { source: file.name, size, ios: { model: profile.model, build: profile.build } });
+    }
+    catch(error)
+    {
+        await discard_import(id);
+        throw error;
+    }
+}
+
+export async function import_n94_nand(file, label, options)
+{
+    const profile = options.profile;
+    if(profile?.machine !== "s5l8940") throw new Error("Choose a raw or packed N94 PPN NAND image");
+    const reservation = n94_ppn_geometry(file.size) ? profile.system_bytes : file.size;
+    return import_n94_image("import-n94-nand", file, label, reservation, options);
+}
+
+export async function import_n94_boot_media(file, label, options)
+{
+    const profile = options.profile;
+    if(profile?.machine !== "s5l8940" || file.size !== ios_media_size(profile))
+        throw new Error("Choose prepared N94 boot media for this firmware build");
+    return import_n94_image("import-n94-boot-media", file, label, file.size, options);
+}
+
+async function import_n94_image(op, file, label, reservation, options)
+{
+    const { model, build } = options.profile;
+    const { id } = await reserve_disk(reservation, options.prefs);
+    try
+    {
+        const size = await worker_request({ op, id, file, model, build }, options);
+        if(options.signal?.aborted) throw new Error("Cancelled");
+        const { path } = await finish_disk(id, label, { source: file.name, size, ios: { model, build } });
+        return { kind: "browser", path, size };
     }
     catch(error)
     {

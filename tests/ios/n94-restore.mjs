@@ -1,23 +1,27 @@
 // Local test-only source for the N94 recovery guest. The guest sends all
 // writes through IOStorageFamily, the original PPN FTL, and the original IOP.
 import fs from "node:fs";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { SYSTEM_OFFSET } from "../../src/ios/boot_media.js";
 import { HFSPlus } from "../../src/ios/hfsplus.js";
 import { write_hfsx_data } from "../../src/ios/hfsx_data.js";
 import { lwvm_header } from "../../src/ios/nand_volumes.js";
 import { PPN_DATA } from "../../src/apple/ppn_geometry.js";
-import { prepare_system_mounts } from "../../src/ios/system_volume.js";
+import { install_system_file, prepare_system_mounts, rewrite_daemon } from "../../src/ios/system_volume.js";
+import { DISPLAY_DAEMONS, SYSTEM_GL_LIBRARY, link_guest_gles } from "../../src/ios/guest_load.js";
 import { offline_radio_file, offline_setup_file, systembag } from "../../src/ios/provision.js";
 
 const SECTOR = 4096;
 
-export function n94_restore_source(media, profile, mode)
+export function n94_restore_source(media, profile, mode, diagnostics = [], graphics_directory)
 {
     let fd = fs.openSync(media, "r"), frames, error, pending;
     const systemSize = profile.system_bytes, patches = new Map();
     const read_system = (at, length) => {
         const bytes = Buffer.alloc(length);
-        if(fs.readSync(fd, bytes, 0, length, SYSTEM_OFFSET + at) !== length)
+        const stock = Math.max(0, Math.min(length, systemSize - at));
+        if(stock && fs.readSync(fd, bytes, 0, stock, SYSTEM_OFFSET + at) !== stock)
             throw new Error("Short read of the prepared N94 system volume");
         for(const [start, patch] of patches)
         {
@@ -40,7 +44,7 @@ export function n94_restore_source(media, profile, mode)
 
     function* records(header, systemStart, dataStart, data)
     {
-        if(mode === "data" && patches.size)
+        if((mode === "data" || mode === "system") && patches.size)
         {
             const sectors = new Set();
             for(const [at, bytes] of patches)
@@ -48,14 +52,17 @@ export function n94_restore_source(media, profile, mode)
                     sectors.add(start);
             for(const at of sectors) yield frame(systemStart + at, read_system(at, SECTOR));
         }
-        for(let at = 0; mode === "volumes" && at < systemSize; at += PPN_DATA)
+        const systemEnd = Math.max(systemSize, ...Array.from(patches, ([at, bytes]) => at + bytes.length));
+        for(let at = 0; mode === "volumes" && at < systemEnd; at += PPN_DATA)
         {
-            const bytes = read_system(at, Math.min(PPN_DATA, systemSize - at));
-            if(bytes.some(byte => byte)) yield frame(systemStart + at, bytes);
+            const bytes = read_system(at, Math.min(PPN_DATA, systemEnd - at));
+            // The native FTL must map zero-filled system blocks too. In
+            // particular, the dyld cache signs and reads its zero pages.
+            yield frame(systemStart + at, bytes);
             if(at % (64 << 20) === 0) console.log("N94 restored system bytes", at, "/", systemSize);
         }
         if(data) for(const [at, bytes] of data) yield frame(dataStart + at, bytes);
-        yield frame(0, header);
+        if(mode !== "system") yield frame(0, header);
         if(mode === "probe") yield frame(systemStart, read_system(0, SECTOR));
         yield new Uint8Array(12);
     }
@@ -71,14 +78,36 @@ export function n94_restore_source(media, profile, mode)
         if(dataChunk >= dataEnd) throw new Error("The system and data volumes do not fit the N94 disk");
         console.log("N94 logical disk", size, "bytes");
         let data;
-        if(mode === "volumes" || mode === "data")
+        if(mode === "volumes" || mode === "data" || mode === "system")
         {
             const system = await new HFSPlus(read_system).open();
             if(profile.build === "13G37")
-                await prepare_system_mounts(system, (at, bytes) => patches.set(at, bytes.slice()), undefined, false);
+            {
+                const write = (at, bytes) => {
+                    if(at + bytes.length > (dataChunk - 1) * chunk) throw new Error("HFS write exceeds the N94 system partition");
+                    patches.set(at, bytes.slice());
+                };
+                await prepare_system_mounts(system, write, undefined, mode === "system");
+                if(graphics_directory)
+                {
+                    const library = fs.readFileSync(join(graphics_directory, "libv86gles.dylib"));
+                    await install_system_file(system, write, SYSTEM_GL_LIBRARY, library, 0o755);
+                    for(const path of DISPLAY_DAEMONS)
+                    {
+                        const executable = await rewrite_daemon(system, write, path, deflateSync,
+                            bytes => link_guest_gles(bytes, SYSTEM_GL_LIBRARY));
+                        fs.writeFileSync(join(graphics_directory, path.split("/").at(-1)), executable);
+                    }
+                }
+            }
+            if(mode === "system")
+            {
+                frames = records(null, chunk, 0, null);
+                return;
+            }
             const files = profile.build === "13G37" ? [
                 { path: "/keybags/systembag.kb", bytes: systembag("N94", !process.env.N94_NO_EFFACEABLE), dir_mode: 0o700, mode: 0o600 },
-                offline_radio_file(), offline_setup_file(),
+                offline_radio_file(), offline_setup_file(), ...diagnostics,
             ] : [];
             data = new Map();
             await write_hfsx_data(system, (dataEnd - dataChunk) * chunk, (at, bytes) => {

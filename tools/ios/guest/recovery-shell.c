@@ -219,10 +219,10 @@ static int draw_pattern(unsigned conn)
 #endif
 }
 
-static int gles_pattern(int conn)
+static int gles_pattern(int conn, unsigned api)
 {
     unsigned ctx, surface, buffer, result;
-    if(!SEND(conn, rc_rcCreateContext, 3, 0, 2) || !gles_read(conn, &ctx, 4) || !ctx ||
+    if(!SEND(conn, rc_rcCreateContext, 3, 0, api) || !gles_read(conn, &ctx, 4) || !ctx ||
         !SEND(conn, rc_rcCreateWindowSurface, 3, 640, 960) || !gles_read(conn, &surface, 4) || !surface ||
         !SEND(conn, rc_rcCreateColorBuffer, 640, 960, 0x1908) || !gles_read(conn, &buffer, 4) || !buffer ||
         !SEND(conn, rc_rcSetWindowColorBuffer, surface, buffer) ||
@@ -238,7 +238,7 @@ static int gles_pattern(int conn)
     {
         const int red = i / 8 >= 6 && i % 8 < 2;
         if(pixels[4 * i] != (red ? 255 : 0) || pixels[4 * i + 1] != (red ? 0 : 255) ||
-            pixels[4 * i + 2] != 0 || pixels[4 * i + 3] != 255) return 0;
+            pixels[4 * i + 2] != 0 || pixels[4 * i + 3] != 255) return -1;
     }
     return 1;
 }
@@ -247,7 +247,7 @@ static int gles_pattern(int conn)
 #if defined(N94_TEST_RESTORE) || defined(N94_TEST_DATA)
 #include "n94-storage.h"
 #else
-#ifdef __thumb__
+#if defined(__thumb__) && !defined(N94_TEST_GLES)
 // LC_UNIXTHREAD starts this SDK-free executable in ARM state on iOS 6.
 __attribute__((target("arm"), naked, noreturn)) void start(void)
 {
@@ -260,6 +260,17 @@ __attribute__((noreturn)) void start(void)
 {
     console = call(5, (word)"/dev/console", 2, 0, 0, 0, 0);
     if(console < 0) console = 1;
+#ifdef N94_TEST_GLES
+    for(unsigned api = 1; api <= 2; api++)
+    {
+        const int connection = gles_open();
+        const int matched = connection > 0 ? gles_pattern(connection, api) : 0;
+        if(connection > 0) gles_call(5, 0, 0, connection);
+        put(api == 1 ? "N94 ES 1.1 " : "N94 ES 2.0 ");
+        put(matched > 0 ? "stock TLS wrappers matched 64 pixels\n" :
+            matched < 0 ? "stock TLS wrappers returned unexpected pixel colors\n" : "pixel probe transport failed\n");
+    }
+#endif
     put("\nN90 recovery shell\n");
     for(;;)
     {
@@ -292,7 +303,7 @@ __attribute__((noreturn)) void start(void)
         else if(equal(line, "gles frame"))
         {
             int conn = gles_open();
-            int ok = conn > 0 && gles_pattern(conn);
+            int ok = conn > 0 && gles_pattern(conn, 2) > 0;
             if(conn > 0) gles_call(5, 0, 0, conn);
 #ifdef N90_NATIVE_GL
             if(ok) put("Native OpenGLES driver callbacks completed\n");

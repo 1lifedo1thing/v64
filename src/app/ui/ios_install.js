@@ -3,6 +3,7 @@ import { h,replace,format_size } from "./dom.js";
 /** @param {import("../ios_install.js").IOSInstallController} controller @param {string} name */
 export function show_ios_install(controller,name)
 {
+    const {profile,inspect_only}=controller;
     const previous=/** @type {HTMLElement} */(document.activeElement);
     const picker=/** @type {HTMLInputElement} */(h("input#ios_ipa_file",{type:"file",accept:".ipa,application/octet-stream",onchange:()=>{
         if(picker.files?.[0])controller.choose(picker.files[0]);
@@ -17,12 +18,13 @@ export function show_ios_install(controller,name)
     const install=/** @type {HTMLButtonElement} */(h("button.primary#ios_ipa_install",{type:"button",onclick:()=>controller.install()},"Install"));
     const open=/** @type {HTMLButtonElement} */(h("button.primary#ios_ipa_open",{type:"button",hidden:true,onclick:()=>controller.open()},"Open application"));
     const resume=/** @type {HTMLButtonElement} */(h("button.primary#ios_ipa_resume",{type:"button",hidden:true,onclick:()=>controller.resume()},"Continue installation"));
-    const cancel=/** @type {HTMLButtonElement} */(h("button#ios_ipa_cancel",{type:"button",hidden:true,onclick:()=>controller.cancel()},"Cancel installation"));
+    const cancel=/** @type {HTMLButtonElement} */(h("button#ios_ipa_cancel",{type:"button",hidden:true,onclick:()=>controller.cancel()},inspect_only?"Cancel check":"Cancel installation"));
     const close=()=>{controller.removeEventListener("change",render);element.close();element.remove();previous?.focus();};
     const element=/** @type {HTMLDialogElement} */(h("dialog.dialog.ios-install-dialog",{id:"ios_ipa_dialog",ondragover:e=>{e.preventDefault();},ondrop:e=>{
         e.preventDefault();if(!controller.active()&&e.dataTransfer?.files?.[0])controller.choose(e.dataTransfer.files[0]);
-    }},h("h2",null,"Install IPA"),h("div.dialog-body",null,
-        h("p",null,"Install a local, unencrypted ARMv7 or ARMv6 application compatible with iOS 6.1.3 on ",h("strong",null,name),"."),
+    }},h("h2",null,inspect_only?"Check IPA compatibility":"Install IPA"),h("div.dialog-body",null,
+        h("p",null,inspect_only?"Check an application for ":profile?.ipa ? `Install a local, unencrypted ${profile.ipa.architecture} application on ` :
+            "Install a local IPA on ",h("strong",null,name),profile ? ` (${profile.name}, iOS ${profile.version}).` : "."),
         h("label",null,"Choose or drop an IPA",picker),report,status,progress,error,downgrade_row,
         h("details",null,h("summary",null,"Technical details"),detail)),
         h("div.dialog-buttons",null,cancel,resume,h("button",{type:"button",onclick:close},"Close"),install,open)));
@@ -36,7 +38,12 @@ export function show_ios_install(controller,name)
         const s=controller.state,c=s.capability,r=s.report;
         picker.disabled=controller.active()||!!c.install_id&&["transferring","staged","interrupted"].includes(c.phase);
         let text=phases[s.phase]||s.phase;
-        if(s.phase==="ready"||s.phase==="choose"){
+        if(inspect_only){
+            if(s.phase==="ready")text="Compatible package. Native installation is pending for this firmware.";
+            else if(s.phase==="failed")text="IPA check failed.";
+            else if(s.phase==="cancelled")text="Check cancelled.";
+        }
+        else if(s.phase==="ready"||s.phase==="choose"){
             if(c.supported===false)text=c.error;
             else if(!c.available)text=c.error||"Waiting for the native iPhone installer. You can check an IPA while the iPhone starts.";
             else if(!c.running)text="Resume the iPhone before installing.";
@@ -49,7 +56,7 @@ export function show_ios_install(controller,name)
             ...[["Application",r.name],["Bundle ID",r.bundle_id],["Version",r.version],["Minimum iOS",r.minimum_ios],["Architecture",r.architecture],["IPA size",format_size(r.size)]].flatMap(([k,v])=>[h("dt",null,k),h("dd",null,v)])):null);}
         const update=!!s.existing?.installed,down=update&&older(r?.version,s.existing.version);
         downgrade_row.hidden=!down;
-        install.textContent=update?"Update":"Install";install.hidden=s.phase!=="ready";
+        install.textContent=update?"Update":"Install";install.hidden=inspect_only||s.phase!=="ready";
         install.disabled=!c.available||!c.running||!s.existing_checked||down&&!downgrade.checked;
         open.hidden=s.phase!=="installed"||!c.can_launch;open.disabled=!c.available||!c.running;
         if(update&&s.phase==="ready")status.textContent+=" Existing version: "+(s.existing.version||"unknown")+". Application data will be kept.";

@@ -105,6 +105,9 @@ static void report_hex(unsigned value)
     put(out);
 }
 
+#ifdef N94_TEST_PROTECTED_DATA
+#include "n94-protected-data.h"
+#else
 static int mount_data(const char *device)
 {
     // The ARM hfs_mount_args starts with the device and ownership
@@ -127,9 +130,14 @@ static int mount_data(const char *device)
 #ifdef N94_TEST_KEYBAG
 extern int MKBKeyBagCreateSystem(void *, const char *);
 #else
+#ifdef N94_TEST_LARGE_DATA
+#define N94_DATA_BUFFER_SIZE (1u << 20)
+#else
+#define N94_DATA_BUFFER_SIZE 128
+#endif
 static int check_data_file(const char *path, const char *expected, unsigned size)
 {
-    char got[128] = {0};
+    static char got[N94_DATA_BUFFER_SIZE] __attribute__((aligned(4096)));
     if(size > sizeof(got)) return 0;
     int fd = call(5, (word)path, 0, 0, 0, 0, 0);
     if(fd < 0) return 0;
@@ -169,7 +177,16 @@ static void data_main(void)
     }
     put("N94 native keybag created\n");
 #else
-#ifdef N94_TEST_IOS9
+#ifdef N94_TEST_LARGE_DATA
+    const char path[] = "/mnt2/v86-s6-ppn";
+    static char expected[N94_DATA_BUFFER_SIZE] __attribute__((aligned(4096)));
+    u32 state = 0x09133742;
+    for(unsigned i = 0; i < sizeof(expected); i++)
+    {
+        state = state * 1664525u + 1013904223u;
+        expected[i] = state >> 24;
+    }
+#elif defined(N94_TEST_IOS9)
     const char path[] = "/mnt2/v86-s3-check";
     const char expected[] = "N94AP 13G37 native Data volume round trip.\n";
 #else
@@ -204,6 +221,7 @@ static void data_main(void)
     put("N94 native shutdown returned\n");
 #endif
 }
+#endif
 #endif
 
 __attribute__((noreturn)) void start(void)

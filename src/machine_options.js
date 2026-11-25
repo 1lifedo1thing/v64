@@ -203,9 +203,9 @@ export function check_machine_options(options)
     {
         throw new Error("gles_backdoor must be a boolean, got " + JSON.stringify(options["gles_backdoor"]));
     }
-    if(options["gles_backdoor"] && (cpu_type !== "arm32" || !["virt", "s5l8930"].includes(machine_type)))
+    if(options["gles_backdoor"] && (cpu_type !== "arm32" || !["virt", "s5l8930", "s5l8940"].includes(machine_type)))
     {
-        throw new Error("gles_backdoor requires arm32 on virt or s5l8930");
+        throw new Error("gles_backdoor requires arm32 on virt or an iPhone machine");
     }
     if(arm !== ARM_MACHINE_TYPES.includes(machine_type))
     {
@@ -218,6 +218,8 @@ export function check_machine_options(options)
     if((options["ios"] || options["apple_model"] || options["apple_build"]) && !apple) throw new Error("ios, apple_model and apple_build require an iPhone machine");
     if(apple)
     {
+        const display = options["ios"]?.["display"];
+        if(display !== undefined && typeof display !== "boolean") throw new Error("ios.display must be a boolean");
         const model = n94 ? "iPhone4,1" : "iPhone3,1", cores = n94 ? 2 : 1;
         if(cpu_type !== "arm32" || options["cpu_cores"] !== undefined && options["cpu_cores"] !== cores ||
             n94 && options["cpu_parallel"] ||
@@ -533,8 +535,8 @@ export function allowed_options(cpu_type, machine_type)
         }
     }
     return {
-        machine_types: is_arm(cpu_type) ? ARM_MACHINE_TYPES.filter(m => m !== "s5l8940" &&
-            (!ARM32_MACHINES.includes(m) || cpu_type === "arm32")) : MACHINE_TYPES.filter(m => !ARM_MACHINE_TYPES.includes(m)),
+        machine_types: is_arm(cpu_type) ? ARM_MACHINE_TYPES.filter(m => !ARM32_MACHINES.includes(m) || cpu_type === "arm32") :
+            MACHINE_TYPES.filter(m => !ARM_MACHINE_TYPES.includes(m)),
         graphics_adapters: machine_type === "ranchu" || ARM32_MACHINES.includes(machine_type) ? ["none"] : virt ? VIRT_GRAPHICS_ADAPTERS.slice() : GRAPHICS_ADAPTERS.slice(),
         net_device_types: ARM32_MACHINES.includes(machine_type) ? ["none"] : virt ? VIRT_NET_DEVICE_TYPES.slice() : NET_DEVICE_TYPES.slice(),
         // (the virt machine's sound is virtio_sound)

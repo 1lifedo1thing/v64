@@ -17,7 +17,7 @@ import { android_panel } from "./panels/android.js";
 import { RANCHU_DEVICES } from "../../android/devices.js";
 import { USB_PORTS } from "../../machine_options.js";
 import { SYBORG_DEVICE } from "../../symbian/catalog.js";
-import { ios_saved_label } from "../../ios/catalog.js";
+import { N94_IOS9_RESTORE, ios_restore, ios_saved_label } from "../../ios/catalog.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
 /** @typedef {import("../vm_config.js").Problem} Problem */
@@ -141,6 +141,8 @@ function symbian_panel(ctx)
 function ios_panel(ctx)
 {
     const ios = /** @type {import("../vm_config.js").IOS} */ (ctx.config.ios);
+    const virtual_wifi = ios_restore(ios.model, ios.build) === N94_IOS9_RESTORE;
+    const graphics_supported = !ios.boot_media || virtual_wifi;
     const verbose = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", checked: ios.verbose }));
     verbose.onchange = () => ctx.set("ios.verbose", verbose.checked);
     const gles = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", checked: ios.gles_proxy }));
@@ -158,20 +160,25 @@ function ios_panel(ctx)
         h("p", null, ios_saved_label(ios)),
         h("label.check", null, verbose, " Show verbose boot messages"),
         h("label.field", null, h("span", null, "Additional boot arguments"), args),
-        h("label.check", null, gles, " Use WebGPU for iPhone graphics"),
-        h("p.note", null, ios.boot_media ? "The A5 runtime and its graphics adapter are still in development." :
-            "An image prepared with the graphics adapter can show the iOS interface. With WebGPU off, use the serial terminal for diagnostics."),
+        graphics_supported ? h("label.check", null, gles, " Use WebGPU for iPhone graphics") : null,
+        h("p.note", null, graphics_supported ?
+            "Use NAND prepared with the graphics adapter to display the iOS interface. With WebGPU off, use the serial terminal for diagnostics." :
+            "Use the serial terminal for iPhone 4s boot diagnostics."),
         h("label.field", null, h("span", null, "Initial orientation"), orientation),
-        h("label.check", null, network, " Connect to the Internet through a virtual IP tunnel"),
-        h("label.field", null, h("span", null, "Network relay"), relay),
-        h("p.note", null, "Internet traffic passes through this Wisp relay. The virtual tunnel uses iOS networking; it does not emulate a cellular modem or Wi-Fi. Requires an iPhone imported with the networking helper."),
+        graphics_supported ? h("label.check", null, network, virtual_wifi ? " Enable virtual Wi-Fi" : " Connect to the Internet through a virtual IP tunnel") : null,
+        graphics_supported ? h("label.field", null, h("span", null, "Network relay"), relay) : null,
+        virtual_wifi ? h("p.note", null, "In iOS, join v86 Wi-Fi to use this Wisp relay.") : !ios.boot_media ?
+            h("p.note", null, "The virtual tunnel uses this Wisp relay and requires an iPhone imported with the networking helper.") : null,
     ];
 }
 
 /** @param {PanelContext} ctx */
 function ios_nand_panel(ctx)
 {
-    if(ctx.config.ios?.boot_media) return h("p", null, "Prepared boot media: " + describe_image(ctx.config.ios.boot_media));
+    if(ctx.config.ios?.boot_media) return [
+        h("p", null, "Prepared boot media: " + describe_image(ctx.config.ios.boot_media)),
+        h("p", null, "Built-in NAND: " + describe_image(ctx.config.ios.nand)),
+    ];
     const status = h("p.note", { role: "status" });
     const erase = /** @type {HTMLButtonElement} */ (h("button.danger", { type: "button", disabled: !ctx.erase_ios }, "Erase All Content and Settings…"));
     erase.onclick = async () => {

@@ -27,7 +27,7 @@ struct binding {
     struct binding *next;
     void *surface;
     struct native_window *window;
-    unsigned name, target, handle, id, refs, retained, published;
+    unsigned name, target, handle, id, format, refs, retained, published;
     unsigned cpu_seed, seed_valid;
     int lease;
 };
@@ -156,8 +156,9 @@ static void bind_texture(struct context *ctx, unsigned target, unsigned name)
 }
 static int bind_surface(struct context *ctx, unsigned target, void *surface, struct native_window *window, unsigned retained)
 {
-    if(!surface || IOSurfaceGetPixelFormat(surface) != 0x42475241 ||
-        (target != 0x0de1 && target != 0x8d41)) return 0;
+    if(!surface || (target != 0x0de1 && target != 0x8d41)) return 0;
+    const unsigned fourcc = IOSurfaceGetPixelFormat(surface);
+    if(fourcc != 0x42475241 && fourcc != 0x52474241) return 0;
     int name = 0;
     if(!integer_value(ctx, target == 0x0de1 ? 0x8069 : 0x8ca7, &name) || !name) return 0;
     struct binding *b = calloc(1, sizeof(*b));
@@ -169,9 +170,10 @@ static int bind_surface(struct context *ctx, unsigned target, void *surface, str
     b->name = name;
     b->target = target;
     b->id = IOSurfaceGetID(surface);
+    b->format = fourcc == 0x52474241 ? 0x1908 : 0x80e1;
     b->window = window;
     if(!SEND(b->lease, v86_AcquireIOSurface, b->id, IOSurfaceGetWidth(surface),
-            IOSurfaceGetHeight(surface), IOSurfaceGetPixelFormat(surface)) || !gles_read(b->lease, &b->handle, 4) || !b->handle || !import_pixels(b) ||
+            IOSurfaceGetHeight(surface), fourcc) || !gles_read(b->lease, &b->handle, 4) || !b->handle || !import_pixels(b) ||
         !SEND(ctx->driver.connection, target == 0x0de1 ? rc_rcBindTexture : rc_rcBindRenderbuffer, b->handle))
     {
         b->window = 0; // the caller owns the window until attachment succeeds
@@ -273,7 +275,7 @@ static int publish_bytes(struct binding *b)
                 gles_read(b->lease, &completed, 4) && completed;
             continue;
         }
-        ok = SEND(b->lease, rc_rcReadColorBuffer, b->handle, 0, y, w, n, 0x80e1, 0x1401, bytes) &&
+        ok = SEND(b->lease, rc_rcReadColorBuffer, b->handle, 0, y, w, n, b->format, 0x1401, bytes) &&
             gles_read(b->lease, rgba, bytes);
         if(ok)
             for(unsigned j = 0; j < n; j++)

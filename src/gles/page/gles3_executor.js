@@ -3323,10 +3323,12 @@ export const GLES3 = {
             return { view: t.texture.createView(), sample_type: "float", filtering: true };
         }
         const gpu = this.gpu_texture3(texture);
-        if(!gpu || target.textures.has(gpu.texture)) return fallback();
+        if(!gpu) return fallback();
+        const feedback = target.textures.has(gpu.texture);
         if(tex.multisampled !== (gpu.samples > 1)) return fallback();
         if(tex.multisampled)
         {
+            if(feedback) return fallback();
             // (GLES 3.1's multisampled textures: texelFetch of a sample, no sampler state)
             const kind = format_kind(gpu.format);
             const sample_type = kind === "depth" ? (tex.sample === "depth" ? "depth" : "unfilterable-float") : kind === "i" ? "sint" : kind === "u" ? "uint" :
@@ -3384,6 +3386,19 @@ export const GLES3 = {
         {
             this.note3("TEXTURE_SWIZZLE without WebGPU's texture-component-swizzle");
             swizzle = "rgba";
+        }
+        if(feedback)
+        {
+            // The iOS compositor samples its RGBA filter target while drawing
+            // into it. Read the contents before this draw through a separate view.
+            if(dimension !== "2d" || gpu.depth !== 1 || count !== 1 || gpu.format !== COLOR_FORMAT ||
+                sample_type !== "float" || !(gpu.texture.usage & U.COPY_SRC)) return fallback();
+            const copy = this.device.createTexture({ label: "GLES color feedback", size: [first.width, first.height],
+                format: gpu.format, usage: U.TEXTURE_BINDING | U.COPY_DST });
+            this.end_pass();
+            this.encoder.copyTextureToTexture({ texture: gpu.texture, mipLevel: mip }, { texture: copy }, [first.width, first.height, 1]);
+            this.staging.push(copy);
+            return { view: copy.createView(swizzle === "rgba" ? undefined : { swizzle }), sample_type, filtering: true };
         }
         const key = dimension + ":" + mip + ":" + count + ":" + aspect + ":" + swizzle;
         let view = gpu.views.get(key);

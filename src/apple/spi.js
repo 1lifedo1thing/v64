@@ -2,12 +2,12 @@
 // SPI1 for touch; SPI2 is the cellular interface and is not instantiated.
 export class AppleSPI
 {
-    constructor(cpu, index, signal, exchange = (byte, first, length) => 0xff, dma = null)
+    constructor(cpu, index, signal, exchange = (byte, first, length) => 0xff, dma = null, base = 0x82000000 + index * 0x100000)
     {
         this.signal = signal;
         this.exchange = exchange;
         this.dma = dma;
-        this.dma_port = 0x82000010 + index * 0x100000;
+        this.dma_port = base + 0x10;
         this.dma_pending = null;
         this.dma_done = false;
         this.pumping = false;
@@ -16,7 +16,7 @@ export class AppleSPI
         this.tx = [];
         this.rx = [];
         dma?.ports.set(this.dma_port, () => this.shift());
-        cpu.io.register_mmio(0x82000000 + index * 0x100000, 0x1000, {
+        cpu.io.register_mmio(base, 0x1000, {
             name: "spi",
             read: offset => this.read(offset),
             write: (offset, width, value) => this.write(offset, Number(value)),

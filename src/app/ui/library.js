@@ -179,7 +179,7 @@ export async function open_library(root)
     const edit = async config =>
     {
         const ios = config.ios;
-        const erase_ios = ios?.nand?.kind === "browser" ? async progress => {
+        const erase_ios = ios?.nand?.kind === "browser" && !ios.boot_media ? async progress => {
             const lock = await hold_machine(config.id);
             if(!lock) throw new Error("Power off the iPhone before erasing its data");
             try
@@ -193,6 +193,10 @@ export async function open_library(root)
             finally { lock.release(); }
         } : null;
         const edited = await open_settings(config, { store, service, erase_ios, persist: async (draft, eject_card) => {
+            if(draft.ios?.boot_media) return store.update(draft.id, current => {
+                if(current.modified !== config.modified) throw new Error("The virtual machine changed in another tab. Reopen its settings.");
+                return draft;
+            });
             if(!draft.symbian) return store.put(draft);
             const lock = await hold_machine(draft.id);
             if(!lock) throw new Error("Power off the " + SYBORG_DEVICE.name + " before changing these settings");

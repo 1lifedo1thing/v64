@@ -9,8 +9,9 @@ import { CPU_PROFILES, MACHINE_CPU_PROFILES, ARM_MACHINE_TYPES, CPU_TYPES, FIRMW
     check_machine_options } from "../machine_options.js";
 import { ANDROID_DEVICES as ANDROID_DEVICE_MODELS } from "../android/bootloader.js";
 import { DEFAULT_GLES_VERSION, GLES_VERSIONS } from "../android/devices.js";
-import { IOS_RESTORES, N90_RESTORE, ios_restore } from "../ios/catalog.js";
+import { IOS_RESTORES, N90_RESTORE, N94_IOS9_RESTORE, ios_restore } from "../ios/catalog.js";
 import { ios_media_size } from "../ios/boot_media.js";
+import { n94_ppn_geometry } from "../apple/ppn_geometry.js";
 import { IOS_NETWORK_RELAY } from "../ios/network.js";
 import { SYBORG_DEVICE, SYBORG_MEDIA } from "../symbian/catalog.js";
 import { SYBORG_MACHINE, SYBORG_PROFILE, SYBORG_C_SEEDS, SYBORG_MIB, syborg_wisp_url } from "../symbian/syborg_profile.js";
@@ -531,16 +532,24 @@ export function validate_config(config)
                 check_image(media, "ios." + path, problems);
                 if(media?.kind !== "browser" || media.size !== ios_media_size(profile))
                     problem("ios." + path, "Choose prepared browser media for this firmware build");
-                if(profile === N90_RESTORE ? ios.boot_media : ios.nand)
+                if(profile === N90_RESTORE && ios.boot_media)
                     problem("ios", "Remove the media for the other iPhone machine type");
+                if(profile !== N90_RESTORE && ios.nand)
+                {
+                    check_image(ios.nand, "ios.nand", problems);
+                    if(ios.nand.kind !== "browser" || !n94_ppn_geometry(ios.nand.size) || media?.kind === "browser" && ios.nand.path === media.path)
+                        problem("ios.nand", "Choose a separate browser disk containing restored iPhone 4s NAND");
+                }
             }
             if(typeof ios.boot_args !== "string" || /[\0\r\n]/.test(ios.boot_args) || ios.boot_args.length > 160)
                 problem("ios.boot_args", "Use a single line of up to 160 characters");
             bool(ios.verbose, "ios.verbose");
             bool(ios.gles_proxy, "ios.gles_proxy");
             bool(ios.network, "ios.network");
-            if(typeof ios.network_relay !== "string" || !/^(wisps?:\/\/[^\s]+|fetch)$/.test(ios.network_relay))
-                problem("ios.network_relay", "Use a wisp:// or wisps:// relay URL, or fetch for HTTP with CORS");
+            if(typeof ios.network_relay !== "string" || !/^(wisps?:\/\/[^\s]+|fetch)$/.test(ios.network_relay) ||
+                (profile === N94_IOS9_RESTORE && ios.network && ios.network_relay === "fetch"))
+                problem("ios.network_relay", profile === N94_IOS9_RESTORE ? "Use a wisp:// or wisps:// relay URL" :
+                    "Use a wisp:// or wisps:// relay URL, or fetch for HTTP with CORS");
             if(![0, 90, 180, 270].includes(ios.orientation)) problem("ios.orientation", "Choose portrait or a right-angle rotation");
         }
         if(profile && (cpu.type !== "arm32" || cpu.cores !== profile.cores || cpu.parallel || cpu.profile !== profile.cpu || config.memory.mb !== 512))
@@ -1013,6 +1022,7 @@ export function config_to_options(config, env)
         const ios = config.ios, profile = ios_restore(ios.model, ios.build);
         if(!profile || machine.type !== profile.machine) throw new Error("The iPhone model and build do not match the machine");
         const nand = image(ios.nand), prepared = image(ios.boot_media);
+        const network = ios.network && (profile === N90_RESTORE || profile === N94_IOS9_RESTORE);
         const boot_args = [ios.verbose ? "-v serial=3" : "serial=3", "rd=disk0s1s1", ios.boot_args.trim()].filter(Boolean).join(" ");
         return {
             machine_type: profile.machine, apple_model: ios.model, apple_build: ios.build, cpu_type: "arm32", cpu_profile: profile.cpu,
@@ -1023,10 +1033,10 @@ export function config_to_options(config, env)
             cpu_worker_url: "build/cpu-worker.js" + env.query_append,
             wasm_path: "build/" + (env.debug ? "v86-arm64-debug.wasm" : "v86-arm64.wasm") + env.query_append,
             screen: { container: env.screen_container }, graphics_adapter: "none", net_device: { type: "none" },
-            network_relay_url: ios.network ? ios.network_relay : undefined,
-            gles_backdoor: profile === N90_RESTORE && ios.gles_proxy,
+            network_relay_url: network ? ios.network_relay : undefined,
+            gles_backdoor: ios.gles_proxy && (profile === N90_RESTORE || profile === N94_IOS9_RESTORE),
             ios: profile === N90_RESTORE ? { nand_boot: true, nand: { ...nand, disk_option: "read_write" }, boot_args, network: ios.network } :
-                { boot_media: prepared, boot_args, network: ios.network },
+                { boot_media: prepared, nand: nand && { ...nand, disk_option: "read_write" }, boot_args, display: true, network },
             initial_state: image(config.initial_state), disable_speaker: false, autostart: true,
         };
     }

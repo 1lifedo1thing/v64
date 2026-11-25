@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { V86 } from "../../src/main.js";
 import { A5Smp } from "../../src/apple/a5_smp.js";
+import { AppleAK8975B } from "../../src/apple/sensors.js";
 import { STATE_OFFSETS } from "../../src/arm/state_layout.js";
 import { build32, root } from "../a32/runner.mjs";
 
@@ -24,7 +25,7 @@ try
     const smp = cpu.devices.apple_a5_smp = new A5Smp(cpu, {
         set_interrupts(irq, fiq) { iop_irq = irq; iop_fiq = fiq; },
     });
-    const data = new DataView(cpu.mem8.buffer, cpu.mem8.byteOffset + 0x30000, 40);
+    const data = new DataView(cpu.mem8.buffer, cpu.mem8.byteOffset + 0x30000, 44);
     const mailbox = offset => data.getUint32(offset, true);
     const reg = (n, pe) => cpu.each_core(() => new DataView(cpu.wasm_memory.buffer, cpu.state_base).getUint32(STATE_OFFSETS.x + n * 8, true), pe)[0];
     const run = () => { for(let i = 0; i < 4; i++) cpu.run_machine_core(); };
@@ -119,5 +120,30 @@ try
     }
     finally { core.a32_iop_select(false); }
     console.log("PASS: A5 PMGR release, AP0/AP1 IPI and timer wake, IOP interrupt routing and delivery, AP1 deep idle, snapshots and reset");
+
+    data.setUint32(0, 0, true);
+    data.setUint32(4, 0, true);
+    const quantum_probe = mailbox(40);
+    cpu.boot(quantum_probe, 0);
+    assert.ok(core.a32_release_secondary(1, quantum_probe, 0));
+    run();
+    for(const pe of [0, 1])
+    {
+        assert.ok(mailbox(pe * 4) > 1000, `AP${pe} made progress`);
+        assert.ok(reg(7, pe) < 350, `AP${pe} yielded before getting far ahead of the other core`);
+    }
+    console.log("PASS: cooperative A5 cores get frequent turns under contention");
+
+    let compass_irqs = 0;
+    const compass = cpu.devices.apple_compass = new AppleAK8975B(() => compass_irqs++, () => cpu.clock.now());
+    cpu.clock.set_time(0);
+    compass.write(0x0A, 1);
+    cpu.clock.set_time(8);
+    run();
+    assert.equal(compass.read(2), 0, "the compass is still measuring before its deadline");
+    cpu.clock.set_time(9);
+    run();
+    assert.equal(compass.read(2), 1, "the A5 scheduler finishes the compass measurement");
+    assert.equal(compass_irqs, 1);
 }
 finally { await vm.destroy(); }

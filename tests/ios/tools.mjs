@@ -6,6 +6,9 @@
 // tree, Mach-O, XML plists.
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -24,6 +27,8 @@ import { write_ios_media_header, read_ios_media, SYSTEM_OFFSET } from "../../src
 import { make_zip } from "../android/fixtures.mjs";
 import { dt_parse, dt_serialize, dt_find, dt_property, dt_strings, dt_cells, dt_set } from "../../src/apple/devicetree.js";
 import { macho_parse, macho_symbols, macho_offset } from "../../src/apple/macho.js";
+import { PPN_DATA } from "../../src/apple/ppn_geometry.js";
+import { n94_restore_source } from "./n94-restore.mjs";
 
 let seed = 12345;
 const random_bytes = n => Uint8Array.from({ length: n }, () => (seed = seed * 1103515245 + 12345 >>> 0) >>> 24);
@@ -321,7 +326,7 @@ function hfsx(contents)
     const data_at = { "a.txt": 5, "b.txt": 6, link: 0, inode: 7 };
     const frag = Array.from({ length: 10 }, (_, i) => [8 + i * 2, 1]);
     const records = [
-        [catalog_key(1, "Volume"), folder(2, 6)],
+        [catalog_key(1, "Volume"), folder(2, 7)],
         [catalog_key(2, ""), thread(3, 1, "Volume")],
         [catalog_key(2, "\0\0\0\0HFS+ Private Data"), folder(18, 1)],
         [catalog_key(2, "a.txt"), file(16, contents.a.length, [[data_at["a.txt"], 1]])],
@@ -329,11 +334,15 @@ function hfsx(contents)
         [catalog_key(2, "dir"), folder(17, 1)],
         [catalog_key(2, "frag.bin"), file(22, 10 * B, frag)],
         [catalog_key(2, "link"), file(23, 0, [], 0, "hlnk", "hfs+", 20)],
+        [catalog_key(2, "private"), folder(24, 1)],
         [catalog_key(16, ""), thread(4, 2, "a.txt")],
         [catalog_key(17, ""), thread(3, 2, "dir")],
         [catalog_key(17, "b.txt"), file(19, contents.b.length, [[data_at["b.txt"], 1]])],
         [catalog_key(18, ""), thread(3, 2, "\0\0\0\0HFS+ Private Data")],
         [catalog_key(18, "iNode20"), file(20, contents.inode.length, [[data_at.inode, 1]])],
+        [catalog_key(24, ""), thread(3, 2, "private")],
+        [catalog_key(24, "var"), folder(25, 0)],
+        [catalog_key(25, ""), thread(3, 24, "var")],
     ];
     const node = (kind, height, recs, next = 0) =>
     {
@@ -404,6 +413,42 @@ function hfsx(contents)
     return image;
 }
 
+test("N94 native restore includes zero-filled system blocks", async () =>
+{
+    const system = hfsx({ a: ascii("a"), b: ascii("b"), c: ascii("c"), inode: ascii("inode") });
+    const directory = fs.mkdtempSync(join(tmpdir(), "v86-n94-restore-"));
+    const media = join(directory, "boot.img");
+    const profile = { ...N94_IOS6_RESTORE, system_bytes: system.length };
+    let source;
+    try
+    {
+        const fd = fs.openSync(media, "wx");
+        try { fs.writeSync(fd, system, 0, system.length, SYSTEM_OFFSET); }
+        finally { fs.closeSync(fd); }
+        source = n94_restore_source(media, profile, "volumes");
+        const geometry = new DataView(new ArrayBuffer(12));
+        geometry.setUint32(0, 4096, true);
+        geometry.setBigUint64(4, 4096n, true);
+        source.write(new Uint8Array(geometry.buffer));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.ok(source.available());
+        assert.ok(system.subarray(8 * PPN_DATA).every(byte => byte === 0), "the fixture ends in zero blocks");
+        for(let at = 0; at < system.length; at += PPN_DATA)
+        {
+            const header = source.read(12);
+            const range = new DataView(header.buffer, header.byteOffset, header.byteLength);
+            assert.equal(range.getBigUint64(0, true), BigInt(PPN_DATA + at));
+            assert.equal(range.getUint32(8, true), PPN_DATA);
+            assert.deepEqual(source.read(PPN_DATA), system.subarray(at, at + PPN_DATA));
+        }
+    }
+    finally
+    {
+        source?.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});
+
 test("HFS+: descent by parent ID, lookup, extents overflow, hard links, decmpfs", async () =>
 {
     const contents = { a: ascii("contents of a\n"), b: ascii("b in a directory\n"), c: ascii("compressed! ".repeat(100)), inode: ascii("the linked file\n") };
@@ -411,7 +456,7 @@ test("HFS+: descent by parent ID, lookup, extents overflow, hard links, decmpfs"
     const volume = await new HFSPlus((offset, length) => image.subarray(offset, offset + length)).open();
     assert.equal(volume.case_sensitive, true);
     const root = await volume.list(2);
-    assert.deepEqual(root.map(e => e.name), ["\0\0\0\0HFS+ Private Data", "a.txt", "c.txt", "dir", "frag.bin", "link"]);
+    assert.deepEqual(root.map(e => e.name), ["\0\0\0\0HFS+ Private Data", "a.txt", "c.txt", "dir", "frag.bin", "link", "private"]);
     assert.deepEqual(await volume.contents(await volume.lookup("/a.txt")), contents.a);
     assert.deepEqual(await volume.contents(await volume.lookup("/dir/b.txt")), contents.b);
     assert.equal(await volume.lookup("/A.TXT"), null);
