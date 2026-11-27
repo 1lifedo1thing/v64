@@ -77,6 +77,11 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
         // serial replies indefinitely. D1881 still supplies battery state.
         const uart5 = dt_find(io, "/uart5");
         if(uart5) uart5.children = uart5.children.filter(child => dt_name(child) !== "gas-gauge");
+        // As on N90, UART3 is implemented but no Bluetooth controller is
+        // attached. Publishing it starts an unanswered HCI DMA ring and
+        // leaves channel 15 active when the original system goes to sleep.
+        const uart3 = dt_find(io, "/uart3");
+        if(uart3) uart3.children = uart3.children.filter(child => dt_name(child) !== "bluetooth");
         const usb = required("/arm-io/usb-complex");
         const ehci = required("/arm-io/usb-complex/usb-ehci");
         usb.children = [ehci];

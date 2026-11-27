@@ -663,4 +663,14 @@ BCM4330 复位由原版设备树的 PMU GPIO 10 控制。D1881 `0x6b` 的 0、2 
 
 同样通过真实向导新建的 13G37 VM `2e9d2745-5ab8-4f24-b96e-ca3b1c27b18f` 已通过原版 Sahara 加载和多组 QMI 初始化，注册在线。首次迁移后原版 UI 服务重启，首次冷启动约 976 秒观察到完整原版锁屏和 3G。证据在 `build/iphone4s/s4-ios9-firmware-20261128/first-cold-lock-observation.json`；并行诊断轮不作为 S6 正式启动基准。原版 Safari 数据会话仍未通过。
 
+### 2026-11-28：iOS 6 的显示待机策略、声音及同盘冷启动
+
+此前 10B329 在自动睡眠时报告 CDMA channel 15 仍活动。UART3 没有连接蓝牙控制器，系统启动现与 N90 一样只移除这个未实现的 Bluetooth 子节点，保留 UART3 硬件。独立复测越过了 CDMA panic，但两个 AP 随后停在原版完整 SoC 睡眠的停驻指令，Home 无法唤醒。这个对照未算作修复通过；PMGR 的试验改动已撤回。
+
+10B329 现采用 13G37 已使用的原生 `powerd` 弱依赖方式，由 ARMv7 平台助手向原版 IOPMrootDomain 写入 `SleepDisabled=true`。原版 LCD 熄屏、锁屏、Home 唤醒和关机仍由系统处理；此策略不表示已经实现完整 SoC 深睡眠。两版 `powerd` 分别核对完整原始 SHA-256，未替换原版 `rc.server`。
+
+通过正式向导重新导入原始 IPSW，生成 VM `87466fda-d6e2-45ae-bb4d-b98799528a74`。原版 `powerd` 报告 `disable system sleep result 0x0`。在正常 1.0× 时钟下，显示从客体约 219.3 秒熄屏到 297.6 秒经 Home 唤醒，锁屏正常、无 panic。唤醒后原版 Safari 经蜂窝接口发出 example.org 的 DNS 和 GET，在约 405.9 秒收到 HTTP 200，Wisp 记录对应 80 端口连接；WLAN 保持硬件运行但未关联。原版锁定与解锁声音经过 I2S 产生 495,863 帧 PCM，其中 35,208 帧非零，峰值 0.558。之后用原版电源菜单滑动关机，系统到达 S5、运行停止、无 panic；释放 VM 内存后同盘第二次冷启动再次显示原版锁屏。
+
+本地证据在 `build/iphone4s/s4-ios6-no-bt-cold-20261128/`：`s4-ios6-platform-display-off.png`、`s4-ios6-platform-display-wake.png`、`s4-ios6-platform-safari-example-3g.png`、`s4-platform-network-cdp.json`、`s4-platform-wisp.json`、`s4-platform-audio-cdp.json`、`s4-platform-shutdown.json` 与 `s4-ios6-platform-second-cold-lock.png`。文件名包含未通过的前期无蓝牙睡眠对照，最终结论仅采用上述平台策略轮。旧音频 VM `6611cbc1-9833-4d08-a9cb-918424b42994` 及其两块盘已在新轮通过声音、联网、唤醒和关机后删除；保留当前配套 boot 与 NAND。第二次冷启动的蜂窝重连和其余 S4–S6 仍需独立验收。
+
 本轮缺少固件准备的弃用 VM `818aec62-caaa-48f4-a55b-401fb271473f` 及其两个镜像和 JSON 记录已删除，见 `cleanup-no-firmware-pair.json`。当前测试复用保留的 NAND，未为每次冷启动复制镜像。

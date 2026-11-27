@@ -1,4 +1,4 @@
-// Local policy for the virtual 13G37 board. Its reset-based system wake is
+// Local policy for the virtual N94 board. Its reset-based system wake is
 // not implemented; keep CPUs available while the original display can idle.
 #include "ios-api.h"
 extern unsigned IOServiceGetMatchingService(unsigned, void *);

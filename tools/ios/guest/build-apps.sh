@@ -37,10 +37,13 @@ link -dylib -install_name /usr/lib/libv86install.dylib -o "$out/libv86install.dy
 codesign -f -s - --identifier org.v86.install-policy --digest-algorithm=sha1,sha256 "$out/libv86install.dylib"
 stub IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit '_IOServiceGetMatchingService, _IOServiceMatching, _IORegistryEntrySetCFProperty, _IOObjectRelease'
 compile -c "$src/n94-platform.c" -o "$out/n94-platform.o"
-xcrun ld -dylib -install_name /usr/lib/libv86n94platform.dylib -arch armv7 -segalign 0x1000 -platform_version ios 9.0 9.3 -L "$out" \
-    -lSystem -lCoreFoundation -lIOKit -o "$out/v86-n94-platform-ios9" "$out/n94-platform.o"
-codesign -f -s - --identifier org.v86.n94-platform \
-    --digest-algorithm=sha1,sha256 "$out/v86-n94-platform-ios9"
+for ios in 6 9; do
+    if [ "$ios" = 6 ]; then minimum=6.0; sdk=6.1; else minimum=9.0; sdk=9.3; fi
+    xcrun ld -dylib -install_name /usr/lib/libv86n94platform.dylib -arch armv7 -segalign 0x1000 -platform_version ios "$minimum" "$sdk" -L "$out" \
+        -lSystem -lCoreFoundation -lIOKit -o "$out/v86-n94-platform-ios$ios" "$out/n94-platform.o"
+    codesign -f -s - --identifier org.v86.n94-platform \
+        --digest-algorithm=sha1,sha256 "$out/v86-n94-platform-ios$ios"
+done
 for variant in Install GLES1 GLES2 GLES565 Network Volume; do
     app="$out/Payload/V86${variant}Test.app"
     mkdir -p "$app"

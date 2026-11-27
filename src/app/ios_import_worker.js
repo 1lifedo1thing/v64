@@ -103,10 +103,10 @@ globalThis.onmessage = async ({ data }) => {
                 const response = await fetch(new URL("ios-install-fixtures/v86-n94-data-ios9", globalThis.location.href));
                 if(!response.ok) throw Error("The iOS 9 protected Data helper is missing. Build with make ios-install-assets.");
                 data_helper = new Uint8Array(await response.arrayBuffer());
-                const platform = await fetch(new URL("ios-install-fixtures/v86-n94-platform-ios9", globalThis.location.href));
-                if(!platform.ok) throw Error("The iOS 9 virtual platform helper is missing. Build with make ios-install-assets.");
-                platform_helper = new Uint8Array(await platform.arrayBuffer());
             }
+            const platform = await fetch(new URL("ios-install-fixtures/v86-n94-platform-ios" + (ios9 ? "9" : "6"), globalThis.location.href));
+            if(!platform.ok) throw Error("The iPhone 4s virtual platform helper is missing. Build with make ios-install-assets.");
+            platform_helper = new Uint8Array(await platform.arrayBuffer());
             const { V86 } = await import(new URL("libv86.mjs", globalThis.location.href).href);
             cleanup = data.id + ".img";
             ppn_cleanup = data.nand_id + ".img";

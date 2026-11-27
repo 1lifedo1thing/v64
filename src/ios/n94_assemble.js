@@ -132,7 +132,7 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
     if(profile !== N94_IOS6_RESTORE && profile !== N94_IOS9_RESTORE) throw Error("Unsupported N94 restore profile");
     const ios9 = profile === N94_IOS9_RESTORE, restore = select_ipsw_restore(ipsw, profile);
     if(ios9 && !data_helper) throw Error("Missing iOS 9 protected Data helper");
-    if(ios9 && !platform_helper) throw Error("Missing iOS 9 virtual platform helper");
+    if(!platform_helper) throw Error("Missing iPhone 4s virtual platform helper");
     const keys = restore_keys(ipsw, key_source, profile, restore.components);
     if(library) check_guest_library(library, profile.build);
     const files = await restore_boot_files(ipsw, keys, profile, progress);
@@ -143,12 +143,12 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
     if(extracted.size !== profile.system_bytes) throw new Error("Incorrect iPhone 4s system size");
     const overlay = system_overlay((at, size) => boot.read(SYSTEM_OFFSET + at, size), profile.system_bytes);
     progress("Preparing iPhone 4s system", 0, 1);
+    const compress = async bytes => new Uint8Array(await new Response(new Blob([bytes]).stream()
+        .pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
     let prepared;
     if(ios9)
     {
         const volume = await new HFSPlus(overlay.read).open(), daemons = [];
-        const compress = async bytes => new Uint8Array(await new Response(new Blob([bytes]).stream()
-            .pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
         await prepare_system_mounts(volume, overlay.write, undefined, true);
         // The first-boot voice migration encounters native decmpfs errors on
         // this large archive. Store its exact original CPIO as ordinary data.
@@ -164,21 +164,20 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
                 bytes => link_guest_gles(bytes, SYSTEM_GL_LIBRARY)));
         }
         const lockdown = await rewrite_daemon(volume, overlay.write, LOCKDOWN_DAEMON, compress, n94_offline_lockdown);
-        const platform_path = "/usr/lib/libv86n94platform.dylib";
-        await install_system_file(volume, overlay.write, platform_path, platform_helper, 0o755);
-        daemons.push(await rewrite_daemon(volume, overlay.write, "/System/Library/CoreServices/powerd.bundle/powerd", compress, bytes => {
-            if(new SHA256().update(bytes).hex() !== "e36a91e04ac6a53cdaa2eaebd1922010193b26819584e1f191ec5e884a34c096")
-                throw Error("Expected the original iPhone 4s 13G37 powerd");
-            return link_guest_gles(bytes, platform_path);
-        }));
         prepared = { volume, daemons, lockdown };
     }
     else prepared = await prepare_system_volume(overlay.read, overlay.write, !!library, undefined, true, library, null, false);
+    const platform_path = "/usr/lib/libv86n94platform.dylib";
+    await install_system_file(prepared.volume, overlay.write, platform_path, platform_helper, 0o755);
+    prepared.daemons.push(await rewrite_daemon(prepared.volume, overlay.write, "/System/Library/CoreServices/powerd.bundle/powerd", compress, bytes => {
+        const expected = ios9 ? "e36a91e04ac6a53cdaa2eaebd1922010193b26819584e1f191ec5e884a34c096" :
+            "18373713db9cb0b3883f03e31fc773facd2427dbde9a700baae6cfd8ed713ce4";
+        if(new SHA256().update(bytes).hex() !== expected) throw Error("Expected the original iPhone 4s " + profile.build + " powerd");
+        return link_guest_gles(bytes, platform_path);
+    }));
     if(cellular) await prepare_n94_firmware(prepared.volume, overlay.write, profile.build);
     if(cellular && !ios9)
-        prepared.daemons.push(await rewrite_daemon(prepared.volume, overlay.write, N94_COMMCENTER,
-            async bytes => new Uint8Array(await new Response(new Blob([bytes]).stream()
-                .pipeThrough(new CompressionStream("deflate"))).arrayBuffer()), n94_cellular_commcenter));
+        prepared.daemons.push(await rewrite_daemon(prepared.volume, overlay.write, N94_COMMCENTER, compress, n94_cellular_commcenter));
     // iOS 6 uses its original HAL with the AE2 control and I2S devices.
     // Keep the iOS 9 compatibility preparation until its audio is verified.
     if(ios9) await rename_system_entry(prepared.volume, overlay.write,
