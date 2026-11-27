@@ -234,6 +234,39 @@ async function resize_resource(volume, write, file, fork)
     throw new Error("Could not locate the display daemon's resource fork record");
 }
 
+// Materialize the owner's bytes without changing the inode or its metadata.
+// Keep the original compression attribute/resource as inactive backup data;
+// the native decmpfs path is selected only by the UF_COMPRESSED file flag.
+export async function uncompress_system_file(volume, write, path)
+{
+    const file = await volume.lookup(path);
+    expect(file?.type === "file" && file.compressed && !file.data.blocks && !file.data.size,
+        "Expected an original compressed system file: " + path);
+    const bytes = await volume.contents(file);
+    const fork = await extend_system_volume(volume, write, file.data, bytes.length);
+    await write(fork.extents[0].start * volume.block_size, bytes);
+    const tree = volume.catalog;
+    for(const [n, leaf] of tree.cache)
+    {
+        if(leaf.kind !== -1) continue;
+        const index = leaf.records.findIndex(({ data }) => view(data).getUint16(0) === 2 && view(data).getUint32(8) === file.id);
+        if(index < 0) continue;
+        const node = await volume.read_fork(tree.file_id, tree.fork, n * tree.node_size, tree.node_size), v = view(node);
+        const start = v.getUint16(tree.node_size - 2 * (index + 1)), data = start + 2 + v.getUint16(start);
+        v.setUint16(data + 40, v.getUint16(data + 40) & ~0x20);
+        node.fill(0, data + 88, data + 168);
+        v.setBigUint64(data + 88, BigInt(bytes.length));
+        v.setUint32(data + 100, fork.blocks);
+        v.setUint32(data + 104, fork.extents[0].start);
+        v.setUint32(data + 108, fork.blocks);
+        await write_fork(write, volume, tree.file_id, tree.fork, 0, n * tree.node_size, node);
+        tree.cache.delete(n);
+        expect(equals(await volume.contents(await volume.lookup(path)), bytes), "Could not read back the uncompressed system file");
+        return bytes;
+    }
+    throw Error("Could not locate the compressed system file record");
+}
+
 function compare_catalog_key(a, b)
 {
     const av = view(a), bv = view(b);
@@ -296,6 +329,52 @@ export async function rename_system_entry(volume, write, path, name)
         "Could not verify the system rename");
 }
 
+// New CNID threads sort after the restore catalog. Its last leaf can be
+// packed even when there are unused nodes and room in the parent index.
+// Append a leaf in that bounded case; leave interior splits unsupported.
+async function append_catalog_leaf(volume, write, previous, key, data)
+{
+    const tree = volume.catalog, size = tree.node_size;
+    const header = await volume.read_fork(tree.file_id, tree.fork, 0, size), hv = view(header);
+    const total = hv.getUint32(36), free = hv.getUint32(40);
+    const mapStart = hv.getUint16(size - 6), mapEnd = hv.getUint16(size - 8);
+    expect(hv.getUint16(10) === 3 && hv.getUint32(28) === previous && free > 0 &&
+        total <= (mapEnd - mapStart) * 8 && total * size <= tree.fork.size,
+        "Cannot append a system catalog leaf");
+    let parent, parentNumber, child = tree.root;
+    while(child !== previous)
+    {
+        const node = await volume.node(tree, child);
+        expect(node.kind === 0 && node.records.length, "Unexpected system catalog right edge");
+        parent = node; parentNumber = child;
+        child = view(node.records.at(-1).data).getUint32(0);
+    }
+    expect(parent && compare_catalog_key(parent.records.at(-1).key, key) < 0,
+        "The system catalog append needs an existing parent");
+    const index = await volume.read_fork(tree.file_id, tree.fork, parentNumber * size, size), iv = view(index);
+    const count = parent.records.length, at = iv.getUint16(size - 2 * (count + 1)), end = at + key.length + 4;
+    expect(end <= size - 2 * (count + 2) && 14 + key.length + data.length <= size - 4,
+        "The system catalog parent has no room for an appended leaf");
+    let number = 1;
+    while(number < total && header[mapStart + (number >>> 3)] & (128 >>> (number & 7))) number++;
+    expect(number < total, "The system catalog node map has no free node");
+    const leaf = new Uint8Array(size), lv = view(leaf);
+    lv.setUint32(4, previous); lv.setInt8(8, -1); lv.setUint8(9, 1); lv.setUint16(10, 1);
+    leaf.set(key, 14); leaf.set(data, 14 + key.length);
+    lv.setUint16(size - 2, 14); lv.setUint16(size - 4, 14 + key.length + data.length);
+    index.set(key, at); iv.setUint32(at + key.length, number);
+    iv.setUint16(10, count + 1); iv.setUint16(size - 2 * (count + 2), end);
+    const old = await volume.read_fork(tree.file_id, tree.fork, previous * size, size);
+    expect(view(old).getUint32(0) === 0 && compare_catalog_key((await volume.node(tree, previous)).records.at(-1).key, key) < 0,
+        "The system catalog append is not after its last leaf");
+    view(old).setUint32(0, number);
+    header[mapStart + (number >>> 3)] |= 128 >>> (number & 7);
+    hv.setUint32(28, number); hv.setUint32(40, free - 1);
+    for(const [n, bytes] of [[number, leaf], [previous, old], [parentNumber, index], [0, header]])
+        await write_fork(write, volume, tree.file_id, tree.fork, 0, n * size, bytes);
+    tree.cache.clear();
+}
+
 async function insert_catalog_record(volume, write, key, data)
 {
     const tree = volume.catalog, size = tree.node_size;
@@ -304,14 +383,16 @@ async function insert_catalog_record(volume, write, key, data)
     {
         if(leaf.kind !== -1 || !leaf.records.length || compare_catalog_key(leaf.records[0].key, key) >= 0) continue;
         const index = leaf.records.findIndex(record => compare_catalog_key(record.key, key) >= 0);
-        if(index < 0 && leaf.next) continue;
+        if(index < 0 && leaf.next &&
+            compare_catalog_key((await volume.node(tree, leaf.next)).records[0].key, key) <= 0) continue;
         expect(index < 0 || compare_catalog_key(leaf.records[index].key, key) > 0, "Duplicate system catalog record");
         const at = n * size, node = await volume.read_fork(tree.file_id, tree.fork, at, size), v = view(node);
         const count = leaf.records.length, slot = i => size - 2 * (i + 1);
         const position = index < 0 ? count : index;
         const start = v.getUint16(slot(position)), free = v.getUint16(slot(count)), grow = key.length + data.length;
-        // Both records fit in existing 10B329 leaves without changing their first keys.
-        expect(free + grow <= slot(count + 1), "The system catalog leaf has no room for the guest library");
+        if(free + grow > slot(count + 1) && index < 0 && !leaf.next)
+            return append_catalog_leaf(volume, write, n, key, data);
+        expect(free + grow <= slot(count + 1), "The system catalog leaf has no room for the new entry");
         node.copyWithin(start + grow, start, free);
         for(let i = count; i >= position; i--) v.setUint16(slot(i + 1), v.getUint16(slot(i)) + grow);
         node.set(key, start);

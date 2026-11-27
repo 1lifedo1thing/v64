@@ -3,7 +3,7 @@
      TEST_ARTIFACT_DIR and a persistent BROWSER_PROFILE. Select the owner's IPSW
      and keys through the real wizard, then visually verify the cold-boot screen
      before calling accept_lock_screen() in DevTools to save evidence and pass. -->
-<title>iPhone 4s iOS 6 creation acceptance</title>
+<title>iPhone 4s creation acceptance</title>
 <link rel="stylesheet" href="/src/app/app.css">
 <style>#screen{width:320px;height:480px}#screen canvas{width:320px;height:480px}#log{max-height:150px;overflow:auto}</style>
 <script type="importmap">{"imports":{"v86":"/build/libv86.mjs"}}</script>
@@ -22,6 +22,7 @@ let previous='',serial='';window.creation={samples:[],serial:()=>serial};
 new MutationObserver(()=>{const s=document.querySelector('.wizard-status')?.textContent;if(s&&s!==previous){previous=s;log(s)}}).observe(document.body,{childList:true,subtree:true,characterData:true});
 window.accept_lock_screen=async()=>{
  if(!window.phone||!creation.config?.ios?.nand||serial.includes('panic(cpu')||!creation.samples.length)throw Error('Native cold boot incomplete');
+ if(creation.config.ios.build==='13G37'&&!serial.includes('N94 platform: disable system sleep result 0x0'))throw Error('Native iOS 9 power policy did not start');
  await artifact('lock-screen.png',await(await fetch(phone.screen_make_screenshot().src)).blob());
  await artifact('serial.txt',serial);
  await artifact('acceptance.json',JSON.stringify({config:creation.config,normalColdBoot:true,initialState:false,lockScreenVisuallyVerified:true,samples:creation.samples},null,2));
@@ -32,7 +33,8 @@ try{
  const saved=new URLSearchParams(location.search).get('vm');
  const config=saved ? await store.get(saved) : await open_wizard({store,service:null,names:[]});
  if(!config)throw Error('Creation cancelled');
- check_config(config);if(config.ios?.model!=='iPhone4,1'||config.ios.build!=='10B329'||!config.ios.nand||config.initial_state)throw Error('Incorrect new N94 configuration');
+ const build=new URLSearchParams(location.search).get('build')||'10B329';
+ check_config(config);if(config.ios?.model!=='iPhone4,1'||config.ios.build!==build||!config.ios.nand||config.initial_state)throw Error('Incorrect new N94 configuration');
  await store.put(config);creation.config=config;
  await artifact('created-config.json',JSON.stringify(config,null,2));log('Saved new iPhone 4s; cold booting its newly restored NAND');
  const options=config_to_options(config,{debug:false,query_append:'',graphics_proxy:false,screen_container:document.querySelector('#screen'),file:()=>undefined});

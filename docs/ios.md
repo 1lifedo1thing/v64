@@ -21,6 +21,27 @@ results.
    are discarded. The NAND holds its own boot files; the original system
    volume is kept separately so data can be reset without the keys.
 
+For **iPhone 4s**, the iOS 6.1.3 (10B329) and iOS 9.3.6 (13G37) entries
+follow iPhone 4 in the same selector. Both use the IPSW, Keys, Name, NAND
+and Summary steps and create separate boot media and packed PPN NAND.
+13G37 uses its own original recovery kernel for System writes and protected
+Data formatting, including a native system keybag. Its first start performs
+migration and device key generation, which can take several minutes.
+If the first migration exits while the Apple logo remains, stop and reopen
+the saved VM; lock-screen acceptance currently uses that second cold boot.
+The original preinstalled voice archive is stored as ordinary file data
+with its exact content fingerprint checked, avoiding native decmpfs errors
+encountered during its first migration. Its migration remains enabled.
+N94 data reset and the iOS 9 application installer are not supported yet.
+
+The 13G37 preparation uses fingerprint-checked local Lockdown state wrappers
+and native Setup Assistant preferences for the offline interface. Its native
+`.hactivateoff` opt-out remains available. This creates no Apple activation
+record or device identity and does not resolve Apple's Device Unknown response.
+The local platform helper disables full system sleep with the native power
+policy; screen dimming and button wake remain enabled. The virtual A5 does
+not implement the reset-based wake used after full system sleep.
+
 Pages deployments include v86's signed ARMv7 graphics adapter. `make pages`
 verifies the release binary and its source manifest, so Linux CI requires no
 Apple build tools or firmware. A missing, corrupt or stale adapter fails the

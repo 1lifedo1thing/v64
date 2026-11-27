@@ -1,7 +1,7 @@
 // The VM manager keeps IPSW files and keys out of its saved configuration.
 import { delete_disk, finish_disk, make_room, replace_disk_record, reserve_disk } from "./browser_disks.js";
 import { query_append } from "./emulator_bridge.js";
-import { N90_RESTORE, N94_IOS6_RESTORE } from "../ios/catalog.js";
+import { N90_RESTORE } from "../ios/catalog.js";
 import { N94_PPN, n94_ppn_geometry } from "../apple/ppn_geometry.js";
 import { ios_media_size } from "../ios/boot_media.js";
 
@@ -70,7 +70,7 @@ export async function import_ios_package(file, keys, label, options)
     // Only written NAND chunks and the original system volume count.
     const profile = options.profile || N90_RESTORE;
     const size = ios_media_size(profile);
-    const full_n94 = profile === N94_IOS6_RESTORE;
+    const full_n94 = profile.machine === "s5l8940";
     const { id } = await reserve_disk(full_n94 ? 6 * 1024 ** 3 : profile === N90_RESTORE ? 4 * 1024 ** 3 : size, options.prefs);
     let nand_id;
     try

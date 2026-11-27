@@ -18,7 +18,7 @@ function provisioning(board)
 // Offline volumes use the native Setup Assistant preferences. The
 // framework reads ForceNoBuddy before presenting Setup Assistant and
 // uses SetupVersion and SetupDone for its upgrade path.
-export function offline_setup_file()
+export function offline_setup_file(version = 3)
 {
     return {
         path: "/mobile/Library/Preferences/com.apple.purplebuddy.plist",
@@ -26,7 +26,7 @@ export function offline_setup_file()
         bytes: ascii('<?xml version="1.0" encoding="UTF-8"?>\n' +
             '<plist version="1.0"><dict><key>SetupDone</key><true/>' +
             "<key>SetupFinishedAllSteps</key><true/>" +
-            "<key>SetupVersion</key><integer>3</integer><key>ForceNoBuddy</key><true/></dict></plist>\n"),
+            "<key>SetupVersion</key><integer>" + version + "</integer><key>ForceNoBuddy</key><true/></dict></plist>\n"),
     };
 }
 

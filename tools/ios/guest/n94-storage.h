@@ -4,10 +4,14 @@ static void recovery_delay(int microseconds)
     call(93, 0, 0, 0, 0, (word)timeout, 0);
 }
 
-#ifdef N94_TEST_RESTORE
+#if defined(N94_TEST_RESTORE) || defined(N94_INSTALL_DATA)
 // Copy the owner's volumes into the native N94 block device from a local
 // temporary ramdisk. The local importer or N94 boot test provides the service.
+#ifdef N94_INSTALL_LARGE
+static unsigned char restore_buffer[128 * 1024] __attribute__((aligned(4096)));
+#else
 static unsigned char restore_buffer[16384] __attribute__((aligned(4096)));
+#endif
 
 static int restore_transport(int operation, const void *buffer, word size, int connection)
 {
@@ -21,6 +25,13 @@ static int restore_transport(int operation, const void *buffer, word size, int c
 
 static int restore_receive(int connection, void *bytes, unsigned length)
 {
+    // newfs/mount run in forked children. Break the parent's copy-on-write
+    // pages before asking the backdoor to write into this user buffer.
+    for(unsigned at = 0; at < length;)
+    {
+        *(volatile unsigned char *)((unsigned char *)bytes + at) = 0;
+        at += 4096 - (((word)bytes + at) & 4095);
+    }
     for(unsigned at = 0; at < length;)
     {
         const int count = restore_transport(3, (unsigned char *)bytes + at, length - at, connection);
@@ -30,7 +41,9 @@ static int restore_receive(int connection, void *bytes, unsigned length)
     }
     return 1;
 }
+#endif
 
+#ifdef N94_TEST_RESTORE
 static const char *restore_disk(void)
 {
 #ifdef N94_INSTALL_RESTORE
@@ -109,7 +122,9 @@ static void report_hex(unsigned value)
     put(out);
 }
 
-#ifdef N94_TEST_PROTECTED_DATA
+#ifdef N94_INSTALL_DATA
+#include "n94-install-data.h"
+#elif defined(N94_TEST_PROTECTED_DATA)
 #include "n94-protected-data.h"
 #else
 static int mount_data(const char *device)

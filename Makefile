@@ -591,7 +591,7 @@ PAGES_BUILD=build/v86_app.js build/android-import-worker.js build/ios-import-wor
 	build/v86.wasm build/v86-fallback.wasm build/v86-parallel.wasm \
 	build/v86-arm64.wasm build/v86-arm64-fallback.wasm build/v86-arm64-parallel.wasm $(DEVICE_PLUGINS)
 .PHONY: pages
-pages: bios/symbian-syborg/syborg-5800-components.bin $(PAGES_BUILD) glbridge ios-install-assets ios-graphics-assets
+pages: bios/symbian-syborg/syborg-5800-components.bin $(PAGES_BUILD) glbridge ios-install-assets ios-graphics-assets ios-graphics-assets-n94
 	node tools/pages_dist.mjs
 
 update_version:
@@ -986,7 +986,7 @@ node_modules/.bin/esbuild node_modules/.bin/tsc: package.json package-lock.json
 	touch node_modules/.bin/esbuild node_modules/.bin/tsc
 
 .PHONY: app app-check
-app: build/v86_app.js build/android-import-worker.js build/ios-import-worker.js build/ios-install-worker.js build/symbian-import-worker.js build/libv86.mjs build/cpu-worker.js build/vcpu-worker.js ios-install-assets
+app: build/v86_app.js build/android-import-worker.js build/ios-import-worker.js build/ios-install-worker.js build/symbian-import-worker.js build/libv86.mjs build/cpu-worker.js build/vcpu-worker.js ios-install-assets ios-graphics-assets ios-graphics-assets-n94
 
 build/v86_app.js: $(APP_FILES) node_modules/.bin/esbuild
 	mkdir -p build
@@ -1056,6 +1056,10 @@ ios-install-fixtures:
 	sh tools/ios/guest/build-apps.sh build/ios-install-fixtures
 	sh tools/ios/guest/build-shell.sh build/ios-restore-helper --n94-install
 	cp build/ios-restore-helper/recovery-shell build/ios-install-fixtures/v86-n94-restore
+	sh tools/ios/guest/build-shell.sh build/ios-restore-helper-ios9 --n94-ios9-install
+	cp build/ios-restore-helper-ios9/recovery-shell build/ios-install-fixtures/v86-n94-restore-ios9
+	sh tools/ios/guest/build-shell.sh build/ios-data-helper-ios9 --n94-ios9-install-data
+	cp build/ios-data-helper-ios9/recovery-shell build/ios-install-fixtures/v86-n94-data-ios9
 
 .PHONY: ios-install-assets ios-install-assets-refresh
 ios-install-assets:
@@ -2200,6 +2204,8 @@ ios-tests:
 	node tests/ios/spi-dma.mjs
 	node tests/ios/n94-baseband.mjs
 	node --test tests/ios/n94-assemble.mjs
+	node tests/ios/n94-restore-receive.mjs
+	node tests/ios/n94-offline.mjs
 	node tests/ios/wlan-hardware.mjs
 	node tests/ios/multitouch-device.mjs
 	node tests/ios/sensors.mjs

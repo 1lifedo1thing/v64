@@ -32,6 +32,7 @@ if(create_hash("sha256").update(syborg_components).digest("hex") !== "f9e50b411f
 
 const graphics = JSON.parse(await read_file(join(root, "build/glbridge/manifest.json"), "utf8"));
 const ios_graphics = read_graphics_asset(root);
+const ios9_graphics = read_graphics_asset(root, "13G37");
 
 // (Makefile, PAGES_BUILD)
 const FILES = [
@@ -41,7 +42,7 @@ const FILES = [
     "build/symbian-import-worker.js", "build/symbian-import-worker.js.map",
     "build/symbian-archive.js", "build/symbian-archive.wasm", "build/symbian-archive-LICENSE.txt",
     "bios/symbian-syborg/README.md", "bios/symbian-syborg/QEMBIAN-LICENSE.txt",
-    ...["v86-app-agent","libv86appbootstrap.dylib","libv86install.dylib","v86-n94-restore"].map(n=>"build/ios-install-fixtures/"+n),
+    ...["v86-app-agent","libv86appbootstrap.dylib","libv86install.dylib","v86-n94-restore","v86-n94-restore-ios9","v86-n94-data-ios9","v86-n94-platform-ios9"].map(n=>"build/ios-install-fixtures/"+n),
     "bios/ios-guest/README.md", "bios/ios-guest/manifest.json",
     "build/v86.wasm", "build/v86-fallback.wasm", "build/v86-parallel.wasm",
     "build/v86-arm64.wasm", "build/v86-arm64-fallback.wasm", "build/v86-arm64-parallel.wasm",
@@ -72,6 +73,7 @@ files.set("build/" + SYBORG_COMPONENTS_FILE, syborg_components);
 // Always publish the verified release adapter, even for a direct dist call
 // or when a different development adapter remains in the local build tree.
 files.set("build/ios-guest/libv86gles.dylib", ios_graphics);
+files.set("build/ios-guest/13G37/libv86gles.dylib", ios9_graphics);
 
 const hash = create_hash("sha256");
 for(const [name, data] of files) hash.update(name).update(data);

@@ -7,7 +7,128 @@ import { N94_PPN, PPN_SLOT } from "../../src/apple/ppn_geometry.js";
 import { n94_trust_kernel } from "../../src/ios/n94_trust.js";
 import { HFSPlus } from "../../src/ios/hfsplus.js";
 import { write_hfsx_data } from "../../src/ios/hfsx_data.js";
-import { rename_system_entry } from "../../src/ios/system_volume.js";
+import { install_system_file, rename_system_entry, uncompress_system_file } from "../../src/ios/system_volume.js";
+import { n94_data_source } from "../../src/ios/n94_data.js";
+import { deflateSync } from "node:zlib";
+
+test("materializing compressed system data preserves its inode, permissions and inactive resource", async () => {
+    const disk = system_overlay(() => new Uint8Array(0), 0), resource = new Uint8Array([4, 5, 6]);
+    const source = { lookup: async () => ({ type: "directory", mode: 0o40755 }),
+        walk_tree: async (_, visit) => visit("/private/var/probe", { type: "file", uid: 501, gid: 501,
+            mode: 0o100640, flags: 0x40, resource: { size: resource.length } }),
+        contents: async () => new Uint8Array(0), read_fork: async () => resource };
+    await write_hfsx_data(source, 8 << 20, disk.write, []);
+    const volume = await new HFSPlus(disk.read).open(), file = await volume.lookup("/probe"), tree = volume.catalog;
+    for(const [n, leaf] of tree.cache) for(const record of leaf.records)
+    {
+        const data = new DataView(record.data.buffer, record.data.byteOffset, record.data.length);
+        if(data.getUint16(0) !== 2 || data.getUint32(8) !== file.id) continue;
+        const node = await volume.read_fork(4, tree.fork, n * tree.node_size, tree.node_size);
+        const index = leaf.records.indexOf(record), v = new DataView(node.buffer);
+        const at = v.getUint16(tree.node_size - 2 * (index + 1)), flags = at + 2 + v.getUint16(at) + 40;
+        assert.equal(tree.fork.extents.length, 1);
+        disk.write(tree.fork.extents[0].start * volume.block_size + n * tree.node_size + flags, new Uint8Array([0, 0x60]));
+    }
+    tree.cache.clear();
+    const payload = Uint8Array.from({ length: 70001 }, (_, i) => i % 251), packed = deflateSync(payload);
+    const attribute = new Uint8Array(16 + packed.length), av = new DataView(attribute.buffer);
+    attribute.set(new TextEncoder().encode("fpmc")); av.setUint32(4, 3, true); av.setBigUint64(8, BigInt(payload.length), true);
+    attribute.set(packed, 16);
+    volume.attribute = async (id, name) => { assert.equal(id, file.id); assert.equal(name, "com.apple.decmpfs"); return attribute; };
+    assert.deepEqual(await uncompress_system_file(volume, disk.write, "/probe"), payload);
+    const reopened = await new HFSPlus(disk.read).open(), actual = await reopened.lookup("/probe");
+    assert.equal(actual.id, file.id); assert.equal(actual.uid, 501); assert.equal(actual.gid, 501);
+    assert.equal(actual.mode, 0o100640); assert.equal(actual.flags, 0x40); assert.equal(actual.compressed, false);
+    assert.deepEqual(await reopened.contents(actual), payload);
+    assert.deepEqual(await reopened.read_fork(actual.id, actual.resource, 0, resource.length, 255), resource);
+    await assert.rejects(uncompress_system_file(reopened, disk.write, "/probe"), /original compressed/);
+});
+
+test("a packed final catalog leaf appends through the existing index and node map", async () => {
+    const disk = system_overlay(() => new Uint8Array(0), 0), payload = new Uint8Array([17, 42]);
+    const source = { lookup: async () => ({ type: "directory", mode: 0o40755 }), walk_tree: async () => {} };
+    const files = [{ path: "/target/seed", bytes: payload, dir_mode: 0o755, mode: 0o644 }];
+    for(let i = 0; i < 168; i++) files.push({ path: "/extra/" + String(i).padStart(4, "0") + "x".repeat(20),
+        bytes: payload, dir_mode: 0o755, mode: 0o644 });
+    await write_hfsx_data(source, 8 << 20, disk.write, files);
+    const volume = await new HFSPlus(disk.read).open(), tree = volume.catalog;
+    const header = async () => new DataView((await volume.read_fork(4, tree.fork, 0, tree.node_size)).buffer);
+    const before = await header(), oldLast = before.getUint32(28);
+    await install_system_file(volume, disk.write, "/target/newfile", payload, 0o755);
+    const after = await header(), last = after.getUint32(28);
+    assert.notEqual(last, oldLast);
+    assert.equal(after.getUint32(40), before.getUint32(40) - 1);
+    assert.equal(after.getUint32(20), before.getUint32(20) + 2);
+    const map = after.getUint16(tree.node_size - 6);
+    assert.ok(after.getUint8(map + (last >>> 3)) & (128 >>> (last & 7)));
+    assert.equal((await volume.node(tree, oldLast)).next, last);
+    const tail = await volume.read_fork(4, tree.fork, last * tree.node_size, tree.node_size);
+    assert.equal(new DataView(tail.buffer).getUint32(4), oldLast);
+    assert.equal((await volume.node(tree, last)).next, 0);
+    const reopened = await new HFSPlus(disk.read).open();
+    for(const file of [...files, { path: "/target/newfile" }])
+        assert.deepEqual(await reopened.contents(await reopened.lookup(file.path)), payload);
+    assert.equal((await reopened.lookup("/target/newfile")).mode, 0o100755);
+    assert.equal((await reopened.list((await reopened.lookup("/extra")).id)).length, 168);
+    assert.deepEqual((await reopened.list((await reopened.lookup("/target")).id)).map(f => f.name), ["newfile", "seed"]);
+});
+
+test("iOS 9 Data commands preserve native copy operations, ownership and fragmented file bytes", () => {
+    const payload = Uint8Array.from({ length: 17001 }, (_, i) => i % 251);
+    const source = n94_data_source(["mobile", "root"], [{ path: "/mobile/Library/Preferences/local.plist",
+        bytes: payload, uid: 501, gid: 501, mode: 0o600 }]);
+    const read = n => {
+        const out = new Uint8Array(n);
+        for(let done = 0; done < n;) { const part = source.read(Math.min(13, n - done)); assert.ok(part?.length); out.set(part, done); done += part.length; }
+        return out;
+    };
+    const commands = [];
+    for(;;)
+    {
+        const header = new DataView(read(24).buffer), op = header.getUint32(0, true);
+        if(!op) break;
+        commands.push({ op, path: new TextDecoder().decode(read(header.getUint32(4, true))),
+            bytes: read(header.getUint32(8, true)), uid: header.getUint32(12, true), gid: header.getUint32(16, true), mode: header.getUint32(20, true) });
+    }
+    assert.deepEqual(commands.filter(c => c.op === 1).map(c => c.path), ["/mobile", "/root"]);
+    const file = commands.find(c => c.op === 3);
+    assert.deepEqual(file, { op: 3, path: "/mobile/Library/Preferences/local.plist", bytes: payload, uid: 501, gid: 501, mode: 0o600 });
+    assert.equal(source.complete, false); source.close(); assert.equal(source.complete, true);
+    assert.throws(() => n94_data_source(["../root"], []), /Invalid/);
+    assert.throws(() => n94_data_source([], [{ path: "/mobile/../root/file", bytes: payload }]), /Invalid/);
+    assert.throws(() => n94_trust_kernel(new Uint8Array(4096), [], "13G37"), /13G37/);
+});
+
+test("iOS 9 system transfer leaves Data to the original native formatter", async () => {
+    const source = n94_volume_source({ read: (_, n) => new Uint8Array(n) }, 16384, [], () => {}, true);
+    const bytes = new Uint8Array(12), v = new DataView(bytes.buffer);
+    v.setUint32(0, 4096, true); v.setBigUint64(4, 4096n, true); source.write(bytes);
+    assert.ok(source.available());
+    const offsets = [];
+    for(;;) {
+        const h = source.read(12), header = new DataView(h.buffer, h.byteOffset, h.byteLength), n = header.getUint32(8, true);
+        if(!n) break;
+        offsets.push(Number(header.getBigUint64(0, true)));
+        assert.equal(source.read(n).length, n);
+    }
+    assert.deepEqual(offsets, [16384, 0]);
+    source.close(); assert.ok(source.complete);
+});
+
+test("iOS 9 bounded bulk writes retain the final aligned partial transfer", () => {
+    const source = n94_volume_source({ read: (at, n) => new Uint8Array(n).fill(at ? 7 : 0) }, (128 << 10) + 4096, [], () => {}, true);
+    const geometry = new Uint8Array(12), v = new DataView(geometry.buffer);
+    v.setUint32(0, 4096, true); v.setBigUint64(4, 4096n, true); source.write(geometry);
+    const records = [];
+    for(;;) {
+        const h = source.read(12), header = new DataView(h.buffer, h.byteOffset, h.byteLength), n = header.getUint32(8, true);
+        if(!n) break;
+        records.push([Number(header.getBigUint64(0, true)), n, source.read(n)]);
+    }
+    assert.deepEqual(records.slice(0, 2).map(([at, n]) => [at, n]), [[16384, 128 << 10], [16384 + (128 << 10), 4096]]);
+    assert.ok(records[0][2].every(b => b === 0)); assert.ok(records[1][2].every(b => b === 7));
+    assert.equal(records.at(-1)[0], 0); source.close(); assert.ok(source.complete);
+});
 
 test("N94 HAL compatibility rename preserves bundle contents, threads and catalog order", async () => {
     const disk = system_overlay(() => new Uint8Array(0), 0), payload = new Uint8Array([17, 42]);

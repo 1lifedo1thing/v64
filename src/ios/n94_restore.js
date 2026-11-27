@@ -9,6 +9,7 @@ import { cdhashes } from "./guest_load.js";
 import { n94_trust_kernel } from "./n94_trust.js";
 import { HFSPlus } from "./hfsplus.js";
 import { rewrite_daemon } from "./system_volume.js";
+import { N94_IOS6_RESTORE } from "./catalog.js";
 
 export function initialize_n94_nand(nand)
 {
@@ -50,18 +51,23 @@ export function n94_restore_buffer(nand)
     };
 }
 
-export async function restore_n94_native(V86, files, nand, helper, source, progress, wasm_path)
+export async function restore_n94_native(V86, files, nand, helper, source, progress, wasm_path, options = {})
 {
+    const profile = options.profile || N94_IOS6_RESTORE, data = options.data === true;
+    const service = data ? "v86.ios.data.n94" : "v86.ios.restore.n94";
+    const marker = data ? "N94 native protected Data complete" : "N94 native restore complete";
+    const halt = profile.build === "13G37" ? 0x800273D8n : 0x80086A88n;
     const ramdisk = await n94_restore_ramdisk(files.ramdisk, helper);
-    const kernel = n94_trust_kernel(files.kernel, cdhashes(helper));
-    initialize_n94_nand(nand);
+    const kernel = n94_trust_kernel(files.kernel, cdhashes(helper), profile.build);
+    if(!data) initialize_n94_nand(nand);
     const buffer = n94_restore_buffer(nand);
     const vm = new V86({
-        machine_type: "s5l8940", apple_model: "iPhone4,1", apple_build: "10B329", cpu_type: "arm32", cpu_profile: "cortex-a9",
+        machine_type: "s5l8940", apple_model: profile.model, apple_build: profile.build, cpu_type: "arm32", cpu_profile: "cortex-a9",
         memory_size: 512 << 20, cpu_cores: 2, cpu_worker: false, graphics_adapter: "none", net_device: { type: "none" },
         wasm_path, autostart: false, log_level: 0, jit_switches: { a64_page: 1, a64_page_hot: 32768 },
         ios: { kernelcache: { buffer: kernel.buffer }, devicetree: { buffer: files.tree.buffer },
-            ramdisk: { buffer: ramdisk.buffer }, nand: buffer, boot_args: "-v serial=3 rd=md0 nand-enable-reformat=1" },
+            ramdisk: { buffer: ramdisk.buffer }, nand: buffer, boot_args: "-v serial=3 rd=md0" +
+                (profile.build === "13G37" ? " cpus=1" : "") + (data ? "" : " nand-enable-reformat=1") },
     });
     let serial = "", line = "", failed;
     vm.add_listener("serial0-output-byte", byte => {
@@ -78,7 +84,7 @@ export async function restore_n94_native(V86, files, nand, helper, source, progr
     {
         await new Promise((resolve, reject) => { vm.add_listener("emulator-loaded", resolve); vm.add_listener("emulator-error", reject); });
         const cpu = vm.v86.cpu;
-        cpu.devices.backdoor = new BackdoorA32(cpu, name => name === "v86.ios.restore.n94" ? source : null);
+        cpu.devices.backdoor = new BackdoorA32(cpu, name => name === service ? source : null);
         cpu.clock.resume();
         const started = performance.now();
         let yield_at = started;
@@ -89,12 +95,12 @@ export async function restore_n94_native(V86, files, nand, helper, source, progr
             // while retaining a bounded timer yield for UI/cancel messages.
             await Promise.resolve();
             if(failed) throw failed;
-            if(/panic\(cpu|We are hanging here|FATAL KEYBAG ERROR/.test(serial))
+            if(/panic\(cpu|We are hanging here|FATAL KEYBAG ERROR|N94 install data failed/.test(serial))
                 throw new Error("iPhone 4s storage preparation failed: " + serial.slice(-1800));
             if(cpu.powered_off() || source.complete && cpu.each_core(() =>
-                new DataView(cpu.wasm_memory.buffer, cpu.state_base).getBigUint64(STATE_OFFSETS.pc, true)).includes(0x80086A88n))
+                new DataView(cpu.wasm_memory.buffer, cpu.state_base).getBigUint64(STATE_OFFSETS.pc, true)).includes(halt))
             {
-                if(!source.complete || !serial.includes("N94 native restore complete"))
+                if(!source.complete || !serial.includes(marker))
                     throw new Error("iPhone 4s shut down before storage preparation completed");
                 return;
             }

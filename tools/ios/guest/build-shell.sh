@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build a local ARMv7 recovery diagnostic on macOS. iOS 9 uses dyld.
 set -eu
-out=${1:?usage: build-shell.sh output-directory [--gles|--native-gles cache|--nand|--n94-restore|--n94-install|--n94-data|--n94-ios9-restore|--n94-ios9-write|--n94-ios9-read|--n94-ios9-write-large|--n94-ios9-read-large|--n94-ios9-keybag|--n94-ios9-format-data boot-media|--n94-ios9-gles cache]}
+out=${1:?usage: build-shell.sh output-directory [--gles|--native-gles cache|--nand|--n94-restore|--n94-install|--n94-ios9-install|--n94-ios9-install-data|--n94-data|--n94-ios9-restore|--n94-ios9-write|--n94-ios9-read|--n94-ios9-write-large|--n94-ios9-read-large|--n94-ios9-keybag|--n94-ios9-format-data boot-media|--n94-ios9-gles cache]}
 mkdir -p "$out"
 src=$(dirname "$0")
 native_object=
@@ -14,6 +14,10 @@ case "${2:-}" in
     --nand) set -- -DN90_TEST_NAND ;;
     --n94-restore) set -- -DN94_TEST_RESTORE ;;
     --n94-install) set -- -DN94_TEST_RESTORE -DN94_INSTALL_RESTORE ;;
+    --n94-ios9-install) ios9=1; set -- -DN94_TEST_RESTORE -DN94_INSTALL_RESTORE -DN94_INSTALL_LARGE ;;
+    --n94-ios9-install-data)
+        ios9=1; native_keybag=1; protected_data=1
+        set -- -DN94_TEST_DATA -DN94_INSTALL_DATA ;;
     --n94-data) set -- -DN94_TEST_DATA ;;
     --n94-ios9-restore) ios9=1; set -- -DN94_TEST_RESTORE ;;
     --n94-ios9-write) ios9=1; set -- -DN94_TEST_DATA -DN94_TEST_IOS9 ;;

@@ -108,6 +108,8 @@ ES 1.1 和 2.0 探针分别创建上下文、绘制已知图案并读回预期�
 
 使用本地离线准备后的 13G37 NAND，通过发布网页冷启动并完成锁屏解锁和主屏操作。客体可在飞行模式下完成验收。原生关机后从同一持久 NAND 再次冷启动，重复交互检查。Apple 在线激活和宿主本地客户端已移出 S4 验收范围。
 
+2026-11-27 补充验收要求：除上述 GLES、IOSurface、触控和系统界面操作外，分别验证 iPhone 4s iOS 6.1.3 与 iOS 9.3.6 的 v86 3G 联网。保留客体界面与蜂窝接口、DNS、Wisp 和目标站点请求的同轮证据。
+
 在启用模拟面板的 13G37 冷启动中，原版 `AppleMobileCLCD` 探测到 `0x3A100000`，系统加载了钥匙包，`backboardd` 和 `SpringBoard` 持续运行。本地 13G37 共享缓存的 OpenGLES UUID 已匹配，生成了 442 个原版 Thumb TLS 入口对应的分派槽。原版恢复内核下以 `N94_GLES_PROBE=transport` 运行 `--n94-ios9-gles` 探针，两种 API 均向测试后端提交缓冲并读回响应。恢复环境中的原生 EAGL 探针在映射 dyld 共享缓存时返回 `EINVAL`。通过持久盘正常启动的诊断轮次也未取得原生 EAGL 探针的通过标记。实际像素、IOSurface 合成和触控操作仍待验收。
 
 复测使用重新写入 Data 卷并原生关机后的 NAND，从新入口冷启动并加载系统钥匙包，`SpringBoard` 和 `backboardd` 持续运行。`N94_PANEL_PROBE=1` 记录到 39,790 次 CLCD retrace、0 次交换、0 字节触控 SPI。恢复环境中的两路 GLES 传输复测通过。打开面板时填入恢复设备树缺失的两路 SPI1 时钟。随后加上实机 iBoot 识别的 Pinot 面板 ID `0xA6C20DC8`，在本地 API 测试里呈现了原版 13G37 的启动标志。[N94 实机面板记录](https://github.com/kurtbain250/DCSD-UART/blob/master/iOS%208.0%20to%207.1%20iPhone%204S%20Restore%20iBoot%20%2B%20iBEC%20UART)
@@ -308,6 +310,8 @@ Chrome 浏览器对照将两份离线产物复制到 OPFS，由发布控制台�
 
 从正式 VM 控制台安装本地 IPA，点主屏图标启动，完成一次有效操作并保存。游戏需进入可操作场景。原生关机，关闭页面，重开同一 VM 后从磁盘冷启动，再次打开应用并读回相同内容或游戏进度。另用仅含 ARM64 的包核对拒绝原因。
 
+2026-11-27 指定候选：用户提供的 `~/Downloads/Dungeon Hunter.ipa`。执行前核对实际本地路径、版本与切片，不以历史候选的检查结果代替该包的安装和运行验收。
+
 本地检查已覆盖按所选固件验证 `MinimumOSVersion`、ARMv7/ARMv6 切片，以及传输前拒绝仅有 ARM64 的包。13G37 缓存中的原生安装入口是 `LSApplicationWorkspace` 的 `installApplication:withOptions:error:`，注册信息从 `LSApplicationProxy` 读取。自编样例用 `V86InstallTest` 1.0，点一次 **Tap and save** 后由 `NSUserDefaults` 同步 `v86.counter`，重开再核对界面上的次数。本地《Dungeon Hunter 3》1.4.0 的 ARMv7 包通过了 13G37 检查，声明的最低版本为 iOS 4.3。4s 控制台的 **Check IPA…** 提供包兼容性检查。原版 13G37 冷启动中，`containermanager` 启动，但串口记录了创建 `/private/var/root/Library/Logs` 和部分系统应用容器查询失败。原生安装、点图标启动和存档回读仍待验收。
 
 在本地副本预建该目录后重新恢复并原生关机，再从 13G37 冷启动。该轮仍记录到系统应用容器查询失败，未观察到 `installd` 达到进程检查的就绪条件。
@@ -341,6 +345,8 @@ iOS 9 安装助手现通过原有错误回调返回最内层原生错误的域�
 ## S6　浏览器交付与性能验收
 
 在同一宿主、浏览器版本、发布构建和 1.0× 客体时钟下做三轮冷启动。分别记录从上电到首次响应触控的桌面耗时、触摸到画面变化的延迟，以及固定游戏场景 60 秒内的实际呈现帧率和帧时间 P95。首次导入单独计时。协作双核作为基线，在相同盘种子和动作下比较并行 Worker 的正确性、速度与内存占用。首轮实测后按场景确定性能预算。[冷启动测量方法](../perf/ios-cold-boot-performance.md) · [游戏帧率采样方法](../perf/ios-infinity-blade-performance.md)
+
+2026-11-27 补充性能目标：iPhone 4s iOS 6.1.3 从上电到可触控桌面的耗时不得高于同条件 iPhone 4 iOS 6.1.3；尽可能提高 4s iOS 6 的系统帧率，单独测量 SpringBoard 滑动。另尽可能优化 4s iOS 9 的启动速度。分别报告首次迁移与迁移后普通冷启动，保留优化前后的测量配置和数据，不以加速客体时钟替代性能优化。
 
 交付记录包括 13G37 的导入、双核、用户空间、桌面、应用和冷启动存档结果，并单列性能实测值。共用层改动运行现有 `make ios-tests`，另用本地 N90 固件复查桌面和安装。保存构建标识、输入摘要、测试动作和失败阶段，使两台机器的结果可以分别复现。
 
@@ -618,3 +624,17 @@ AE2 仅处理已观测的 nop、休眠、恢复等控制消息，不执行其固
 证据位于 build/iphone4s/audio-ios6-20261127/ 的 audio-formal-pcm.json、audio-formal-browser.json、audio-formal-system.wav 和 audio-formal-serial.txt。实验 VM 与两块镜像已删除，保留小型证据文件；随后经真实向导从原始 IPSW 完整新建 VM 6611cbc1-9833-4d08-a9cb-918424b42994，普通冷启动显示完整原版锁屏。默认解锁音效通过原版驱动送出 268,144 个立体声帧，其中 31,395 帧非零，峰值 0.229；媒体服务只启动一次，无内核 panic。证据为 audio-clean-pcm.json、audio-clean-browser.json、audio-clean-system.wav 和 acceptance.json。最终只保留该 VM 的一组引导盘/NAND；此前的实验盘与旧测试浏览器镜像已删除。新的 10B329 准备不再移出 VirtualAudio，也不再关闭锁定声和键盘声；已有关闭插件的安装盘需重新导入原版 IPSW。13G37 暂保留原有媒体兼容处理，音频尚未验收。
 
 普通启动还从 UART5 的设备树中省略未实现的 HDQ gas-gauge 子设备，保留 UART 寄存器及 D1881 电池状态，避免原版 HID provider 等待不存在的串口回复。实验 HDQ 实现未通过原生内核稳定性验证，已撤回，不属于发布代码。
+
+### 2026-11-27：iPhone 4s iOS 9 完整创建流程
+
+13G37 选项位于 10B329 下方，现与 iPhone 4 流程一致，经过 IPSW、密钥、名称、NAND 和摘要步骤，生成独立引导盘与 packed PPN NAND。系统写入使用原版 13G37 恢复内核；随后以第二轮恢复启动调用原版 newfs_hfs 的保护卷选项、MobileKeyBag 和 copyfile，建立该 VM 的系统 keybag，并保留原始 Data 种子的所有权与保护元数据。两轮均等待原生卸载、flush 和关机后才普通冷启动，日常配置保持默认双核、512 MiB、rate=1，无初始快照。
+
+系统准备严格校验 13G37 的内核与 lockdownd 指纹，仅信任本次本地签名代码。两个本地 Lockdown 界面状态包装保留原版 `.hactivateoff` 退出路径和原始激活请求实现，不生成 Apple 激活记录或设备身份。Setup Assistant 使用该版本的 SetupVersion=10。WebGPU 适配器使用独立 13G37 资源并只链接 backboardd 和 SpringBoard。iOS 9 音频仍沿用暂时移出 VirtualAudio 的兼容准备，未将 iOS 6 音效验收推广到 iOS 9。
+
+早期测试已显示原版 iOS 9 锁屏，但自动全系统休眠后停在原版 `_ml_arm_sleep` 的复位等待循环，虚拟 A5 尚无相应复位唤醒路径。延迟 PMGR 断电到 WFI 的实验未解决该路径，已撤回。新的独立平台库由原版 root powerd 的弱依赖初始化，一次性设置原生 SleepDisabled 属性，然后继续原版 powerd 主程序；严格核对 powerd 指纹并重新签署受影响页面，不替换 rc.server。新增启动任务受 13G37 的任务缓存限制，两个目录放置实验均未加载辅助程序，已撤回。目录安装支持在已有索引与节点映射均有空间时追加末端目录叶节点。合成 HFSX 用例验证索引访问、前后叶链、位图、空闲节点计数与原文件完整性。
+
+首启的原版语音迁移还复现了预装 CustomVoice CPIO 的 AppleFSCompression `inflate returned -3`，后续原版迁移在 MobileAsset 同步查询中等待。宿主解压得到的原始内容为 138,748,416 字节，SHA-256 为 `ed6d6d6305a1945fe844596b1ae45878f962771ecb92b83202256722c015961f`。准备阶段将这份完整内容写入同一 inode 的普通数据分叉，保留权限、所有权及原始资源分叉，清除 UF_COMPRESSED 并校验内容指纹。原版迁移保持启用；没有将解压错误改写为成功。[同版本 XNU 的 decmpfs 选择条件](https://github.com/apple-oss-distributions/xnu/blob/xnu-3248.60.10/bsd/kern/decmpfs.c) 确认无 UF_COMPRESSED 标志时不走压缩读取。合成 HFSX 用例核对普通读取、inode 与所有权、其他标志及原资源分叉完整性。
+
+最终通过真实向导从原版 IPSW 新建 VM `f574617b-c326-4ca6-9707-0cb4c17625b7`。首次启动的语音包错误为零，迁移进程退出后界面仍停在 Apple 标志；本次没有把首次即达锁屏记为通过。停止该运行后，从同一保存的 NAND 再次普通冷启动，完整原版锁屏显示时钟、日期、状态栏和滑动解锁。没有初始快照或运行时客体代码、时钟覆盖。原版 powerd 初始化平台库，将 SleepDisabled 设为 true，API 返回 `0`；电源键熄屏 95,326 ms 后，Home 键恢复同一原版锁屏，两次画面的时钟从 7:38 正常推进到 7:40，无内核 panic。首轮仍有 AuthKit 与照片流插件的压缩读取警告，未认定系统全部压缩读取问题已解决。
+
+本地证据在 `build/iphone4s/create-ios9-platform-20261127/`：`creation-sequence.json` 明确记录第二次冷启动及第一次停止方式；`display-wake.json`、`ios9-lock-before-sleep.png`、`ios9-lock-after-wake.png`、`acceptance.json` 和 `lock-screen.png` 对应本轮真实画面与原生输入。浏览器创建验收返回 PASS。只保留 boot `3cb0dbae-0632-4c45-b05f-8ccf6276a198` 与 NAND `c7b0f00e-058f-4c91-b91e-4bc230d2aaf0`，失败及弃用的本轮 VM/镜像已删除。`make app`、`make app-check`、`make ios-tests`、24 项 VM 配置检查和创建向导浏览器测试通过；恢复协议与 HFS 准备用例共 10 项通过。S4 的完整交互、两版 3G、S5 安装/存档、S6 性能尚未以该锁屏结果代替验收，首次迁移到界面的交接和重复 RSA 密钥生成也继续跟踪。

@@ -8,6 +8,15 @@ The application installation helpers target N90 iOS 6.1.3 build 10B329.
 iPhone 4s creation wizard. It writes the owner's prepared volumes through
 the original NAND driver, flushes them and shuts down before the new
 machine cold-boots its system. It is not installed into the system volume.
+For N94 13G37, `v86-n94-restore-ios9` writes System using that build's
+recovery kernel, then `v86-n94-data-ios9` runs its original formatter and
+MobileKeyBag before copying the owner's Data seed through protected HFS.
+Both helpers are temporary; no firmware content or device keys are embedded.
+`v86-n94-platform-ios9` is a library initialized by the original root
+`powerd`. It sets the native `SleepDisabled` property because the virtual
+A5 lacks the reset-based system wake path. Display sleep and button wake
+remain available; full system sleep is not supported. The daemon receives
+only a weak library dependency; its code and rc.server are not replaced.
 
 `manifest.json` binds each binary and its build inputs to SHA-256 digests.
 `make app` and `make pages` verify and copy this complete set on any build

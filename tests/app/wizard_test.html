@@ -894,8 +894,9 @@ const parts = {
         check(steps() === "Source,Keys,Name,NAND,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_6.1.3_10B329_Restore.ipsw"),
             "iPhone 4s iOS 6 creates a NAND from the original firmware");
         set(device(), "iPhone4,1/13G37");
-        check(steps() === "Source,Keys,Name,Storage,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_9.3.6_13G37_Restore.ipsw"),
-            "the iPhone 4s selection changes the restore file and storage step");
+        check(device().options[3].text === "iPhone 4s · iOS 9.3.6 (13G37)", "iOS 9.3.6 follows iPhone 4s iOS 6.1.3");
+        check(steps() === "Source,Keys,Name,NAND,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_9.3.6_13G37_Restore.ipsw"),
+            "iPhone 4s iOS 9 creates its NAND from the original firmware");
         set(device(), "iPhone3,1/10B329");
         check(d.activeElement === device(), "the iOS dropdown keeps keyboard focus");
         check(wizard.querySelector(".wizard-body").textContent.includes("iPhone3,1_6.1.3_10B329_Restore.ipsw"), "the exact firmware file is listed");

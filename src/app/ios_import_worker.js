@@ -1,6 +1,6 @@
 // The iPhone firmware never leaves this browser worker or its local disk.
-import { assemble_n90, prepare_ios_boot_media, verify_restore_keys, write_prepared_n90 } from "../ios/assemble.js";
-import { ios_restore, N90_RESTORE, N94_IOS6_RESTORE } from "../ios/catalog.js";
+import { assemble_n90, verify_restore_keys, write_prepared_n90 } from "../ios/assemble.js";
+import { ios_restore, N90_RESTORE } from "../ios/catalog.js";
 import { assemble_n94 } from "../ios/n94_assemble.js";
 import { inspect_ipsw_restore, ipsw_open } from "../ios/ipsw.js";
 import { ios_media_size, read_ios_media } from "../ios/boot_media.js";
@@ -78,11 +78,9 @@ globalThis.onmessage = async ({ data }) => {
         const selected = profile || N90_RESTORE;
         if(data.op === "reset" && selected !== N90_RESTORE) throw new Error("This iPhone does not yet support resetting its data");
         const ipsw = data.op === "import" ? await inspect_ipsw_restore(read, data.file.size, selected, progress) : null;
-        const prepare = ipsw && selected !== N90_RESTORE && selected !== N94_IOS6_RESTORE ?
-            await prepare_ios_boot_media(ipsw, data.keys, selected, progress) : null;
         directory = await navigator.storage.getDirectory();
         for(const name of ["v86", "disks"]) directory = await directory.getDirectoryHandle(name, { create: true });
-        if(ipsw && selected === N94_IOS6_RESTORE)
+        if(ipsw && selected.machine === "s5l8940")
         {
             if(!/^[A-Za-z0-9_-]+$/.test(data.nand_id) || data.nand_id === data.id)
                 throw new Error("Missing separate iPhone 4s NAND destination");
@@ -90,20 +88,32 @@ globalThis.onmessage = async ({ data }) => {
             if(data.acceleration)
             {
                 const file = data.library;
-                const response = file ? null : await fetch(new URL("ios-guest/libv86gles.dylib", globalThis.location.href));
+                const path = selected.build === "13G37" ? "ios-guest/13G37/libv86gles.dylib" : "ios-guest/libv86gles.dylib";
+                const response = file ? null : await fetch(new URL(path, globalThis.location.href));
                 if(!file && !response.ok) throw new Error("The iPhone graphics adapter is missing");
                 library = new Uint8Array(await (file || response).arrayBuffer());
             }
-            const response = await fetch(new URL("ios-install-fixtures/v86-n94-restore", globalThis.location.href));
+            const ios9 = selected.build === "13G37";
+            const response = await fetch(new URL("ios-install-fixtures/v86-n94-restore" + (ios9 ? "-ios9" : ""), globalThis.location.href));
             if(!response.ok) throw new Error("The iPhone 4s restore helper is missing. Build with make ios-install-assets.");
             const helper = new Uint8Array(await response.arrayBuffer());
+            let data_helper = null, platform_helper = null;
+            if(ios9)
+            {
+                const response = await fetch(new URL("ios-install-fixtures/v86-n94-data-ios9", globalThis.location.href));
+                if(!response.ok) throw Error("The iOS 9 protected Data helper is missing. Build with make ios-install-assets.");
+                data_helper = new Uint8Array(await response.arrayBuffer());
+                const platform = await fetch(new URL("ios-install-fixtures/v86-n94-platform-ios9", globalThis.location.href));
+                if(!platform.ok) throw Error("The iOS 9 virtual platform helper is missing. Build with make ios-install-assets.");
+                platform_helper = new Uint8Array(await platform.arrayBuffer());
+            }
             const { V86 } = await import(new URL("libv86.mjs", globalThis.location.href).href);
             cleanup = data.id + ".img";
             ppn_cleanup = data.nand_id + ".img";
             nand = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
             ppn = await (await directory.getFileHandle(ppn_cleanup, { create: true })).createSyncAccessHandle();
             await assemble_n94(ipsw, data.keys, disk_store(nand), open_sparse_ppn(ppn, true), library, helper, V86,
-                new URL("v86-arm64.wasm", globalThis.location.href).href, progress, data.cellular === true);
+                new URL("v86-arm64.wasm", globalThis.location.href).href, progress, data.cellular === true, selected, data_helper, platform_helper);
             nand.flush(); ppn.flush(); nand.close(); ppn.close();
             nand = ppn = null;
             cleanup = ppn_cleanup = null;
@@ -151,18 +161,6 @@ globalThis.onmessage = async ({ data }) => {
             nand = null;
             cleanup = null;
             globalThis.postMessage({ result: size });
-            return;
-        }
-        if(prepare)
-        {
-            cleanup = data.id + ".img";
-            nand = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
-            await prepare(disk_store(nand));
-            nand.flush();
-            nand.close();
-            nand = null;
-            cleanup = null;
-            globalThis.postMessage({ result: true });
             return;
         }
         if(data.op === "reset")

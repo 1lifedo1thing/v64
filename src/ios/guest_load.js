@@ -129,11 +129,19 @@ export function link_guest_gles(original, libraryPath = GUEST_GL_LIBRARY)
     return bytes;
 }
 
-export function check_guest_library(library)
+export function check_guest_library(library, build = undefined)
 {
     const info = macho_parse(library);
     require_layout(!info.is64 && info.cputype === CPU_TYPE_ARM && info.filetype === 6 &&
         info.id === GUEST_GL_LIBRARY, "Expected the N90 guest GLES library");
+    if(build)
+    {
+        const uuid = { "10B329": "f2ede6b206f336de82cc38619692e762", "13G37": "7ce3ef00504a3af8ad9935aaa4ce9221" }[build];
+        require_layout(uuid, "Unsupported iPhone graphics build");
+        const marker = Uint8Array.from(uuid.match(/../g), part => parseInt(part, 16));
+        require_layout(library.some((_, at) => equal(library.subarray(at, at + marker.length), marker)),
+            "The iPhone graphics adapter does not match " + build);
+    }
 }
 
 export function graphics_kernel(original, linkedExecutables, library, lockdown = null, extraTrusted = [])

@@ -6,9 +6,10 @@ import { check_install_components } from "../../src/ios/install_components.js";
 const release=process.argv[2]==="--refresh";
 if(process.argv.length>(release?3:2)) throw Error("usage: install-assets.mjs [--refresh]");
 const root=path.resolve(import.meta.dirname,"../.."),directory=path.join(root,"bios/ios-install"),build=path.join(root,"build/ios-install-fixtures");
-const names={agent:"v86-app-agent",bootstrap:"libv86appbootstrap.dylib",policy:"libv86install.dylib",restore:"v86-n94-restore"};
+const names={agent:"v86-app-agent",bootstrap:"libv86appbootstrap.dylib",policy:"libv86install.dylib",restore:"v86-n94-restore",
+    restore9:"v86-n94-restore-ios9",data9:"v86-n94-data-ios9",platform9:"v86-n94-platform-ios9"};
 const sources=["ios-api.h","app-native.h","app-native-ios9.h","app-code-hash.h","app-agent.c","app-agent.entitlements.plist","app-service.c","app-bootstrap.c","install-policy.c","build-apps.sh"];
-sources.push("recovery-shell.c","n94-storage.h","build-shell.sh");
+sources.push("recovery-shell.c","n94-storage.h","n94-install-data.h","build-shell.sh","n94-platform.c");
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const input=Object.fromEntries(sources.map(n=>["tools/ios/guest/"+n,hash(fs.readFileSync(path.join(root,"tools/ios/guest",n)))]));
 if(release){

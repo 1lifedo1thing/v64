@@ -25,7 +25,7 @@ export const N94_IOS6_RESTORE = Object.assign({}, N94, {
 });
 
 export const N94_IOS9_RESTORE = Object.assign({}, N94, {
-    version: "9.3.6", build: "13G37", purpose: "iOS 9 target",
+    version: "9.3.6", build: "13G37", purpose: "iOS 9 lock screen",
     file: "iPhone4,1_9.3.6_13G37_Restore.ipsw", size: 1613420044, system_bytes: 2113421312,
     sha1: "6ccddbfdf4a0d6747924252d379ad6d52f7d4ea8",
     wiki_keys_title: "Genoa_13G37_(iPhone4,1)",
@@ -35,7 +35,7 @@ export const IOS_RESTORES = [N90_RESTORE, N94_IOS6_RESTORE, N94_IOS9_RESTORE];
 
 export function ios_creates_nand(profile)
 {
-    return profile === N90_RESTORE || profile === N94_IOS6_RESTORE;
+    return IOS_RESTORES.includes(profile);
 }
 
 export function ios_restore(model, build)

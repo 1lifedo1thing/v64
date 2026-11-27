@@ -546,8 +546,8 @@ test("both iPhone 4s builds retain their own media and options when saved and re
         assert.equal(options.cpu_cores, 2);
         assert.equal(options.apple_build, profile.build);
         assert.equal(options.gles_backdoor, true);
-        assert.equal(options.ios.cellular, profile === N94_IOS6_RESTORE);
-        assert.equal(options.network_relay_url, profile === N94_IOS6_RESTORE ? reopened.ios.network_relay : undefined);
+        assert.equal(options.ios.cellular, true);
+        assert.equal(options.network_relay_url, reopened.ios.network_relay);
         assert.equal(config_to_options(change(reopened, "ios.gles_proxy", false).config, ENV).gles_backdoor, false);
         assert.match(options.ios.boot_media.url, new RegExp(profile.build));
         const nand = { kind: "browser", path: `v86/disks/${profile.build}-nand.img`, size: N94_PPN.bytes };

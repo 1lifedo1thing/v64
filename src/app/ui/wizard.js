@@ -21,7 +21,7 @@ import { inspect_android_package, import_android_package, import_android_package
     DEFAULT_USERDATA_GIB } from "../android_import.js";
 import { ANDROID_CATALOG } from "../android_catalog.js";
 import { import_ios_package, inspect_ios_package, verify_ios_keys } from "../ios_import.js";
-import { IOS_RESTORES, N90_RESTORE, N94_IOS6_RESTORE, ios_restore, ios_restore_label, ios_creates_nand } from "../../ios/catalog.js";
+import { IOS_RESTORES, N90_RESTORE, ios_restore, ios_restore_label, ios_creates_nand } from "../../ios/catalog.js";
 import { N94_PPN } from "../../apple/ppn_geometry.js";
 import { ios_media_size } from "../../ios/boot_media.js";
 import { new_ios_config } from "../vm_config.js";
@@ -139,7 +139,7 @@ export function open_wizard(options)
                     { kind: "browser", path: made || "(made when finished)", size: ios_media_size(profile) }, state.ios.acceleration, profile);
                 config.notes = state.notes;
                 if(config.ios) config.ios.cellular = state.ios.cellular;
-                if(!made && profile === N94_IOS6_RESTORE && config.ios)
+                if(!made && profile.machine === "s5l8940" && config.ios)
                     config.ios.nand = { kind: "browser", path: "(made when finished)", size: N94_PPN.bytes };
                 return config;
             }
@@ -737,11 +737,6 @@ export function open_wizard(options)
             if(state.source === "ios")
             {
                 const i = state.ios;
-                if(!ios_creates_nand(i.profile)) return [h("p", null,
-                    "Prepare " + format_size(ios_media_size(i.profile)) + " of boot media in this browser. The A5 runtime is still in development."),
-                    h("label.check", null, h("input", { type: "checkbox", checked: i.cellular, onchange: e => {
-                        i.cellular = e.target.checked;
-                    } }), " Enable virtual 3G")];
                 const library = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".dylib", "aria-label": "Local graphics adapter" }));
                 library.onchange = () => { i.library = library.files?.[0] || null; render(); };
                 return [

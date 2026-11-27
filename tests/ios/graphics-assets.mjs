@@ -25,7 +25,8 @@ function fixture(t, build = "10B329")
 
 test("release adapter is signed ARMv7 and stages without Apple tools or firmware", t => {
     const root = fixture(t), bytes = prepare_graphics_asset(root);
-    check_guest_library(bytes);
+    check_guest_library(bytes, "10B329");
+    assert.throws(() => check_guest_library(bytes, "13G37"), /does not match 13G37/);
     assert.ok(cdhashes(bytes).length > 0);
     assert.deepEqual(fs.readFileSync(path.join(root, "build/ios-guest", GRAPHICS_LIBRARY)), bytes);
     assert.equal(fs.existsSync(path.join(root, "build/ios")), false);
@@ -33,6 +34,8 @@ test("release adapter is signed ARMv7 and stages without Apple tools or firmware
 
 test("iPhone 4s release selects the 13G37 bridge without replacing the iPhone 4 output", t => {
     const root = fixture(t, "13G37"), bytes = prepare_graphics_asset(root, "13G37");
+    check_guest_library(bytes, "13G37");
+    assert.throws(() => check_guest_library(bytes, "10B329"), /does not match 10B329/);
     assert.deepEqual(fs.readFileSync(path.join(root, "build/ios-guest/13G37", GRAPHICS_LIBRARY)), bytes);
     assert.equal(fs.existsSync(path.join(root, "build/ios-guest", GRAPHICS_LIBRARY)), false);
     const file = path.join(root, "bios/ios-guest/13G37/manifest.json"), manifest = JSON.parse(fs.readFileSync(file, "utf8"));
