@@ -1023,6 +1023,9 @@ V86.prototype.continue_init = async function(emulator, options)
             case "ios_nand":
                 settings.ios_nand = buffer;
                 break;
+            case "ios_boot_media":
+                settings.ios_boot_media = buffer;
+                break;
             case "ios_bootlogo":
                 settings.ios_bootlogo = buffer.buffer;
                 break;
@@ -1215,6 +1218,8 @@ V86.prototype.continue_init = async function(emulator, options)
     add_file("initrd", options.ios ? options.ios.ramdisk : options.initrd);
     add_file("kernel", options.ios ? options.ios.kernelcache : options.kernel);
     if(options.ios?.nand) add_file("ios_nand", options.ios.nand.get ? options.ios.nand : Object.assign({}, options.ios.nand, { async: true }));
+    if(n94_media?.disk_option === "read_write" || n94_media?.get)
+        add_file("ios_boot_media", n94_media.get ? n94_media : Object.assign({}, n94_media, { async: true }));
     add_file("ios_bootlogo", options.ios && options.ios.bootlogo);
     add_file("dtb", options.ios ? options.ios.devicetree : options.dtb);
     add_file("android_vendor_ramdisk", options.android && options.android.vendor_ramdisk);
@@ -1395,10 +1400,12 @@ V86.prototype.continue_init = async function(emulator, options)
         }
         if(n94_media)
         {
-            const source = is_opfs_url(n94_media.url) ? await opfs_file(n94_media.url, "iPhone 4s boot media") : n94_media.buffer;
-            const size = source instanceof ArrayBuffer ? source.byteLength : source?.size ?? n94_media.size;
+            const buffer = settings.ios_boot_media;
+            const source = buffer ? null : is_opfs_url(n94_media.url) ? await opfs_file(n94_media.url, "iPhone 4s boot media") : n94_media.buffer;
+            const size = buffer?.byteLength ?? (source instanceof ArrayBuffer ? source.byteLength : source?.size ?? n94_media.size);
             if(size !== undefined && size !== ios_media_size(n94_profile)) throw new Error("Incorrect iPhone 4s boot media size");
             const boot = await read_ios_media(async (offset, length) => {
+                if(buffer) return new Promise((resolve, reject) => buffer.get(offset, length, (bytes, error) => error ? reject(error) : resolve(bytes)));
                 if(source instanceof ArrayBuffer) return new Uint8Array(source.slice(offset, offset + length));
                 if(source) return new Uint8Array(await source.slice(offset, offset + length).arrayBuffer());
                 if(!n94_media.url) throw new Error("Missing iPhone 4s boot media file");
@@ -1409,6 +1416,7 @@ V86.prototype.continue_init = async function(emulator, options)
             settings.dtb = boot.tree.buffer;
             settings.ios_bootlogo = boot.logo?.buffer;
             settings.ios_no_effaceable = n94_profile.build === "13G37";
+            if(boot.install) settings.ios_install_boot = boot;
         }
         // (a floppy written back is used as it is: a floppy format's size)
         for(const [name, buffer] of loaded_disks)

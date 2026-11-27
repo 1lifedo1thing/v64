@@ -107,13 +107,21 @@ globalThis.onmessage = async ({ data }) => {
             const platform = await fetch(new URL("ios-install-fixtures/v86-n94-platform-ios" + (ios9 ? "9" : "6"), globalThis.location.href));
             if(!platform.ok) throw Error("The iPhone 4s virtual platform helper is missing. Build with make ios-install-assets.");
             platform_helper = new Uint8Array(await platform.arrayBuffer());
+            const components = {};
+            for(const [key, name] of [["agent", "v86-app-agent" + (ios9 ? "-ios9" : "")], ["bootstrap", "libv86appbootstrap.dylib"],
+                ["policy", "libv86install" + (ios9 ? "-ios9" : "") + ".dylib"]])
+            {
+                const response = await fetch(new URL("ios-install-fixtures/" + name, globalThis.location.href));
+                if(!response.ok) throw new Error("The iPhone installation helper is missing. Build with make ios-install-assets.");
+                components[key] = new Uint8Array(await response.arrayBuffer());
+            }
             const { V86 } = await import(new URL("libv86.mjs", globalThis.location.href).href);
             cleanup = data.id + ".img";
             ppn_cleanup = data.nand_id + ".img";
             nand = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
             ppn = await (await directory.getFileHandle(ppn_cleanup, { create: true })).createSyncAccessHandle();
             await assemble_n94(ipsw, data.keys, disk_store(nand), open_sparse_ppn(ppn, true), library, helper, V86,
-                new URL("v86-arm64.wasm", globalThis.location.href).href, progress, data.cellular === true, selected, data_helper, platform_helper);
+                new URL("v86-arm64.wasm", globalThis.location.href).href, progress, data.cellular === true, selected, data_helper, platform_helper, components);
             nand.flush(); ppn.flush(); nand.close(); ppn.close();
             nand = ppn = null;
             cleanup = ppn_cleanup = null;

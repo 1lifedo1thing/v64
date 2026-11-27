@@ -1,4 +1,4 @@
-// Independent, authenticated iOS 6 installation transport. Files on the
+// Independent, authenticated ARMv7 installation transport. Files on the
 // mounted data volume are written only here, through native filesystem APIs.
 #include "app-native.h"
 #include "app-code-hash.h"
@@ -12,6 +12,9 @@ extern void CCHmac(unsigned,const void *,usize,const void *,usize,void *);
 #define STAGING "/private/var/mobile/Media/v86-staging/"
 #define FRAME_MAX (65536+8192)
 #define JOB_MAX (548+189*20)
+#ifndef V86_IOS_BUILD
+#define V86_IOS_BUILD "10B329"
+#endif
 static unsigned char token[32],nonce[32],job[JOB_MAX],packet[FRAME_MAX+16];
 static unsigned job_size,offset,generation,phase,sequence;
 static int native_percent=-1;
@@ -67,7 +70,7 @@ static int reply(unsigned op,unsigned seq,int ok,const char *detail,int installe
 {
     char error[1024],status[256],version[256];json_string(error,sizeof(error),last_error);json_string(status,sizeof(status),detail?detail:"");json_string(version,sizeof(version),reported_version);
     char *body=(char *)packet+48;
-    int n=snprintf(body,4096,"{\"protocol\":1,\"build\":\"10B329\",\"can_launch\":true,\"ok\":%s,\"phase\":\"%s\",\"install_id\":\"%s\",\"bundle_id\":\"%s\",\"job_generation\":%u,\"offset\":%u,\"total\":%u,\"native_percent\":%d,\"status\":\"%s\",\"error\":\"%s\",\"version\":\"%s\",\"installed\":%s}",
+    int n=snprintf(body,4096,"{\"protocol\":1,\"build\":\"" V86_IOS_BUILD "\",\"can_launch\":true,\"ok\":%s,\"phase\":\"%s\",\"install_id\":\"%s\",\"bundle_id\":\"%s\",\"job_generation\":%u,\"offset\":%u,\"total\":%u,\"native_percent\":%d,\"status\":\"%s\",\"error\":\"%s\",\"version\":\"%s\",\"installed\":%s}",
         ok?"true":"false",phases[phase],job_size?(char *)job+32:"",job_size?(char *)job+112:"",job_size?code_le(job+8):0,offset,job_size?code_le(job+4):0,native_percent,status,error,version,installed?"true":"false");
     if(n<0 || n>=4096)return 0;
     unsigned char auth[40+4096];memcpy(auth,nonce,32);put32(auth+32,op);put32(auth+36,seq);memcpy(auth+40,body,n);

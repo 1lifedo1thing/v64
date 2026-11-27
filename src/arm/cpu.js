@@ -339,6 +339,7 @@ A64CPU.prototype.init = function(settings, device_bus)
     }
     if(machine_type === "s5l8940")
     {
+        this.ios_boot_media = settings.ios_boot_media || null;
         const iop = new AppleIOP(this, true);
         const smp = new A5Smp(this, iop);
         const dma = new AppleCDMA(this, (channel, level) => smp.set_line(0x32 + channel, level),
@@ -652,7 +653,7 @@ A64CPU.prototype.init_gles_backdoor = function(settings, display, present)
         });
         gles = this.devices.gles;
     }
-    if(this.machine_type === "s5l8930" && settings.ios_install_boot)
+    if(["s5l8930", "s5l8940"].includes(this.machine_type) && settings.ios_install_boot)
         this.devices.ios_install = new IOSInstallService(this.device_bus, settings.ios_install_boot);
     const install = this.devices.ios_install;
     if(gles || install)
@@ -695,7 +696,8 @@ A64CPU.prototype.load_boot_files = function()
         const panel = this.devices.apple_clcd, usb = this.devices.apple_n94_usb_host;
         const handoff = load_n94_kernel(this.mem8, new Uint8Array(f.kernel), new Uint8Array(f.dtb),
             f.initrd ? new Uint8Array(f.initrd) : null, f.cmdline, !!this.devices.apple_nand,
-            !!panel, !!this.devices.gles, f.no_effaceable, !!usb?.baseband);
+            !!panel, !!this.devices.gles, f.no_effaceable, !!usb?.baseband, this.devices.ios_install?.state);
+        this.devices.ios_install?.set_arena(handoff.install_arena);
         this.devices.apple_fmi0.configure(handoff.chip_ids, 0);
         this.devices.apple_fmi1.configure(handoff.chip_ids, 1);
         this.wm.exports["a64_bus_written"](0, handoff.length);
@@ -1416,6 +1418,7 @@ A64CPU.prototype.get_state = function(skip_memory = false)
     // the GLES backdoor's connections (gles_backdoor)
     state[15] = this.devices.backdoor ? this.devices.backdoor.get_state() : null;
     state[16] = this.devices.ios_install ? this.devices.ios_install.get_state() : null;
+    state[17] = this.ios_boot_media ? this.ios_boot_media.get_state() : null;
     // (the machine clock: the system counter goes on from where it was, as on x86, src/cpu.js)
     state[95] = this.clock.get_state();
     // extended RAM's pages (P8.5: its contents are records of the snapshot stream)
@@ -1496,6 +1499,13 @@ A64CPU.prototype.validate_state = function(state)
     {
         check_disk_state("ios_nand", this.devices.apple_nand.buffer, state[4][DEVICE_ORDER.indexOf("apple_nand")][0]);
     }
+    if(state[17])
+    {
+        if(!this.ios_boot_media) throw new Error("The snapshot requires persistent iPhone boot media");
+        check_disk_state("ios_boot_media", this.ios_boot_media, state[17]);
+    }
+    else if(this.machine_type === "s5l8940" && state[16])
+        throw new Error("The installation snapshot has no persistent iPhone boot media generation");
     if(state[0] !== this.memory_size[0])
     {
         throw new Error("The snapshot has " + state[0] + " bytes of RAM, this machine " + this.memory_size[0]);
@@ -1579,6 +1589,7 @@ A64CPU.prototype.set_state = function(state, skip_memory = false)
     this.devices.graphics_adapter && this.devices.graphics_adapter.set_state(state[12]);
     // (the backdoor's connections before the GLES host's state, as the pipe's channels)
     this.devices.ios_install?.set_state(state[16]);
+    if(state[17]) this.ios_boot_media.set_state(state[17]);
     if(this.devices.backdoor) this.devices.backdoor.set_state(state[15] || [1, []]);
     this.devices.gles && this.devices.gles.set_state(state[14]);
     this.wm.exports["a64_restored"]();

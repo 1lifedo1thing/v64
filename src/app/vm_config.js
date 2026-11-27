@@ -1044,7 +1044,7 @@ export function config_to_options(config, env)
             network_relay_url: cellular ? ios.network_relay : undefined,
             gles_backdoor: ios.gles_proxy,
             ios: profile === N90_RESTORE ? { nand_boot: true, nand: { ...nand, disk_option: "read_write" }, boot_args, cellular } :
-                { boot_media: prepared, nand: nand && { ...nand, disk_option: "read_write" }, boot_args, display: true, cellular },
+                { boot_media: prepared && { ...prepared, disk_option: "read_write" }, nand: nand && { ...nand, disk_option: "read_write" }, boot_args, display: true, cellular },
             initial_state: image(config.initial_state), disable_speaker: false, autostart: true,
         };
     }

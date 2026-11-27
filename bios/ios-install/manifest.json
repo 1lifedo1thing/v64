@@ -8,12 +8,12 @@
     "tools/ios/guest/app-native.h": "6c4e07e749455e7fac48c43e359430b4f1772b2e09d5ed8c549547b0181075d3",
     "tools/ios/guest/app-native-ios9.h": "70ea08e041d7efcba1ae2eb19896d81f7b07f783d73b305c9d7df3a6761e2503",
     "tools/ios/guest/app-code-hash.h": "07248f7b77d526c0fe10c8c37983419e8dbbe6546ce027ee3e95ccff5b4132ca",
-    "tools/ios/guest/app-agent.c": "a96ed9578350caf4b35cfdcc542264e589921926febb3debbf16d7b4fc3fafe8",
+    "tools/ios/guest/app-agent.c": "ce55b660e6caa2932ab013aea9b89369c378f4b4a2860afc8c4b9584547c503d",
     "tools/ios/guest/app-agent.entitlements.plist": "32ab2d5f22fb4b20fa2acf259420c62bcabe7d8394df3ac8450bbf09ea0e839a",
-    "tools/ios/guest/app-service.c": "92611c2654a62315669b16ae99a01ba005457f5e05762df44632b4e6e616e09f",
+    "tools/ios/guest/app-service.c": "a5db978813bc53297f54ddf86df2f5da6d189c48da4492b98f111030d781746d",
     "tools/ios/guest/app-bootstrap.c": "365efa127b2a4ad6a5e31cc3f775a7b2ff29dbb108c7309d305503ece6489752",
-    "tools/ios/guest/install-policy.c": "9e659915cf1c4ddc843c47e9c5c04fc6c00002e72115a737cb9b1930545c4a4e",
-    "tools/ios/guest/build-apps.sh": "c6b18bc6dd0a36d18304677254a6d8bf1c6c5706b07e30381f6d148ba9c659bb",
+    "tools/ios/guest/install-policy.c": "20b6fffc0b0c997265b19dfa65f0ba839357def08fd14292ac8a3c693280ee26",
+    "tools/ios/guest/build-apps.sh": "7ddb8c1c536d35f5a8fa63af5e96ca2793df1584b8019272edfc25885c88cd45",
     "tools/ios/guest/recovery-shell.c": "fa7437ea0f09ec53273500b24ac5de268f10a03ba1d23ec89e5d4deeaa2e2d06",
     "tools/ios/guest/n94-storage.h": "b9da721db6610eade4e8efdb25429e041a79e1b40ec7e732c9e936cf2345fced",
     "tools/ios/guest/n94-install-data.h": "44f8e8a44535e609c029a862b699f4979ee33d0909c11a27e350bb523d006b03",
@@ -28,6 +28,8 @@
     "v86-n94-restore-ios9": "92ce0d2d594d6f6482f724cc171c10b98b505d3f6559e73cdec1939b3cfce744",
     "v86-n94-data-ios9": "62ea685f3a0658d6a5c1bb33dcd316a3e4dbbed9a571eabc8c261e4f67f182cd",
     "v86-n94-platform-ios9": "543311cfb63f68135fd4433a07594066ac740d5e982e1e5e78058a4a132810cb",
-    "v86-n94-platform-ios6": "61b8a708dc8ed2559f64394e8f1abb1b04a5fa8e40e34339e4f15942b0972762"
+    "v86-n94-platform-ios6": "61b8a708dc8ed2559f64394e8f1abb1b04a5fa8e40e34339e4f15942b0972762",
+    "v86-app-agent-ios9": "3c9eae6ad9e0ee715e1febd4f7381e8fe534c683adb0bd5a8b2445012ee48837",
+    "libv86install-ios9.dylib": "7f5f354d33092ecdb3ec56996db73741c5c9969d759158ce71d264e4c4881253"
   }
 }

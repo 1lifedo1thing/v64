@@ -1,4 +1,4 @@
-// 10B329 installd's verified lazy import is redirected to this adapter.
+// The selected installd's verified lazy import is redirected to this adapter.
 // Approved code still passes libmis's native ad-hoc signature validation.
 #include "ios-api.h"
 extern CFMutableDictionaryRef CFDictionaryCreateMutableCopy(CFAllocatorRef, long, CFDictionaryRef);
@@ -60,7 +60,12 @@ __attribute__((constructor)) static void install_policy(void)
     allow_adhoc=*a;signature_only=*s;
     unsigned char *image=(unsigned char *)_dyld_get_image_header(0);
     // Host preparation verifies the full stock installd fingerprint before
-    // inserting this library. __TEXT is 0x1000; MIS's lazy slot is 0x6d00c.
+    // inserting this library. 10B329: __TEXT 0x1000, lazy slot 0x6d00c.
+    // 13G37: __TEXT 0x4000, lazy slot 0xa4038 (indirect symbol 71).
     if(image && le(image)==0xFEEDFACE && le(image+4)==12)
+#ifdef V86_NATIVE_IOS9
+        *(validate_fn *)(image+0xa0038)=validate;
+#else
         *(validate_fn *)(image+0x6c00c)=validate;
+#endif
 }

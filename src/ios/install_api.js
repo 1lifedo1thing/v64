@@ -1,8 +1,10 @@
 import { write_nand_boot, read_nand_boot } from "./nand_boot.js";
 import { NAND_SLOT, nand_offset } from "../apple/nand_geometry.js";
 import { finish_install_trust, install_hashes } from "./install_trust.js";
-import { n90_trust_kernel } from "./guest_load.js";
-import { runtime_trust_node, IOS_TRUST_HEAD_PHYSICAL } from "./runtime_trust.js";
+import { install_target, trust_install_kernel } from "./install_target.js";
+import { runtime_trust_node } from "./runtime_trust.js";
+import { read_ios_media, write_ios_install_boot } from "./boot_media.js";
+import { ios_restore } from "./catalog.js";
 const bytes = value => value instanceof Uint8Array ? value : new Uint8Array(value || 0);
 const decode = h => Uint8Array.from(h.match(/../g), x => parseInt(x, 16));
 const io = (buffer, operation, ...args) => new Promise((resolve, reject) => buffer[operation](...args, error => error ? reject(error) : resolve()));
@@ -20,10 +22,12 @@ function running(emulator)
 export async function persist_install_boot(emulator, install)
 {
     const cpu = emulator.v86.cpu, buffer = cpu.devices.apple_nand?.buffer, next = install.next_boot;
-    if(!next || !buffer?.writeback || typeof buffer.flush !== "function") throw new Error("IPA installation requires a writable, persistent iPhone NAND disk");
+    const target = install_target(install.state), n94 = target.model === "iPhone4,1", boot_buffer = n94 ? cpu.ios_boot_media : buffer;
+    if(!next || !buffer?.writeback || typeof buffer.flush !== "function" || !boot_buffer?.writeback || typeof boot_buffer.flush !== "function")
+        throw new Error("IPA installation requires writable, persistent iPhone boot and NAND disks");
     const added = install_hashes(next.install).filter(h => !install.trusted.has(h));
-    if(added.length) runtime_trust_node(install.arena, added);
-    const head = cpu.read_blob_physical(IOS_TRUST_HEAD_PHYSICAL, 4);
+    if(added.length) runtime_trust_node(install.arena, added, install.state);
+    const head = cpu.read_blob_physical(target.head_physical, 4);
     if(new DataView(head.buffer, head.byteOffset, 4).getUint32(0, true) !== install.arena.head) throw new Error("The iPhone code trust state changed unexpectedly");
     const was_running = emulator.is_running();
     await emulator.stop();
@@ -32,18 +36,24 @@ export async function persist_install_boot(emulator, install)
     {
         await io(buffer, "flush");
         const pages = [];
-        write_nand_boot((bus, ce, row, raw) => {
+        if(n94)
+        {
+            await io(boot_buffer, "flush");
+            await write_ios_install_boot({ write: (at, data) => pages.push([at, data]) }, ios_restore(target.model, target.build), next);
+        }
+        else write_nand_boot((bus, ce, row, raw) => {
             const slot = new Uint8Array(NAND_SLOT);
             for(let i = 0; i < raw.length; i++) slot[i] = raw[i] ^ 255;
             pages.push([nand_offset(bus, ce, row), slot]);
         }, bytes(next.kernel), bytes(next.tree), bytes(next.logo), bytes(next.library), next.install);
         const header = pages.pop();
-        for(const [at, data] of pages) await io(buffer, "set", at, data);
-        await io(buffer, "flush");
-        await io(buffer, "set", ...header);
-        await io(buffer, "flush");
-        const saved = await read_nand_boot((at, length) => new Promise((resolve, reject) => buffer.get(at, length,
-            (data, error) => error ? reject(error) : resolve(data))));
+        for(const [at, data] of pages) await io(boot_buffer, "set", at, data);
+        await io(boot_buffer, "flush");
+        await io(boot_buffer, "set", ...header);
+        await io(boot_buffer, "flush");
+        const read = (at, length) => new Promise((resolve, reject) => boot_buffer.get(at, length,
+            (data, error) => error ? reject(error) : resolve(data)));
+        const saved = n94 ? await read_ios_media(read, ios_restore(target.model, target.build)) : await read_nand_boot(read);
         if(saved.install?.generation !== next.install.generation) throw new Error("The new iPhone boot generation could not be verified");
         install.publish_trust(cpu); published = true;
         cpu.boot_files.kernel = bytes(install.boot.kernel).slice().buffer;
@@ -62,7 +72,7 @@ async function finish(emulator, install, installed)
     if(!install.state.pending) return;
     const state = { ...finish_install_trust(install.state, installed), generation: install.state.generation + 1 };
     install.next_boot = { ...install.boot, install: state,
-        kernel: n90_trust_kernel(bytes(install.boot.kernel), install_hashes(state).map(decode)) };
+        kernel: trust_install_kernel(bytes(install.boot.kernel), install_hashes(state).map(decode), state) };
     await persist_install_boot(emulator, install);
 }
 export function attach_ios_install_api(V86)
@@ -73,11 +83,15 @@ export function attach_ios_install_api(V86)
             if(!install) return { supported: false, available: false, phase: "unsupported", error: "This iPhone needs a new IPSW import to add the installation helper. The existing iPhone and its data can be kept." };
             if(!this.v86.cpu.devices.apple_nand?.buffer.writeback) return { supported: true, available: false,
                 running: this.is_running(), phase: "readonly", error: "IPA installation requires a writable, persistent iPhone NAND disk" };
+            if(install_target(install.state).model === "iPhone4,1" && !this.v86.cpu.ios_boot_media?.writeback)
+                return { supported: true, available: false, running: this.is_running(), phase: "readonly", error: "IPA installation requires writable iPhone boot media" };
             return { supported: true, running: this.is_running(), ...install.status() };
         },
         async ios_install_begin(manifest) {
             const install = running(this);
             if(!this.v86.cpu.devices.apple_nand?.buffer.writeback) throw new Error("IPA installation requires a writable, persistent iPhone NAND disk");
+            if(install_target(install.state).model === "iPhone4,1" && !this.v86.cpu.ios_boot_media?.writeback)
+                throw new Error("IPA installation requires writable iPhone boot media");
             return install.begin(manifest, globalThis.crypto.randomUUID());
         },
         async ios_install_write(id, offset, data) { return running(this).write(id, offset, data); },

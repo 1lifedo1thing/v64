@@ -4,6 +4,8 @@ import { dt_parse, dt_serialize, dt_find, dt_name, dt_property, dt_strings, dt_s
 import { PPN_CAUS, PPN_BLOCKS_PER_CAU, PPN_DATA, PPN_META, PPN_MLC_PAGES, PPN_SLC_PAGES } from "./ppn_geometry.js";
 import { fill_sensor_calibration } from "./sensors.js";
 import { N94_WLAN_MAC } from "./n94_wlan.js";
+import { IOS_TRUST_ARENA_BYTES } from "../ios/runtime_trust.js";
+import { install_target } from "../ios/install_target.js";
 
 export const N94_RAM_BASE = 0x80000000;
 const KERNEL_VIRT_BASE = 0x80000000;
@@ -39,7 +41,7 @@ export function configure_ppn_tree(tree)
 }
 
 export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, has_nand = false, has_display = false, has_gles = false,
-    no_effaceable = false, has_cellular = false)
+    no_effaceable = false, has_cellular = false, install = null)
 {
     const kernel = macho_parse(kernelcache);
     if(kernel.is64 || kernel.cputype !== CPU_TYPE_ARM || kernel.filetype !== 2 ||
@@ -156,6 +158,7 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     dt_set(chosen, "firmware-version", encode("v86 direct boot\0"));
     dt_set(chosen, "display-scale", cells(2));
     if(has_gles) dt_set(chosen, "v86,gles-backdoor", cells(1));
+    if(install) dt_set(chosen, "v86,install-service", cells(1));
     // iBoot fills the 64-byte seed in the iOS 9 restore tree on each boot.
     if(dt_property(chosen, "random-seed")?.value.length === 64)
     {
@@ -197,7 +200,11 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     });
     const dt = dt_serialize(tree);
     const args = align(tree_offset + dt.length, 4096);
-    const tables = align(args + 4096, 16384);
+    const target = install && install_target(install);
+    if(target && target.model !== "iPhone4,1") throw new Error("N94 boot installation target does not match the board");
+    const arena = target ? { physical: N94_RAM_BASE + args + 4096, virtual: KERNEL_VIRT_BASE + args + 4096,
+        size: IOS_TRUST_ARENA_BYTES, used: 0, head: target.static_head } : null;
+    const tables = align(args + 4096 + (arena?.size || 0), 16384);
     const root = ramdisk ? " rd=md0" : has_nand ? " rd=disk0s1s1" : "";
     const command = encode(cmdline || "-v serial=3" + root);
     if(tables + 0xA000 > usable || command.includes(0) || command.length >= 256) throw new Error("Invalid N94 boot arguments or RAM layout");
@@ -211,6 +218,7 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     if(ramdisk) ram.set(ramdisk, ramdisk_offset);
     ram.set(dt, tree_offset);
     ram.fill(0, args, args + 4096);
+    if(arena) ram.fill(0, arena.physical - N94_RAM_BASE, arena.physical - N94_RAM_BASE + arena.size);
     // The N94 10B329 platform initialization checks epoch 0x12.
     ram.set(cells(0x12 << 16 | 1, KERNEL_VIRT_BASE, N94_RAM_BASE, usable, N94_RAM_BASE + tables), args);
     ram.set(cells(N94_RAM_BASE + usable, 0, DISPLAY.stride, DISPLAY.width, DISPLAY.height, 32), args + 0x14);
@@ -218,5 +226,5 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     ram.set(command, args + 0x38);
     const flash = dt_find(tree, "/arm-io/flash-controller0/disk");
     const chip_ids = flash && dt_property(flash, "dbg-chipids")?.value;
-    return { entry: N94_RAM_BASE + kernel.entry - KERNEL_VIRT_BASE, r0: N94_RAM_BASE + args, length: tables, chip_ids };
+    return { entry: N94_RAM_BASE + kernel.entry - KERNEL_VIRT_BASE, r0: N94_RAM_BASE + args, length: tables, chip_ids, install_arena: arena };
 }

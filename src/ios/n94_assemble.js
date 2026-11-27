@@ -3,8 +3,10 @@
 import { restore_keys, restore_boot_files } from "./assemble.js";
 import { select_ipsw_restore, extract_system_partition } from "./ipsw.js";
 import { N94_IOS6_RESTORE, N94_IOS9_RESTORE } from "./catalog.js";
-import { ios_media_size, SYSTEM_OFFSET, write_ios_media_header } from "./boot_media.js";
-import { prepare_system_volume, prepare_system_mounts, rename_system_entry, install_system_file, rewrite_daemon, uncompress_system_file } from "./system_volume.js";
+import { ios_media_size, SYSTEM_OFFSET, write_ios_media_header, write_ios_install_boot } from "./boot_media.js";
+import { prepare_system_volume, prepare_install_components, prepare_system_mounts, rename_system_entry, install_system_file, rewrite_daemon, uncompress_system_file } from "./system_volume.js";
+import { check_install_components } from "./install_components.js";
+import { initial_install_state, install_allowlist } from "./install_trust.js";
 import { SHA256 } from "../image/sha256.js";
 import { check_guest_library, cdhashes, DISPLAY_DAEMONS, SYSTEM_GL_LIBRARY, LOCKDOWN_DAEMON, link_guest_gles } from "./guest_load.js";
 import { n94_offline_lockdown } from "./n94_offline.js";
@@ -127,12 +129,13 @@ export function n94_volume_source(system, size, files, progress, native_data = f
 }
 
 export async function assemble_n94(ipsw, key_source, boot, nand, library, helper, V86, wasm_path, progress = () => {}, cellular = false,
-    profile = N94_IOS6_RESTORE, data_helper = null, platform_helper = null)
+    profile = N94_IOS6_RESTORE, data_helper = null, platform_helper = null, components = null)
 {
     if(profile !== N94_IOS6_RESTORE && profile !== N94_IOS9_RESTORE) throw Error("Unsupported N94 restore profile");
     const ios9 = profile === N94_IOS9_RESTORE, restore = select_ipsw_restore(ipsw, profile);
     if(ios9 && !data_helper) throw Error("Missing iOS 9 protected Data helper");
     if(!platform_helper) throw Error("Missing iPhone 4s virtual platform helper");
+    if(components) check_install_components(components);
     const keys = restore_keys(ipsw, key_source, profile, restore.components);
     if(library) check_guest_library(library, profile.build);
     const files = await restore_boot_files(ipsw, keys, profile, progress);
@@ -166,7 +169,12 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
         const lockdown = await rewrite_daemon(volume, overlay.write, LOCKDOWN_DAEMON, compress, n94_offline_lockdown);
         prepared = { volume, daemons, lockdown };
     }
-    else prepared = await prepare_system_volume(overlay.read, overlay.write, !!library, undefined, true, library, null, false);
+    else prepared = await prepare_system_volume(overlay.read, overlay.write, !!library, undefined, true, library, components, false);
+    if(ios9 && components)
+    {
+        const installed = await prepare_install_components(prepared.volume, overlay.write, components, compress, profile.build);
+        prepared.lockdown = installed.lockdown; prepared.install_trusted = installed.trusted;
+    }
     const platform_path = "/usr/lib/libv86n94platform.dylib";
     await install_system_file(prepared.volume, overlay.write, platform_path, platform_helper, 0o755);
     prepared.daemons.push(await rewrite_daemon(prepared.volume, overlay.write, "/System/Library/CoreServices/powerd.bundle/powerd", compress, bytes => {
@@ -182,13 +190,16 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
     // Keep the iOS 9 compatibility preparation until its audio is verified.
     if(ios9) await rename_system_entry(prepared.volume, overlay.write,
         "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin", "VirtualAudio.v86off");
-    const trusted = [...prepared.daemons, prepared.lockdown, library, platform_helper].filter(Boolean).flatMap(cdhashes);
+    const trusted = [...prepared.daemons, prepared.lockdown, library, platform_helper, ...(prepared.install_trusted || [])].filter(Boolean).flatMap(cdhashes);
     const tree = dt_parse(files.tree), defaults = dt_find(tree, "/defaults");
     if(!defaults) throw new Error("Missing iPhone 4s device defaults");
     dt_set(defaults, "no-effaceable-storage", new Uint8Array(0));
     files.tree = dt_serialize(tree);
-    write_ios_media_header(boot, profile, { kernel: n94_trust_kernel(files.kernel, trusted, profile.build), tree: files.tree,
-        ...(files.logo ? { logo: files.logo } : {}) });
+    const kernel = n94_trust_kernel(files.kernel, trusted, profile.build);
+    const install = components ? initial_install_state(kernel, true, profile) : null;
+    const inputs = { kernel, tree: files.tree, ...(files.logo ? { logo: files.logo } : {}), ...(library ? { library } : {}) };
+    if(install) await write_ios_install_boot(boot, profile, { ...inputs, install });
+    else write_ios_media_header(boot, profile, inputs);
     const data_files = [
         ...(!ios9 ? [{ path: "/keybags/systembag.kb", bytes: systembag("N94", false), dir_mode: 0o700, mode: 0o600 }] : []),
         offline_setup_file(ios9 ? 10 : 3), offline_radio_file(!cellular),
@@ -199,6 +210,13 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
     ];
     if(library && !ios9) data_files.push({ path: "/v86/libv86gles.dylib", bytes: library, dir_mode: 0o755, mode: 0o755 });
     if(cellular) data_files.push(cellular_roaming_file(), cellular_apn_file());
+    if(install)
+    {
+        for(const path of ["/mobile/Library/Logs/.v86", "/mobile/Library/Logs/MobileInstallation/.v86"])
+            data_files.push({ path, bytes: new Uint8Array(0), dir_mode: 0o755, mode: 0o644, uid: 501, gid: 501 });
+        data_files.push({ path: "/v86/install-token", bytes: Uint8Array.from(install.token.match(/../g), h => parseInt(h, 16)), dir_mode: 0o755, mode: 0o600 });
+        data_files.push({ path: "/v86/install-trust.bin", bytes: install_allowlist(install), dir_mode: 0o755, mode: 0o644 });
+    }
     const system = prepared.volume;
     const source = n94_volume_source(system, system.block_size * system.total_blocks, data_files, progress, ios9);
     progress("Preparing iPhone 4s storage", 0, 1);

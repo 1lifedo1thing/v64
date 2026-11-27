@@ -17,10 +17,14 @@ static CFMutableDictionaryRef user_options(void)
 
 int app_native_load(void)
 {
+#ifdef V86_NATIVE_IOS9
+    return ios9_load_installer();
+#else
     void *mi=dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation",1);
     native_install=mi?(install_fn)dlsym(mi,"MobileInstallationInstall"):0;
     native_lookup=mi?(lookup_fn)dlsym(mi,"MobileInstallationLookup"):0;
     return (native_install && native_lookup) || ios9_load_installer();
+#endif
 }
 int app_native_ready(void)
 {

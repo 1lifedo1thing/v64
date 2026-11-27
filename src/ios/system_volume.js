@@ -555,6 +555,21 @@ export async function prepare_system_mounts(volume, write, compress = deflate, d
         "Patched fstab could not be read back");
 }
 
+export async function prepare_install_components(volume, write, components, compress = deflate, build = "10B329")
+{
+    check_install_components(components);
+    const trusted = [];
+    for(const [path, bytes] of [[INSTALL_AGENT, components.agent], [INSTALL_BOOTSTRAP, components.bootstrap], [INSTALL_POLICY, components.policy]])
+    {
+        await install_system_file(volume, write, path, bytes, 0o755);
+        trusted.push(bytes);
+    }
+    trusted.push(await rewrite_daemon(volume, write, INSTALL_DAEMON, compress, bytes => link_install_policy(bytes, build)));
+    const lockdown = await rewrite_daemon(volume, write, LOCKDOWN_DAEMON, compress, bytes => link_guest_gles(bytes, INSTALL_BOOTSTRAP));
+    trusted.push(lockdown);
+    return { lockdown, trusted };
+}
+
 export async function prepare_system_volume(read, write, graphics, compress = deflate, offline = false, library = null, components = null, data_protection = true)
 {
     const volume = await new HFSPlus(read).open(), daemons = [];
@@ -571,15 +586,8 @@ export async function prepare_system_volume(read, write, graphics, compress = de
     const install_trusted = [];
     if(components)
     {
-        check_install_components(components);
-        for(const [path, bytes] of [[INSTALL_AGENT, components.agent], [INSTALL_BOOTSTRAP, components.bootstrap], [INSTALL_POLICY, components.policy]])
-        {
-            await install_system_file(volume, write, path, bytes, 0o755);
-            install_trusted.push(bytes);
-        }
-        install_trusted.push(await rewrite_daemon(volume, write, INSTALL_DAEMON, compress, link_install_policy));
-        lockdown = await rewrite_daemon(volume, write, LOCKDOWN_DAEMON, compress, bytes => link_guest_gles(bytes, INSTALL_BOOTSTRAP));
-        install_trusted.push(lockdown);
+        const prepared = await prepare_install_components(volume, write, components, compress);
+        lockdown = prepared.lockdown; install_trusted.push(...prepared.trusted);
     }
     return { volume, daemons, lockdown, install_trusted };
 }

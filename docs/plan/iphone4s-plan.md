@@ -674,3 +674,15 @@ BCM4330 复位由原版设备树的 PMU GPIO 10 控制。D1881 `0x6b` 的 0、2 
 本地证据在 `build/iphone4s/s4-ios6-no-bt-cold-20261128/`：`s4-ios6-platform-display-off.png`、`s4-ios6-platform-display-wake.png`、`s4-ios6-platform-safari-example-3g.png`、`s4-platform-network-cdp.json`、`s4-platform-wisp.json`、`s4-platform-audio-cdp.json`、`s4-platform-shutdown.json` 与 `s4-ios6-platform-second-cold-lock.png`。文件名包含未通过的前期无蓝牙睡眠对照，最终结论仅采用上述平台策略轮。旧音频 VM `6611cbc1-9833-4d08-a9cb-918424b42994` 及其两块盘已在新轮通过声音、联网、唤醒和关机后删除；保留当前配套 boot 与 NAND。第二次冷启动的蜂窝重连和其余 S4–S6 仍需独立验收。
 
 本轮缺少固件准备的弃用 VM `818aec62-caaa-48f4-a55b-401fb271473f` 及其两个镜像和 JSON 记录已删除，见 `cleanup-no-firmware-pair.json`。当前测试复用保留的 NAND，未为每次冷启动复制镜像。
+
+### 2026-11-28：N94 本地安装、原生关机与存档回读
+
+N94 安装服务现按型号和 build 选择原生助手、内核代码摘要表及运行时发布地址。6.1.3 与 9.3.6 均保留原版安装器；本地代码先核对签名页，再进入 libmis 的原生 ad-hoc 验证。N94 引导介质的保留区改为两份 16 MiB 提交区，精确压缩内核以容纳 13G37；先刷新 NAND 和新一代载荷，最后提交头部并读回核验，再恢复执行。旧 N90 元数据和原有 N94 非安装介质继续可读。损坏载荷、损坏提交头和模拟断电均回退到前一代。
+
+正式向导从原始 10B329 IPSW 新建 VM `843e56c3-cfe1-4894-8d04-33679ecb94bb`。原版安装器注册自编 ARMv7 `org.v86.InstallTest` 1.0，持久化提交从 generation 1 到 3。客体按钮将计数从 0 保存为 1；之后用原版电源菜单滑动关机，到达 S5、无 panic，销毁 CPU 和内存。同盘由正式控制台重新冷启动后查询仍为 1.0；前台画面显示 `1 taps`，Home、翻页并从图标重开后仍显示 1。证据在 `build/iphone4s/s5-ios6-create-20261128/` 的 `s5-install-test-native-receipt.json`、`s5-install-test-native-shutdown.json`、`s5-console-cold-native-counter-readback.png`、`s5-console-cold-icon-relaunch.png` 和 `s5-install-test-cold-acceptance.json`。
+
+13G37 原生 libmis 对批准的本地 ad-hoc 包返回 0，随后 `MICodeSigningVerifier` 因没有签名者证书而报 `Failed to extract signer identity`。对应版本现只为此种无证书情况提供明确的 `v86 local ad-hoc` 描述；有证书时保留原有解析、摘要及错误返回。修改前核对完整原版 installd SHA-256。真实 Thumb 执行检查覆盖三个加载偏移及有、无证书两条路径。在独立诊断进程中验证该改动后，原生 installd 已注册测试应用，提交到 generation 9；诊断修改随后恢复。证据为 `s5-ios9-native-install-logs.txt`、`s5-ios9-native-installer-diagnostic-receipt.json` 与 `s5-ios9-installer-route-restored.json`。该诊断盘首次迁移仍等待照片库服务，未到达锁屏，未算作 iOS 9 的完整 S5 通过；弃用盘已删除。
+
+随后由正式向导重新导入原始 13G37，生成 VM `8b796b31-7430-4292-bf83-79be78f68f5d`。静态准备的原生安装器注册 `org.v86.InstallTest` 1.0，持久化提交到 generation 3；没有运行时指令修改。证据为 `s5-ios9-static-native-install-receipt.json`。iOS 9 的图标启动和保存、关机、冷启动回读仍待验收。共用代码另用原始 N90 10B329 完整新建对照 VM，已确认锁屏、滑动解锁、完整 SpringBoard，以及原生安装测试应用并打开计数器；证据在 `build/iphone4s/s6-n90-create-20261128/` 的 `s6-n90-native-springboard-reference.png`、`s5-n90-native-installed-counter-regression.png` 与 `s5-n90-native-install-regression.json`。
+
+以上仅完成 iOS 6 自编应用的保存和冷启动回读，以及 iOS 9 原生安装失败原因的定位与修复验证。《Dungeon Hunter 3》、2D 游戏、完整 S4 合成与交互、双版本 3G 和 S6 性能比较仍须分别验收。替代轮通过后，旧平台策略 VM `87466fda-d6e2-45ae-bb4d-b98799528a74` 的配套盘已清理；保留小型截图、串口与回执，不复制整盘做重复冷启动。

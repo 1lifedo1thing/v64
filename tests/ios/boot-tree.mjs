@@ -77,7 +77,7 @@ assert.deepEqual(dt_property(dt_find(handoff(2, 0, calibration), "/arm-io/i2c2/a
     "accel-sensitivity-calibration").value, calibration);
 console.log("PASS: N90 Retina scale, panel, SPI clocks and sensor calibration fill zero placeholders and preserve configured values");
 
-function n94_calibration(input, ramdisk = null, gles = false, product_id = new Uint8Array(20), cellular = false, mac = new Uint8Array(6))
+function n94_calibration(input, ramdisk = null, gles = false, product_id = new Uint8Array(20), cellular = false, mac = new Uint8Array(6), install = null)
 {
     const tree = node("device-tree", { compatible: ascii("N94AP\0iPhone4,1") }, [
         node("chosen", {}, [node("memory-map")]), node("cpus", {}, [node("cpu0"), node("cpu1")]),
@@ -93,10 +93,21 @@ function n94_calibration(input, ramdisk = null, gles = false, product_id = new U
             node("gyro", { "gyro-sensitivity-calibration": input })])]),
     ]);
     const ram = new Uint8Array(4 << 20);
-    const { r0 } = load_n94_kernel(ram, kernel, dt_serialize(tree), ramdisk, undefined, false, false, gles, false, cellular);
+    const handoff = load_n94_kernel(ram, kernel, dt_serialize(tree), ramdisk, undefined, false, false, gles, false, cellular, install);
+    const { r0, install_arena: arena } = handoff;
     const args = r0 - N94_RAM_BASE, view = new DataView(ram.buffer);
     const start = view.getUint32(args + 0x30, true) - 0x80000000, length = view.getUint32(args + 0x34, true);
     const loaded = dt_parse(ram.subarray(start, start + length));
+    if(install)
+    {
+        assert.deepEqual(dt_cells(dt_property(dt_find(loaded, "/chosen"), "v86,install-service").value), [1]);
+        assert.equal(arena.physical, r0 + 4096); assert.equal(arena.virtual, arena.physical);
+        assert.equal(arena.head, install.build === "13G37" ? 0x807801E0 : 0x804F0120);
+        assert.ok(arena.physical + arena.size <= N94_RAM_BASE + handoff.length);
+        assert.equal(view.getUint32(args + 0x10, true), N94_RAM_BASE + handoff.length);
+        assert.ok(ram.subarray(arena.physical - N94_RAM_BASE, arena.physical - N94_RAM_BASE + arena.size).every(b => b === 0));
+    }
+    else assert.equal(arena, null);
     if(ramdisk)
     {
         assert.equal(dt_find(loaded, "/arm-io/usb-complex"), null);
@@ -147,6 +158,8 @@ assert.deepEqual(n94_calibration(calibration, Uint8Array.of(1)), calibration);
 assert.deepEqual(n94_calibration(calibration, null, true), calibration);
 assert.deepEqual(n94_calibration(calibration, null, false, new Uint8Array(20), true), calibration);
 assert.deepEqual(n94_calibration(calibration, null, false, new Uint8Array(20), false, supplied_mac), calibration);
+for(const build of ["10B329", "13G37"])
+    assert.deepEqual(n94_calibration(calibration, null, false, new Uint8Array(20), false, supplied_mac, { model: "iPhone4,1", build }), calibration);
 assert.deepEqual(n94_calibration(calibration, null, false,
     Uint8Array.from(Buffer.from("0fcf79c01fe53f899ce1e75f814fa2e5eb4a85cd", "hex"))), calibration);
 console.log("PASS: N94 system boots expose native baseband controls and preserve configured sensor calibration");

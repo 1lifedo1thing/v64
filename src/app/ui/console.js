@@ -747,7 +747,7 @@ function console_ui(layout, emulator, ctx)
         set_zoom_to_fit(true);
     });
 
-    const ipa_installer = ios ? new IOSInstallController(emulator, { graphics: !!options.gles_backdoor, inspect_only: !n90,
+    const ipa_installer = ios ? new IOSInstallController(emulator, { graphics: !!options.gles_backdoor,
         target: { model: ios.model, build: ios.build }, storage_key: ctx.config?.id || location.href }) : null;
     const phone_ready = () => running && !powered_off;
     const phone_touch = (x, y, down) => emulator.symbian_set_touch(x, y, down);
@@ -1477,7 +1477,7 @@ function console_ui(layout, emulator, ctx)
         })(),
         h("button#iphone_rotate", { type: "button", onclick: () => orient(/** @type {0 | 90 | 180 | 270} */ ((iphone_angle + 90) % 360)) }, "Rotate"),
         ipa_installer ? h("button#iphone_install_ipa", { type: "button", onclick: () => show_ios_install(ipa_installer, ctx.name) },
-            n90 ? "Install IPA…" : "Check IPA…") : null,
+            "Install IPA…") : null,
     ] : [];
     if(ios)
     {

@@ -8,6 +8,7 @@ if(process.argv.length>(release?3:2)) throw Error("usage: install-assets.mjs [--
 const root=path.resolve(import.meta.dirname,"../.."),directory=path.join(root,"bios/ios-install"),build=path.join(root,"build/ios-install-fixtures");
 const names={agent:"v86-app-agent",bootstrap:"libv86appbootstrap.dylib",policy:"libv86install.dylib",restore:"v86-n94-restore",
     restore9:"v86-n94-restore-ios9",data9:"v86-n94-data-ios9",platform9:"v86-n94-platform-ios9",platform6:"v86-n94-platform-ios6"};
+names.agent9="v86-app-agent-ios9";names.policy9="libv86install-ios9.dylib";
 const sources=["ios-api.h","app-native.h","app-native-ios9.h","app-code-hash.h","app-agent.c","app-agent.entitlements.plist","app-service.c","app-bootstrap.c","install-policy.c","build-apps.sh"];
 sources.push("recovery-shell.c","n94-storage.h","n94-install-data.h","build-shell.sh","n94-platform.c");
 const hash=b=>createHash("sha256").update(b).digest("hex");
@@ -15,6 +16,7 @@ const input=Object.fromEntries(sources.map(n=>["tools/ios/guest/"+n,hash(fs.read
 if(release){
     const components=Object.fromEntries(Object.entries(names).map(([key,name])=>[key,new Uint8Array(fs.readFileSync(path.join(build,name)))]));
     check_install_components(components);fs.mkdirSync(directory,{recursive:true});
+    check_install_components({agent:components.agent9,policy:components.policy9,bootstrap:components.bootstrap});
     for(const [key,name] of Object.entries(names))fs.writeFileSync(path.join(directory,name),components[key]);
     fs.writeFileSync(path.join(directory,"manifest.json"),JSON.stringify({format:"v86-ios-install-assets",version:1,build:"10B329",protocol:1,
         sources:input,files:Object.fromEntries(Object.entries(names).map(([key,name])=>[name,hash(components[key])]))},null,2)+"\n");
@@ -25,6 +27,7 @@ if(release){
     for(const [name,digest] of Object.entries(input)) if(manifest.sources[name]!==digest) throw Error("iPhone helper sources changed: rebuild with make ios-install-assets-refresh on macOS");
     const components=Object.fromEntries(Object.entries(names).map(([key,name])=>[key,new Uint8Array(fs.readFileSync(path.join(directory,name)))]));
     check_install_components(components);fs.mkdirSync(build,{recursive:true});
+    check_install_components({agent:components.agent9,policy:components.policy9,bootstrap:components.bootstrap});
     for(const [key,name] of Object.entries(names)){
         if(hash(components[key])!==manifest.files[name]) throw Error("Corrupt iPhone helper asset: "+name);
         fs.writeFileSync(path.join(build,name),components[key]);

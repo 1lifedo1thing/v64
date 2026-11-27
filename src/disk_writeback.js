@@ -587,6 +587,7 @@ export function disk_buffers(cpu)
     if(fdc && fdc.drives) fdc.drives.forEach((drive, i) => add(i ? "fdb" : "fda", drive.buffer));
     // (the UEFI firmware's variable store, src/pflash.js; the TPM's state, src/tpm/store.js)
     if(cpu.devices?.apple_nand) add("ios_nand", cpu.devices.apple_nand.buffer);
+    if(cpu.ios_boot_media) add("ios_boot_media", cpu.ios_boot_media);
     if(cpu.devices?.syborg)
     {
         add("symbian_nvmemory", cpu.devices.syborg.nvmemory);
