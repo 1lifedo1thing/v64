@@ -16,6 +16,17 @@ assert.deepEqual([i2c.read(4), i2c.read(4), i2c.read(4)], [0x42, 0xA6, 0x30]);
 codec.write(1, 0); assert.equal(codec.read(1), 0x42, "identification is a hardware input");
 codec.write(0x22, 0x35); const saved = codec.get_state(); codec.reset(); codec.set_state(saved);
 assert.equal(codec.read(0x22), 0x35);
+codec.write(0x62, 0xff);
+assert.equal(codec.read(0x62), 0, "power completion is a hardware status, not a writable control");
+codec.write(6, 0x1f);
+assert.equal(codec.read(0x62), 0x80, "native all-power-down request completes before clocks stop");
+assert.equal(codec.read(0xe2), 0x80, "iOS 6 auto-increment MAP addresses the same status register");
+codec.write(0xa2, 0x41);
+assert.equal(codec.read(0x22), 0x41, "MAP auto-increment does not select a second register bank");
+const powered_down = codec.get_state(); codec.reset(); codec.set_state(powered_down);
+assert.equal(codec.read(0x62), 0x80, "snapshot retains the codec power state");
+codec.write(6, 0x1e);
+assert.equal(codec.read(0x62), 0, "powering up clears the completion state");
 for(const [reg, value] of [[2, 0x40], [3, 0x08], [12, 0]])
 {
     for(const word of [0x176, reg, 0x200 | value]) i2c.write(0, word);

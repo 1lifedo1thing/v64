@@ -42,8 +42,22 @@ export class AppleCS42L63
 {
     constructor() { this.regs = new Uint8Array(256); this.reset(); }
     reset() { this.regs.fill(0); this.regs.set([0x42, 0xa6, 0x30], 1); }
-    read(reg) { return this.regs[reg] || 0; }
-    write(reg, value) { if(reg === 0 || reg > 3 && reg < 256) this.regs[reg] = value; }
+    read(reg)
+    {
+        // Bit 7 is the I2C MAP auto-increment flag, not a register bank.
+        // 10B329 addresses the same shutdown status as 0xe2.
+        reg &= 0x7f;
+        // The native codec shutdown sets POWER_CTL1.PDN_ALL, then polls
+        // status 0x62 bit 7 before stopping its clocks. The disconnected
+        // analog outputs finish powering down synchronously in this model.
+        if(reg === 0x62) return this.regs[6] & 1 ? 0x80 : 0;
+        return this.regs[reg] || 0;
+    }
+    write(reg, value)
+    {
+        reg &= 0x7f;
+        if(reg !== 0x62 && (reg === 0 || reg > 3 && reg < 256)) this.regs[reg] = value;
+    }
     get_state() { return [this.regs.slice()]; }
     set_state(state) { this.reset(); if(state) this.regs.set(state[0]); }
 }

@@ -638,3 +638,13 @@ AE2 仅处理已观测的 nop、休眠、恢复等控制消息，不执行其固
 最终通过真实向导从原版 IPSW 新建 VM `f574617b-c326-4ca6-9707-0cb4c17625b7`。首次启动的语音包错误为零，迁移进程退出后界面仍停在 Apple 标志；本次没有把首次即达锁屏记为通过。停止该运行后，从同一保存的 NAND 再次普通冷启动，完整原版锁屏显示时钟、日期、状态栏和滑动解锁。没有初始快照或运行时客体代码、时钟覆盖。原版 powerd 初始化平台库，将 SleepDisabled 设为 true，API 返回 `0`；电源键熄屏 95,326 ms 后，Home 键恢复同一原版锁屏，两次画面的时钟从 7:38 正常推进到 7:40，无内核 panic。首轮仍有 AuthKit 与照片流插件的压缩读取警告，未认定系统全部压缩读取问题已解决。
 
 本地证据在 `build/iphone4s/create-ios9-platform-20261127/`：`creation-sequence.json` 明确记录第二次冷启动及第一次停止方式；`display-wake.json`、`ios9-lock-before-sleep.png`、`ios9-lock-after-wake.png`、`acceptance.json` 和 `lock-screen.png` 对应本轮真实画面与原生输入。浏览器创建验收返回 PASS。只保留 boot `3cb0dbae-0632-4c45-b05f-8ccf6276a198` 与 NAND `c7b0f00e-058f-4c91-b91e-4bc230d2aaf0`，失败及弃用的本轮 VM/镜像已删除。`make app`、`make app-check`、`make ios-tests`、24 项 VM 配置检查和创建向导浏览器测试通过；恢复协议与 HFS 准备用例共 10 项通过。S4 的完整交互、两版 3G、S5 安装/存档、S6 性能尚未以该锁屏结果代替验收，首次迁移到界面的交接和重复 RSA 密钥生成也继续跟踪。
+
+### 2026-11-28：S4 原生交互与音频、WLAN 电源握手
+
+保留的 13G37 NAND 在普通 rate=1 冷启动后，原生输入已完成锁屏解锁、SpringBoard 两页切换、打开设置和飞行模式切换。电源键熄屏、间隔 60,824 ms 后 Home 唤醒回到原版锁屏。操作和画面在 `build/iphone4s/s4-ios9-20261127/`，`native-ui.json` 只记录观察值，不凭像素变化自动判 PASS。主屏应用标签仍有缺字；从设置按 Home 返回桌面、完整 GLES/IOSurface 生命周期和两版新建镜像 3G 仍须继续验收。
+
+原生滑动关机曾在 `AppleCS42L63Audio` 的电源回调超时，并触发 `Halt/Restart Timed Out`。原版驱动先设置寄存器 6 的全局断电位，再轮询状态寄存器 `0x62` 的最高位。I2C MAP 的最高位用于自动递增，`0xe2` 也应访问同一状态；原模型既没有状态完成输入，也将该地址当成另一寄存器。补齐地址映射和电源完成状态，保持身份和状态寄存器只读。普通控制、重新上电、快照及原生 FIFO 读取用例通过。
+
+完整修复后的同盘 13G37 原生关机报告 userspace teardown 3693 ms、`standbyok 1`，正式控制台显示 `Powered off. Power on again`，运行停止并释放 CPU Worker，无 panic。证据在 `build/iphone4s/s4-ios9-codec-20261128/` 的 `s4-native-shutdown-map-console.json`、`s4-native-shutdown-map-serial.txt` 与 `s4-native-shutdown-console.png`。早期观察器误用了 `acpi-power-off` 事件名，最终结论依据正式控制台的原生 S5 检查和实际关闭状态，已在记录中注明。该结果不代替 S5 应用存档验收。
+
+BCM4330 复位由原版设备树的 PMU GPIO 10 控制。D1881 `0x6b` 的 0、2 写入现传到 WLAN 复位脚，断开 HSIC、清除固件并等待复位释放及 HOST_READY，快照保留待复位状态。新建 10B329 对照的原版 watchdog 现可重新上传固件并报告 `Succeeded`，不再持续把仍运行的固件当作下载 ROM。无线电依旧没有 AP 或宿主 Wi-Fi 数据路径。基带还补上板上电时的启动延迟；13G37 不必先由 AP 拉低复位脚才会出现 RESET_DETECT。USB 枚举和 3G 数据仍需单独证明。

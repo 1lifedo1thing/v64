@@ -294,12 +294,13 @@ const D1881_RTC = 0x5D;
 
 export class AppleD1881
 {
-    constructor(power_off = null, clock = null, interrupt = null)
+    constructor(power_off = null, clock = null, interrupt = null, wlan_reset = null)
     {
         this.regs = new Uint8Array(256);
         this.power_off = power_off;
         this.clock = clock;
         this.interrupt = interrupt;
+        this.wlan_reset = wlan_reset;
         this.rtc_seconds = 0;
         this.adc_deadline = null;
     }
@@ -320,6 +321,9 @@ export class AppleD1881
         const previous = this.regs[reg];
         const unmask_can_assert = reg === D1881_MASK_B && this.irq_pin_level();
         this.regs[reg] = value;
+        // N94's function-device_reset selects D1881 GPIO 10. The stock
+        // driver writes 0 then 2 to its 0x6b control to reset BCM4330.
+        if(reg === 0x6B) this.wlan_reset?.(!!(value & 2));
         if(unmask_can_assert && !this.irq_pin_level()) this.interrupt?.();
         if(reg === D1881_ADC_CONTROL && (value & D1881_ADC_START) && !(previous & D1881_ADC_START))
         {

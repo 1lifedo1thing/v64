@@ -3,6 +3,7 @@ import { N94WLAN, N94_WLAN_MAC } from "../../src/apple/n94_wlan.js";
 import { N94USBHost } from "../../src/apple/n94_usb_host.js";
 import { N90SDIO, N90_WLAN_MAC } from "../../src/apple/n90_sdio.js";
 import { USB_NAK, USB_STALL } from "../../src/usb/usb.js";
+import { AppleD1881 } from "../../src/apple/i2c.js";
 
 const words = (...values) => {
     const b = new Uint8Array(values.length * 4), v = new DataView(b.buffer);
@@ -93,7 +94,7 @@ assert.deepEqual(messages, []);
 const cellular = new N94USBHost(cpu, { set_line() {} }, bus, gpio);
 gpio.outputs.get(47)(); cellular.timer(1);
 assert.deepEqual(subscriptions, ["net0-receive"]); // modem owns the sole network subscription
-gpio.pins[56] = 1; gpio.outputs.get(56)(); cellular.timer(1);
+gpio.pins[56] = 1; gpio.outputs.get(56)(); cellular.timer(131);
 assert.equal(cellular.controller.devices[1], cellular.baseband);
 assert.equal(cellular.controller.devices[2], cellular.wlan);
 let boardTime = 0;
@@ -107,6 +108,21 @@ pendingHost.timer(51); assert.equal(pendingHost.controller.devices[2], pendingHo
 readyGPIO.pins[47] = 0; readyGPIO.outputs.get(47)(); pendingHost.timer(51);
 assert.equal(pendingHost.controller.devices[2], null);
 assert.equal(readyGPIO.inputs.get(31)(), false);
+readyGPIO.pins[47] = 1; readyGPIO.outputs.get(47)(); pendingHost.timer(52);
+assert.equal(pendingHost.controller.devices[2], pendingHost.wlan);
+pendingHost.wlan.running = true;
+const pmu = new AppleD1881(null, readyGPIO.clock, null, released => pendingHost.set_wlan_reset(released));
+pmu.write(0x6b, 0);
+assert.equal(pendingHost.controller.devices[2], null, "PMU GPIO 10 disconnects the reset WLAN card");
+assert.equal(pendingHost.wlan.running, false, "reset returns firmware to the download ROM");
+assert.equal(readyGPIO.inputs.get(31)(), false);
+const inReset = pendingHost.get_state(); pendingHost.reset(); pendingHost.set_state(inReset);
+pendingHost.timer(100);
+assert.equal(pendingHost.controller.devices[2], null, "snapshot does not release physical reset");
+boardTime = 100; pmu.write(0x6b, 2);
+pendingHost.timer(100.5); assert.equal(pendingHost.controller.devices[2], null);
+pendingHost.timer(101); assert.equal(pendingHost.controller.devices[2], pendingHost.wlan);
+assert.equal(word(pendingHost.wlan.class_request({ type: 0xc1, request: 5, value: 1, index: 0 }, null)), 0x4330);
 console.log("PASS: N94 WLAN is present without 3G and shares HSIC with the modem without claiming its network bus");
 
 let completion = false, cardIRQ = false, dmaBuffer = null, dmaDirection;

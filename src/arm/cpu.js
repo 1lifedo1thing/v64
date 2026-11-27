@@ -380,7 +380,7 @@ A64CPU.prototype.init = function(settings, device_bus)
         // idle SDA/SCL levels in GPIO before queuing commands.
         for(const pin of [160, 161, 170, 171, 172, 173]) gpio.inputs.set(pin, () => true);
         const pmu = this.devices.apple_d1881 = new AppleD1881(() => this.wm.exports["a64_request_power_off"](),
-            this.clock, () => gpio.pulse(13));
+            this.clock, () => gpio.pulse(13), released => this.devices.apple_n94_usb_host?.set_wlan_reset(released));
         gpio.inputs.set(13, () => pmu.irq_pin_level());
         const compass = this.devices.apple_compass = new AppleAK8975B(() => gpio.pulse(34), () => this.clock.now());
         // N94's mounting matrix maps sensor +Y to portrait gravity (N90 uses +X).

@@ -26,11 +26,14 @@ export class N94USBHost
         this.ehci_irq_at = Infinity;
         this.baseband_booted = false;
         this.baseband_reset_asserted = false;
-        this.baseband_boot_at = Infinity;
+        // A modem released at board power-on also boots without the AP
+        // first asserting RESET_BB_PMU_L (the 13G37 bring-up path).
+        this.baseband_boot_at = cellular ? gpio.clock.now() + BASEBAND_BOOT_MS : Infinity;
         this.baseband_ready = true;
         this.baseband_ready_at = Infinity;
         this.wlan_ready = true;
         this.wlan_ready_at = Infinity;
+        this.wlan_reset_asserted = false;
         this.phy = new AppleRegisterWindow(cpu, "n94-usb-phy", 0x36000000, 0x1000);
         this.complex = new AppleRegisterWindow(cpu, "n94-usb-complex", 0x3F108000, 0x1000);
         this.hsic = new AppleRegisterWindow(cpu, "n94-usb-hsic", 0x36700000, 0x1000);
@@ -75,7 +78,7 @@ export class N94USBHost
     timer(now)
     {
         const baseband_delay = this.baseband_timer(now);
-        if(now >= this.wlan_ready_at)
+        if(!this.wlan_reset_asserted && now >= this.wlan_ready_at)
         {
             this.wlan_ready_at = Infinity;
             const ready = !!(this.gpio.pins[WLAN_HOST_READY] & 1);
@@ -92,6 +95,24 @@ export class N94USBHost
             this.interrupt.set_line(EHCI_IRQ, true);
         }
         return Math.min(controller_delay, baseband_delay, this.ehci_irq_at - now, this.wlan_ready_at - now);
+    }
+
+    set_wlan_reset(released)
+    {
+        this.wlan_reset_asserted = !released;
+        if(released)
+        {
+            this.wlan_ready_at = this.gpio.clock.now() + 1;
+            return;
+        }
+        this.wlan_ready_at = Infinity;
+        this.controller.attach(2, null);
+        this.wlan.power_cycle();
+        if(this.wlan_ready)
+        {
+            this.wlan_ready = false;
+            this.gpio.pulse(WLAN_DEVICE_READY);
+        }
     }
 
     baseband_timer(now)
@@ -160,11 +181,12 @@ export class N94USBHost
         this.hsic.reset();
         this.baseband_booted = false;
         this.baseband_reset_asserted = false;
-        this.baseband_boot_at = Infinity;
+        this.baseband_boot_at = this.baseband ? this.gpio.clock.now() + BASEBAND_BOOT_MS : Infinity;
         this.baseband_ready = true;
         this.baseband_ready_at = Infinity;
         this.wlan_ready = true;
         this.wlan_ready_at = Infinity;
+        this.wlan_reset_asserted = false;
         this.controller.attach(BASEBAND_PORT, null);
         this.controller.attach(2, null);
         this.baseband?.power_cycle();
@@ -183,7 +205,7 @@ export class N94USBHost
             Number.isFinite(this.baseband_boot_at) ? this.baseband_boot_at - now : null,
             Number.isFinite(this.ehci_irq_at) ? this.ehci_irq_at - now : null,
             this.wlan_ready, Number.isFinite(this.wlan_ready_at) ? this.wlan_ready_at - now : null,
-            !!this.controller.devices[2]];
+            !!this.controller.devices[2], this.wlan_reset_asserted];
     }
 
     set_state(state)
@@ -207,6 +229,7 @@ export class N94USBHost
         this.ehci_irq_at = state[12] == null ? Infinity : this.gpio.clock.now() + state[12];
         this.wlan_ready = state[13] ?? true;
         this.wlan_ready_at = state[14] == null ? Infinity : this.gpio.clock.now() + state[14];
+        this.wlan_reset_asserted = state[17] ?? false;
         this.interrupt.set_line(EHCI_IRQ, this.controller.irq_level && state[12] == null);
     }
 }
