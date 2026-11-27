@@ -648,3 +648,19 @@ AE2 仅处理已观测的 nop、休眠、恢复等控制消息，不执行其固
 完整修复后的同盘 13G37 原生关机报告 userspace teardown 3693 ms、`standbyok 1`，正式控制台显示 `Powered off. Power on again`，运行停止并释放 CPU Worker，无 panic。证据在 `build/iphone4s/s4-ios9-codec-20261128/` 的 `s4-native-shutdown-map-console.json`、`s4-native-shutdown-map-serial.txt` 与 `s4-native-shutdown-console.png`。早期观察器误用了 `acpi-power-off` 事件名，最终结论依据正式控制台的原生 S5 检查和实际关闭状态，已在记录中注明。该结果不代替 S5 应用存档验收。
 
 BCM4330 复位由原版设备树的 PMU GPIO 10 控制。D1881 `0x6b` 的 0、2 写入现传到 WLAN 复位脚，断开 HSIC、清除固件并等待复位释放及 HOST_READY，快照保留待复位状态。新建 10B329 对照的原版 watchdog 现可重新上传固件并报告 `Succeeded`，不再持续把仍运行的固件当作下载 ROM。无线电依旧没有 AP 或宿主 Wi-Fi 数据路径。基带还补上板上电时的启动延迟；13G37 不必先由 AP 拉低复位脚才会出现 RESET_DETECT。USB 枚举和 3G 数据仍需单独证明。
+
+### 2026-11-28：新建 NAND 的 Trek 固件和 iOS 6 Safari 3G
+
+新建流程原先未建立 CommCenter 查找的 Trek 目录。两版准备现从系统卷自身读取 `Trek.Release.bbfw`，核对完整 SHA-256，验证六个组件的 ZIP 长度和 CRC，然后在私有系统覆盖层建立原版加载器使用的路径。通用原包保持原字节，未生成设备个性化票据；iOS 6 和 iOS 9 的原包摘要分别为 `c9e5f2bd91b9e8563eda2fd861788a1c24a6c41de23328cb52159e83a59504ed`、`1946a09e04d2e1baddc4475a31ba95a01574a5b6fa8a2b81e9d4cbd2846ba5bc`。组件直接存放在 System，Data 格式化不会清除链接目标。
+
+建立该目录还需要拆分已满的 HFSX 中间叶。新增有界拆分要求现有父索引有空间、头节点位图有空闲节点；更新两侧兄弟链接、父索引分隔键和位图，保留既有右边缘追加。合成用例重开卷后逐项核对旧文件、新文件、目录排序、双向叶链与记录计数。两版原始系统卷均在内存覆盖层中完成固件准备及全文件读回，原介质未改写。
+
+已验证的四处 10B329 普通数据检查接入 `cellular=true` 的 N94 创建流程，产物与此前 Safari 通过盘的 CommCenter 逐字节相同。只处理普通数据用途，其余用途调用原谓词；没有添加 Apple 激活记录、设备身份或证书。168 个实际 Thumb 执行用例在三组 ASLR 地址验证参数、SP、LR 和非普通用途分支。
+
+通过真实向导从原版 IPSW 新建 VM `e422457c-f192-4bdf-8cf0-dadd8804d959`，boot `f5506f94-f890-43d4-b221-e0e611985356`、NAND `33d33692-3233-4cc1-8f3a-e086449b7a74`。原版 Safari 经屏幕键盘输入 `example.org`，客体时间 675.680 秒发送 DNS，676.054 秒收到回答，676.213 秒发出带 `Mobile/10B329 Safari/8536.25` 的 `GET /`，676.411 秒收到 HTTP 200。原版正文完整显示，状态栏为 3G，WLAN 开启但未关联。实际 Wisp 连接与输入记录在同轮保存，未使用前台 PDP 断言应用。
+
+证据在 `build/iphone4s/s4-ios6-20261128/`：`s4-ios6-safari-acceptance.json`、`s4-ios6-native-network.json`、`s4-ios6-touch-events.json`、`s4-ios6-wisp.json` 和 `s4-ios6-safari-example-org-3g.png`。本项是 HTTP 验收，不代表 Safari HTTPS 已通过。网页验收后约 800 秒的自动睡眠另触发 `CDMA: ... 8000 active when sleeping`，因此未把整机稳定性或睡眠验收记为通过；通道 15 已定位到未连接蓝牙的 UART3，继续同盘修复复测。
+
+同样通过真实向导新建的 13G37 VM `2e9d2745-5ab8-4f24-b96e-ca3b1c27b18f` 已通过原版 Sahara 加载和多组 QMI 初始化，注册在线。首次迁移后原版 UI 服务重启，首次冷启动约 976 秒观察到完整原版锁屏和 3G。证据在 `build/iphone4s/s4-ios9-firmware-20261128/first-cold-lock-observation.json`；并行诊断轮不作为 S6 正式启动基准。原版 Safari 数据会话仍未通过。
+
+本轮缺少固件准备的弃用 VM `818aec62-caaa-48f4-a55b-401fb271473f` 及其两个镜像和 JSON 记录已删除，见 `cleanup-no-firmware-pair.json`。当前测试复用保留的 NAND，未为每次冷启动复制镜像。

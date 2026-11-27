@@ -2206,6 +2206,7 @@ ios-tests:
 	node --test tests/ios/n94-assemble.mjs
 	node tests/ios/n94-restore-receive.mjs
 	node tests/ios/n94-offline.mjs
+	node tests/ios/n94-cellular.mjs
 	node tests/ios/wlan-hardware.mjs
 	node tests/ios/multitouch-device.mjs
 	node tests/ios/sensors.mjs

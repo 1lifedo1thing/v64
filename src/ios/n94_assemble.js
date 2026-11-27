@@ -8,6 +8,8 @@ import { prepare_system_volume, prepare_system_mounts, rename_system_entry, inst
 import { SHA256 } from "../image/sha256.js";
 import { check_guest_library, cdhashes, DISPLAY_DAEMONS, SYSTEM_GL_LIBRARY, LOCKDOWN_DAEMON, link_guest_gles } from "./guest_load.js";
 import { n94_offline_lockdown } from "./n94_offline.js";
+import { N94_COMMCENTER, n94_cellular_commcenter } from "./n94_cellular.js";
+import { prepare_n94_firmware } from "./n94_firmware.js";
 import { HFSPlus } from "./hfsplus.js";
 import { n94_data_source } from "./n94_data.js";
 import { n94_trust_kernel } from "./n94_trust.js";
@@ -172,6 +174,11 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
         prepared = { volume, daemons, lockdown };
     }
     else prepared = await prepare_system_volume(overlay.read, overlay.write, !!library, undefined, true, library, null, false);
+    if(cellular) await prepare_n94_firmware(prepared.volume, overlay.write, profile.build);
+    if(cellular && !ios9)
+        prepared.daemons.push(await rewrite_daemon(prepared.volume, overlay.write, N94_COMMCENTER,
+            async bytes => new Uint8Array(await new Response(new Blob([bytes]).stream()
+                .pipeThrough(new CompressionStream("deflate"))).arrayBuffer()), n94_cellular_commcenter));
     // iOS 6 uses its original HAL with the AE2 control and I2S devices.
     // Keep the iOS 9 compatibility preparation until its audio is verified.
     if(ios9) await rename_system_entry(prepared.volume, overlay.write,

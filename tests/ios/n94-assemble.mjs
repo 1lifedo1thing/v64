@@ -9,6 +9,7 @@ import { HFSPlus } from "../../src/ios/hfsplus.js";
 import { write_hfsx_data } from "../../src/ios/hfsx_data.js";
 import { install_system_file, rename_system_entry, uncompress_system_file } from "../../src/ios/system_volume.js";
 import { n94_data_source } from "../../src/ios/n94_data.js";
+import { prepare_n94_firmware } from "../../src/ios/n94_firmware.js";
 import { deflateSync } from "node:zlib";
 
 test("materializing compressed system data preserves its inode, permissions and inactive resource", async () => {
@@ -71,6 +72,49 @@ test("a packed final catalog leaf appends through the existing index and node ma
     assert.equal((await reopened.lookup("/target/newfile")).mode, 0o100755);
     assert.equal((await reopened.list((await reopened.lookup("/extra")).id)).length, 168);
     assert.deepEqual((await reopened.list((await reopened.lookup("/target")).id)).map(f => f.name), ["newfile", "seed"]);
+});
+
+test("an interior catalog split retains index lookup and both sibling links after reopening", async () => {
+    const disk = system_overlay(() => new Uint8Array(0), 0), payload = new Uint8Array([17, 42]);
+    const source = { lookup: async () => ({ type: "directory", mode: 0o40755 }), walk_tree: async () => {} };
+    const files = Array.from({ length: 170 }, (_, i) => ({ path: "/target/" + String(i).padStart(4, "0") + "x".repeat(20),
+        bytes: payload, dir_mode: 0o755, mode: 0o644 }));
+    await write_hfsx_data(source, 8 << 20, disk.write, files);
+    const v = await new HFSPlus(disk.read).open(), tree = v.catalog;
+    const header = async () => new DataView((await v.read_fork(4, tree.fork, 0, tree.node_size)).buffer);
+    const before = await header(), path = "/target/0080" + "z".repeat(100);
+    await install_system_file(v, disk.write, path, payload, 0o640);
+    const after = await header();
+    assert.ok(after.getUint32(40) < before.getUint32(40), "a free catalog node was allocated");
+    assert.equal(after.getUint32(20), before.getUint32(20) + 2);
+    const reopened = await new HFSPlus(disk.read).open();
+    for(const file of [...files, { path }])
+        assert.deepEqual(await reopened.contents(await reopened.lookup(file.path)), payload);
+    assert.equal((await reopened.lookup(path)).mode, 0o100640);
+    const actual = await reopened.list((await reopened.lookup("/target")).id);
+    assert.equal(actual.length, 171);
+    assert.deepEqual(actual.map(f => f.name), actual.map(f => f.name).sort());
+    let previous = 0, count = 0;
+    for(let n = after.getUint32(24); n;)
+    {
+        const bytes = await reopened.read_fork(4, reopened.catalog.fork, n * tree.node_size, tree.node_size), dv = new DataView(bytes.buffer);
+        assert.equal(dv.getUint32(4), previous);
+        const map = after.getUint16(tree.node_size - 6);
+        assert.ok(after.getUint8(map + (n >>> 3)) & (128 >>> (n & 7)));
+        count += dv.getUint16(10); previous = n; n = dv.getUint32(0);
+    }
+    assert.equal(previous, after.getUint32(28));
+    assert.equal(count, after.getUint32(20));
+});
+
+test("Trek firmware preparation rejects a wrong build or archive before writing", async () => {
+    let writes = 0;
+    const volume = { lookup: async () => ({ type: "file" }), contents: async () => new Uint8Array(64) };
+    const write = () => { writes++; };
+    await assert.rejects(prepare_n94_firmware(volume, write, "unknown"), /Unsupported/);
+    for(const build of ["10B329", "13G37"])
+        await assert.rejects(prepare_n94_firmware(volume, write, build), /Unexpected original/);
+    assert.equal(writes, 0);
 });
 
 test("iOS 9 Data commands preserve native copy operations, ownership and fragmented file bytes", () => {

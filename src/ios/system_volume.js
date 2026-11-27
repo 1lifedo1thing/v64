@@ -392,6 +392,8 @@ async function insert_catalog_record(volume, write, key, data)
         const start = v.getUint16(slot(position)), free = v.getUint16(slot(count)), grow = key.length + data.length;
         if(free + grow > slot(count + 1) && index < 0 && !leaf.next)
             return append_catalog_leaf(volume, write, n, key, data);
+        if(free + grow > slot(count + 1))
+            return split_catalog_leaf(volume, write, n, key, data, position);
         expect(free + grow <= slot(count + 1), "The system catalog leaf has no room for the new entry");
         node.copyWithin(start + grow, start, free);
         for(let i = count; i >= position; i--) v.setUint16(slot(i + 1), v.getUint16(slot(i)) + grow);
@@ -403,6 +405,75 @@ async function insert_catalog_record(volume, write, key, data)
         return;
     }
     throw new Error("Could not insert the guest library's system catalog record");
+}
+
+// An interior leaf may fill while creating the stock modem loader's path.
+// Split it only when its existing parent and the header node map have room.
+async function split_catalog_leaf(volume, write, number, key, data, position)
+{
+    const tree = volume.catalog, size = tree.node_size;
+    const original = await volume.read_fork(tree.file_id, tree.fork, number * size, size);
+    const leaf = await volume.node(tree, number), records = leaf.records.slice();
+    records.splice(position, 0, { key, data });
+    const used = items => 14 + items.reduce((n, r) => n + r.key.length + r.data.length + 2, 0) + 2;
+    let cut = 1;
+    for(let i = 1; i < records.length; i++)
+        if(used(records.slice(0, i)) <= size && used(records.slice(i)) <= size &&
+            Math.abs(used(records.slice(0, i)) - used(records.slice(i))) <
+            Math.abs(used(records.slice(0, cut)) - used(records.slice(cut)))) cut = i;
+    expect(used(records.slice(0, cut)) <= size && used(records.slice(cut)) <= size, "System catalog record exceeds a leaf");
+    let parentNumber = tree.root, parent;
+    for(;;)
+    {
+        parent = await volume.node(tree, parentNumber);
+        expect(parent.kind === 0 && parent.records.length, "System catalog split needs an existing index");
+        const selected = parent.records.findIndex(record => compare_catalog_key(record.key, key) > 0);
+        const child = view(parent.records[selected < 0 ? parent.records.length - 1 : Math.max(0, selected - 1)].data).getUint32(0);
+        if(child === number) break;
+        parentNumber = child;
+    }
+    const header = await volume.read_fork(tree.file_id, tree.fork, 0, size), hv = view(header);
+    const total = hv.getUint32(36), free = hv.getUint32(40);
+    const mapStart = hv.getUint16(size - 6), mapEnd = hv.getUint16(size - 8);
+    expect(hv.getUint16(10) === 3 && free > 0 && total <= (mapEnd - mapStart) * 8 && total * size <= tree.fork.size,
+        "System catalog split has no mapped free nodes");
+    let next = 1;
+    while(next < total && header[mapStart + (next >>> 3)] & (128 >>> (next & 7))) next++;
+    expect(next < total, "System catalog node map has no free node");
+    const pointer = new Uint8Array(4); view(pointer).setUint32(0, next);
+    const indexRecords = parent.records.slice(), childIndex = indexRecords.findIndex(record => view(record.data).getUint32(0) === number);
+    expect(childIndex >= 0, "System catalog parent does not reference the split leaf");
+    indexRecords.splice(childIndex + 1, 0, { key: records[cut].key, data: pointer });
+    expect(used(indexRecords) <= size, "System catalog split needs a larger parent index");
+    const pack = (prefix, items) => {
+        const bytes = new Uint8Array(size), v = view(bytes); bytes.set(prefix.subarray(0, 14));
+        v.setUint16(10, items.length);
+        let at = 14;
+        for(const [i, record] of items.entries())
+        {
+            v.setUint16(size - 2 * (i + 1), at);
+            bytes.set(record.key, at); at += record.key.length;
+            bytes.set(record.data, at); at += record.data.length;
+        }
+        v.setUint16(size - 2 * (items.length + 1), at);
+        return bytes;
+    };
+    const left = pack(original, records.slice(0, cut)), right = pack(original, records.slice(cut));
+    view(left).setUint32(0, next); view(right).setUint32(4, number);
+    const changes = [[number, left], [next, right]];
+    if(leaf.next)
+    {
+        const following = await volume.read_fork(tree.file_id, tree.fork, leaf.next * size, size);
+        expect(view(following).getUint32(4) === number, "Broken system catalog leaf chain");
+        view(following).setUint32(4, next); changes.push([leaf.next, following]);
+    }
+    else hv.setUint32(28, next);
+    const index = await volume.read_fork(tree.file_id, tree.fork, parentNumber * size, size);
+    changes.push([parentNumber, pack(index, indexRecords)]);
+    header[mapStart + (next >>> 3)] |= 128 >>> (next & 7);
+    hv.setUint32(40, free - 1); changes.push([0, header]);
+    for(const [n, bytes] of changes) await write_fork(write, volume, tree.file_id, tree.fork, 0, n * size, bytes);
+    tree.cache.clear();
 }
 
 async function install_system_gl(volume, write, library)
