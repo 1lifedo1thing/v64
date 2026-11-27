@@ -13,7 +13,7 @@
     "tools/ios/guest/app-service.c": "a5db978813bc53297f54ddf86df2f5da6d189c48da4492b98f111030d781746d",
     "tools/ios/guest/app-bootstrap.c": "365efa127b2a4ad6a5e31cc3f775a7b2ff29dbb108c7309d305503ece6489752",
     "tools/ios/guest/install-policy.c": "20b6fffc0b0c997265b19dfa65f0ba839357def08fd14292ac8a3c693280ee26",
-    "tools/ios/guest/build-apps.sh": "7ddb8c1c536d35f5a8fa63af5e96ca2793df1584b8019272edfc25885c88cd45",
+    "tools/ios/guest/build-apps.sh": "89186154e7b1f68a9713ad3f59a05a28a99c3167773a7ebbf46142e6e3a1764a",
     "tools/ios/guest/recovery-shell.c": "fa7437ea0f09ec53273500b24ac5de268f10a03ba1d23ec89e5d4deeaa2e2d06",
     "tools/ios/guest/n94-storage.h": "b9da721db6610eade4e8efdb25429e041a79e1b40ec7e732c9e936cf2345fced",
     "tools/ios/guest/n94-install-data.h": "44f8e8a44535e609c029a862b699f4979ee33d0909c11a27e350bb523d006b03",

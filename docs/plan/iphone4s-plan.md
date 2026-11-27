@@ -700,3 +700,9 @@ VM `da000908-19e1-493f-81a5-2502e8c79cdf` 在原生 S5、释放 CPU 后，以编
 13G37 的静态安装盘在后续普通冷启动已再次呈现原版锁屏，但当前解锁后的完整合成与 3G 尚未通过。原生 ASL 还记录 `CoreAnimation: rendering error 502`，继续追踪。日志助手和内核日志开关的临时修改均已恢复，未关闭系统签名页校验。旧 iOS 6 安装参考 `843e56c3-cfe1-4894-8d04-33679ecb94bb`、旧 iOS 9 锁屏参考 `f574617b-c326-4ca6-9707-0cb4c17625b7` 及其四个镜像已在替代盘通过相应复测后删除，保留原有小型证据。S5 游戏、iOS 9 完整交互与联网，以及 S6 三轮性能比较仍未完成。
 
 共用桥以原始 N90 IPSW 重新走正式创建向导，生成 `8f4e4c74-2fff-46ef-b3ff-2c5d3a78a291`。原版锁屏、触控解锁、桌面和原生安装 ES2 11.0 通过，实际画面显示像素检查与呈现 PASS 的橙色三角形。证据为 `build/iphone4s/s6-n90-create-20261128/s6-n90-current-native-es2-regression.png`。该轮首次迁移不计入 S6 普通冷启动比较；后续使用同一当前桥版本的 N90、N94 参考盘测量。
+
+### 2026-11-28：原生 2D 游戏存档与 DH3 的 A9 指令异常
+
+正式控制台在同一 10B329 持久盘原生安装本地《Dungeon Hunter 3》1.4.0，注册回执的 bundle 为 `com.gameloft.DungeonHunter3`。从原版桌面图标启动后显示 Gameloft 标志，随后原生崩溃报告给出 `EXC_BAD_INSTRUCTION (SIGILL)`，指令为 `0xe1040095`（SWP）。客体 `SCTLR=0xc53c7d`，SW 位已经开启；模拟器的同步指令解码仍仅允许 A8。现按 Cortex-A9 的 SW 位处理 SWP/SWPB，关闭时继续产生 UNDEF。解释器、JIT、条件执行、大小端、字节交换、未对齐和只读页异常回归通过。重新冷启动后的原版 DH3 已越过该异常，进入标题、开场剧情及有动画的 3D 职业选择；游戏进度保存和冷启动回读仍须继续验收。
+
+新增 UIKit ARMv7 小游戏 `V86TilesTest`：依次点击绿色格子得分，用原版 NSUserDefaults 保存分数和下一个目标。通过真实安装器注册后触控得到 3 分，使用原版电源菜单滑动关机，正式控制台观察到 S5 并关闭 CPU Worker。释放内存后从同一 NAND 普通 1.0× 冷启动，前台仍显示 `Green tiles: 3 saved`，绿色目标也一致。证据在 `build/iphone4s/s5-ios6-create-20261128/` 的 `s5-tiles-native-score-three-saved.png`、`s5-tiles-native-shutdown.json` 和 `s5-tiles-cold-native-score-readback.png`。原生文件写入程序及这项 2D 存档检查已通过；不能据此替代 DH3、iOS 9 或 S6 的验收。

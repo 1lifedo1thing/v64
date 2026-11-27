@@ -1,4 +1,4 @@
-// Cortex-A8 legacy swaps, including the exact ARM word used by DH3.
+// Cortex-A8/A9 legacy swaps, including the exact ARM word used by DH3.
 #include <a32.h>
 #include <stdio.h>
 
@@ -30,12 +30,15 @@ int main(int argc, char **argv)
 
     struct a32_fault fault;
     *word = 0x11223344;
-    if((a32_mrc(0, c0, c0, 0) >> 4 & 0xFFF) != 0xC08)
+    const unsigned part = a32_mrc(0, c0, c0, 0) >> 4 & 0xFFF;
+    if(part != 0xC08)
     {
         a32_expect(4);
         CHECK(SWAP(".inst 0xe1040095", word, 1) == UNCHANGED);
         CHECK(a32_caught(&fault) && fault.kind == A32_UND && *word == 0x11223344);
-        return 0;
+        if(part != 0xC09) return 0;
+        a32_mcr(0, c1, c0, 0, sctlr | 1 | (1 << 10));
+        a32_isb();
     }
 
     // Repeat the same page so the JIT also runs the swap through its helper.

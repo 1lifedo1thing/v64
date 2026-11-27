@@ -51,7 +51,7 @@ for ios in 6 9; do
     codesign -f -s - --identifier org.v86.n94-platform \
         --digest-algorithm=sha1,sha256 "$out/v86-n94-platform-ios$ios"
 done
-for variant in Install GLES1 GLES2 GLES565 Network Volume; do
+for variant in Install GLES1 GLES2 GLES565 Network Volume Tiles; do
     app="$out/Payload/V86${variant}Test.app"
     mkdir -p "$app"
     flag=
@@ -60,7 +60,9 @@ for variant in Install GLES1 GLES2 GLES565 Network Volume; do
     if [ "$variant" = GLES565 ]; then flag="-DV86_GLES_TEST -DV86_RGB565_TEST"; fi
     if [ "$variant" = Network ]; then flag=-DV86_NETWORK_TEST; fi
     if [ "$variant" = Volume ]; then flag=-DV86_VOLUME_TEST; fi
-    compile $flag -DV86_FIXTURE_VERSION="$version" -c "$src/test-app.c" -o "$out/test-$variant.o"
+    test_source=test-app.c
+    if [ "$variant" = Tiles ]; then test_source=test-tiles.c; fi
+    compile $flag -DV86_FIXTURE_VERSION="$version" -c "$src/$test_source" -o "$out/test-$variant.o"
     link -o "$app/V86Test" "$out/test-$variant.o" -lUIKit -lOpenGLES
     cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

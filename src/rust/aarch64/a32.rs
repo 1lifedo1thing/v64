@@ -1638,9 +1638,9 @@ fn a32_multiply(word: u32) -> Result<Flow, Exception> {
     }
 }
 
-/// SWP/SWPB on ARM1136 and Cortex-A8. On these single-core machines
-/// neither another guest core nor guest interrupts or DMA run between
-/// the two bus accesses. A fault leaves the destination register untouched.
+/// Legacy SWP/SWPB. The cooperative A5 scheduler does not switch cores,
+/// deliver interrupts or run DMA between the two accesses of an instruction.
+/// A fault leaves the destination register untouched.
 fn a32_swap(word: u32, arm1136: bool) -> Result<Flow, Exception> {
     let rn = word >> 16 & 15;
     let rd = word >> 12 & 15;
@@ -1651,7 +1651,7 @@ fn a32_swap(word: u32, arm1136: bool) -> Result<Flow, Exception> {
     let size = if word & (1 << 22) != 0 { 1 } else { 4 };
     let address = reg(rn);
     let low = address & (size - 1);
-    // Cortex-A8 requires word alignment. ARM1136 permits a rotated word
+    // Cortex-A8/A9 require word alignment. ARM1136 permits a rotated word
     // read and an aligned store when both SCTLR.A and SCTLR.U are clear.
     if low != 0 && (!arm1136 || sctlr() & (SCTLR_A | (1 << 22)) != 0) {
         return Err(execute::alignment(address as u64, false, Syndrome::NONE));
@@ -1677,7 +1677,8 @@ fn a32_synchronization(word: u32, pc: u32) -> Result<Flow, Exception> {
     if word & 0x0FB0_0FF0 == 0x0100_0090 {
         let legacy = arm1136();
         // Cortex-A8 has no SCTLR.SW enable bit (DDI 0344K, table 3-46).
-        if legacy || (cortex_a8() && !bus::iop_active()) {
+        // Cortex-A9 gates legacy swaps with SCTLR.SW (DDI 0388I, table 4-35).
+        if legacy || ((cortex_a8() || cortex_a9() && sctlr() & (1 << 10) != 0) && !bus::iop_active()) {
             return a32_swap(word, legacy);
         }
     }
