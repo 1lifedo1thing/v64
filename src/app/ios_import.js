@@ -58,10 +58,10 @@ async function discard_import(id)
     }
 }
 
-export async function reset_ios_data(id, progress)
+export async function reset_ios_data(id, progress, cellular = false)
 {
     await make_room(2 * 1024 ** 3);
-    await worker_request({ op: "reset", id }, { progress });
+    await worker_request({ op: "reset", id, cellular }, { progress });
     await replace_disk_record(id, N90_RESTORE.nand_bytes);
 }
 
@@ -75,7 +75,7 @@ export async function import_ios_package(file, keys, label, options)
     {
         await worker_request({ op: "import", id, file, keys,
             model: profile.model, build: profile.build,
-            acceleration: options.acceleration, library: options.library || null }, options);
+            acceleration: options.acceleration, library: options.library || null, cellular: options.cellular === true }, options);
         if(options.signal?.aborted) throw new Error("Cancelled");
         return await finish_disk(id, label, { source: file.name, size, ios: { model: profile.model, build: profile.build } });
     }

@@ -27,8 +27,7 @@ compile() { xcrun clang -target armv7-apple-ios6.0 -marm -Os -fPIC -ffreestandin
 link() { xcrun ld -arch armv7 -segalign 0x1000 -headerpad 0x400 -platform_version ios 6.0 6.1 -L "$out" -lSystem -lobjc -lCoreFoundation "$@"; }
 compile -c "$src/app-agent.c" -o "$out/app-agent.o"
 compile -c "$src/app-service.c" -o "$out/app-service.o"
-compile ${V86_NETWORK_PROBE:+-DV86_NETWORK_PROBE} -c "$src/app-network.c" -o "$out/app-network.o"
-link -o "$out/v86-app-agent" "$out/app-agent.o" "$out/app-service.o" "$out/app-network.o"
+link -o "$out/v86-app-agent" "$out/app-agent.o" "$out/app-service.o"
 codesign -f -s - --identifier org.v86.app-agent --entitlements "$src/app-agent.entitlements.plist" --digest-algorithm=sha1,sha256 "$out/v86-app-agent"
 compile -c "$src/app-bootstrap.c" -o "$out/app-bootstrap.o"
 link -dylib -install_name /usr/lib/libv86appbootstrap.dylib -o "$out/libv86appbootstrap.dylib" "$out/app-bootstrap.o"

@@ -117,7 +117,7 @@ if(ppn_probe && !raw_nand)
     configure_ppn_tree(tree);
     boot.tree = dt_serialize(tree);
 }
-if(process.env.N94_NO_EFFACEABLE && profile.build === "13G37")
+if(process.env.N94_NO_EFFACEABLE)
 {
     const tree = dt_parse(boot.tree), defaults = dt_find(tree, "/defaults");
     if(!defaults) throw new Error("Missing N94 defaults node");
@@ -170,7 +170,7 @@ const vm = new V86({ machine_type: "s5l8940", apple_model: profile.model, apple_
     ios: { ...(prepared_media ? { boot_media: { url: resolve(media) } } :
         { kernelcache: { buffer: Uint8Array.from(boot.kernel).buffer }, devicetree: { buffer: Uint8Array.from(boot.tree).buffer } }),
         display: system_graphics || panel_probe || touch_probe || Boolean(process.env.N94_PANEL),
-        network: process.env.N94_WLAN_PROBE === "1",
+        cellular: process.env.N94_CELLULAR_PROBE === "1",
         ramdisk: ramdisk ? { buffer: Uint8Array.from(fs.readFileSync(ramdisk)).buffer } : undefined,
         nand: raw_nand ? { url: resolve(raw_nand), size: fs.statSync(raw_nand).size, disk_option: "read_write" } : undefined,
         boot_args: ["-v serial=3", root, ppn_probe === "format" && "nand-enable-reformat=1", boot_args].filter(Boolean).join(" ") } });
@@ -180,31 +180,54 @@ try {
     await new Promise((resolve, reject) => { vm.add_listener("emulator-loaded", resolve); vm.add_listener("emulator-error", reject); });
     const cpu = vm.v86.cpu, core = cpu.wm.exports;
     const panel = cpu.devices.apple_clcd, touch = cpu.devices.apple_multitouch;
-    if(process.env.N94_TRACE_WLAN && cpu.devices.apple_n94_usb_host)
+    if(process.env.N94_TRACE_CELLULAR && cpu.devices.apple_n94_usb_host?.baseband)
     {
-        const wlan = cpu.devices.apple_n94_usb_host.wlan;
-        const request = wlan.request.bind(wlan);
-        const data_out = wlan.data_out.bind(wlan);
-        wlan.request = (setup, data) => {
-            const response = request(setup, data);
-            console.error("N94 WLAN control", setup, "out", data?.length || 0, "in", response?.length ?? response);
-            if(setup.type === 0x21 && data?.length >= 16)
+        const { baseband, controller } = cpu.devices.apple_n94_usb_host;
+        const request = baseband.request.bind(baseband);
+        const data_in = baseband.data_in.bind(baseband);
+        const data_out = baseband.data_out.bind(baseband);
+        const transaction = baseband.transaction.bind(baseband);
+        const device_at = controller.device_at.bind(controller);
+        const gpio = cpu.devices.apple_gpio;
+        const write_gpio = gpio.write.bind(gpio);
+        const gpio_pins = new Set([10, 11, 14, 15, 17, 20, 48, 56, 169]);
+        const polled = new Set();
+        const transfers = new Set(), unavailable = new Set();
+        baseband.transaction = (pid, endpoint, data, length) => {
+            const key = pid + ":" + endpoint;
+            if(endpoint && !transfers.has(key)) console.error("N94 baseband endpoint transaction", pid, endpoint, length);
+            transfers.add(key);
+            return transaction(pid, endpoint, data, length);
+        };
+        controller.device_at = address => {
+            const device = device_at(address), status = controller.portsc[1];
+            const key = address + ":" + status;
+            if(!device && address === baseband.address && !unavailable.has(key))
             {
-                const header = new DataView(data.buffer, data.byteOffset, data.byteLength);
-                const offset = data.length >= 32 && header.getUint16(0, true) & 0x8000 ? 16 : 0;
-                const number = header.getUint32(offset, true);
-                const variable = number === 262 || number === 263 ?
-                    Buffer.from(data.subarray(offset + 16)).toString("utf8").split("\0")[0] : "";
-                console.error("N94 WLAN command", Buffer.from(data.subarray(0, offset)).toString("hex"), number,
-                    header.getUint32(offset + 4, true), header.getUint32(offset + 8, true).toString(16), variable);
+                unavailable.add(key);
+                console.error("N94 baseband USB address unavailable", address, status.toString(16));
             }
+            return device;
+        };
+        baseband.request = (setup, data) => {
+            const response = request(setup, data);
+            console.error("N94 baseband control", setup, Buffer.from(data || []).subarray(0, 24).toString("hex"),
+                response?.length ?? response);
             return response;
         };
-        wlan.data_out = (endpoint, data) => {
-            const previous = wlan.download_state, response = data_out(endpoint, data);
-            if(wlan.download_state !== previous)
-                console.error("N94 WLAN firmware transfer", wlan.download_state, wlan.download_bytes, wlan.download_size);
-            return response;
+        baseband.data_out = (endpoint, data) => {
+            console.error("N94 baseband OUT", endpoint, data.length, Buffer.from(data).subarray(0, 24).toString("hex"));
+            return data_out(endpoint, data);
+        };
+        baseband.data_in = (endpoint, length) => {
+            if(!polled.has(endpoint)) console.error("N94 baseband IN", endpoint, length);
+            polled.add(endpoint);
+            return data_in(endpoint, length);
+        };
+        gpio.write = (offset, value) => {
+            const pin = offset >>> 2;
+            if(gpio_pins.has(pin) && gpio.pins[pin] !== value) console.error("N94 baseband GPIO", pin, value.toString(16));
+            return write_gpio(offset, value);
         };
     }
     const queued_panel_touches = panel_commands ? new WeakMap() : null;

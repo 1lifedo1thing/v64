@@ -39,7 +39,7 @@ export function configure_ppn_tree(tree)
 }
 
 export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, has_nand = false, has_display = false, has_gles = false,
-    no_effaceable = false, has_usb_host = false)
+    no_effaceable = false, has_cellular = false)
 {
     const kernel = macho_parse(kernelcache);
     if(kernel.is64 || kernel.cputype !== CPU_TYPE_ARM || kernel.filetype !== 2 ||
@@ -48,6 +48,14 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     const tree = dt_parse(devicetree);
     const compatible = dt_strings(dt_property(tree, "compatible")?.value || new Uint8Array(0));
     if(!compatible.includes("N94AP") || !compatible.includes("iPhone4,1")) throw new Error("Expected the N94AP device tree");
+    const product = dt_find(tree, "/product");
+    const product_id = product && dt_property(product, "product-id");
+    // 10B329's restore tree reserves this product hash for iBoot to fill.
+    // Its N94 iBoot copies these 20 bytes from 0x9FF4154C (getter at
+    // 0x9FF27750). FairPlay reads the product identity when signing.
+    // Later trees already supply their own representation; retain it.
+    if(product && product_id?.value.length === 20 && !product_id.value.some(byte => byte !== 0))
+        dt_set(product, "product-id", cells(0x0FCF79C0, 0x1FE53F89, 0x9CE1E75F, 0x814FA2E5, 0xEB4A85CD));
     const required = path => {
         const node = dt_find(tree, path);
         if(!node) throw new Error("Missing N94 device-tree node " + path);
@@ -61,14 +69,14 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     if(no_effaceable) dt_set(required("/defaults"), "no-effaceable-storage", new Uint8Array(0));
     const absent = new Set(["isp", "vxe", "vxd", "jpeg", "scaler", "scaler0", "scaler1", "rgbout", "tv-out", "displayport", "usb-complex", "otgphyctrl",
         "ae2", "highland-park", "i2s-switch", "i2s0", "i2s1", "i2s2", "i2s3", "sgx"]);
-    if(has_usb_host)
+    if(!ramdisk)
     {
         const usb = required("/arm-io/usb-complex");
         const ehci = required("/arm-io/usb-complex/usb-ehci");
-        const wlan = required("/arm-io/usb-complex/usb-ehci/wlan");
         usb.children = [ehci];
-        ehci.children = [wlan];
-        if(!dt_property(wlan, "local-mac-address")?.value.some(byte => byte !== 0))
+        ehci.children = ehci.children.filter(child => dt_name(child) === "wlan" || has_cellular && dt_name(child) === "hsic-baseband");
+        const wlan = dt_find(ehci, "/wlan");
+        if(wlan && !dt_property(wlan, "local-mac-address")?.value.some(byte => byte !== 0))
             dt_set(wlan, "local-mac-address", N94_WLAN_MAC);
         absent.delete("usb-complex");
         absent.delete("otgphyctrl");
@@ -100,7 +108,7 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
         fill_sensor_calibration(gyro, "gyro-sens-matrix-inverse");
     const clock = 24000000;
     // AppleS5L8940XIO publishes the named usbphyclk from this property.
-    if(has_usb_host && !dt_property(io, "usbphy-frequency")?.value.some(byte => byte !== 0))
+    if(!ramdisk && !dt_property(io, "usbphy-frequency")?.value.some(byte => byte !== 0))
         dt_set(io, "usbphy-frequency", cells(clock));
     const io_clocks = dt_property(io, "clock-frequencies");
     if(io_clocks?.value.length >= 0x30 * 4)

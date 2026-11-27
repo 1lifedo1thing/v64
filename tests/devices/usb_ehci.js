@@ -334,11 +334,24 @@ await test("no device at the address: a transaction error, CERR down to 0, then 
     assert.equal(r.tokens[0] & (TOKEN_HALTED | TOKEN_XACTERR), TOKEN_HALTED | TOKEN_XACTERR);
 });
 
-await test("Interrupt on Async Advance: the doorbell answered at once (IAA, IAAD cleared)", () => {
+await test("Interrupt on Async Advance waits until the controller leaves an unlinked queue head", () => {
+    const removed = QH + 0x100;
+    queue_head(5, 0, 64, true);
+    put32(QH, removed | 2);
+    put32(removed, QH | 2);
+    w32(USBCMD, RS);
+    w32(ASYNCLISTADDR, removed);
+    w32(USBCMD, RS | ASE);
+    put32(QH, QH | 2);
     w32(USBSTS, 0x3F);
     w32(USBCMD, r32(USBCMD) | IAAD);
+    assert.equal(r32(USBCMD) & IAAD, IAAD);
+    assert.equal(r32(USBSTS) & IAA, 0);
+    assert.equal(r32(ASYNCLISTADDR), removed);
+    advance(1);
     assert.equal(r32(USBCMD) & IAAD, 0);
     assert.equal(r32(USBSTS) & IAA, IAA);
+    assert.equal(r32(ASYNCLISTADDR), QH);
     w32(USBSTS, IAA);
 });
 

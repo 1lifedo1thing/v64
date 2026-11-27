@@ -116,7 +116,7 @@ export function encode_worker_options(o, plugins = [], adapter_renderer = false)
         "apple_build": o.apple_build,
         "ios": o.ios && { "kernelcache": file(o.ios.kernelcache), "devicetree": file(o.ios.devicetree),
             "nand": file(o.ios.nand), "ramdisk": file(o.ios.ramdisk), "bootlogo": file(o.ios.bootlogo), "boot_args": o.ios.boot_args,
-            "nand_boot": o.ios.nand_boot, "network": o.ios.network, "display": o.ios.display,
+            "nand_boot": o.ios.nand_boot, "cellular": o.ios.cellular, "display": o.ios.display,
             "boot_media": file(o.ios.boot_media) },
         "symbian": o["symbian"] && Object.assign(Object.fromEntries(SYBORG_BOOT_FILES.map(key => [key, file(o["symbian"][key])])),
             { "manifest_sha256": o["symbian"]["manifest_sha256"], "webgpu": o["symbian"]["webgpu"],

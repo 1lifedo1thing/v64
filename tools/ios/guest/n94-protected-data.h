@@ -9,6 +9,8 @@ extern int waitpid(int, int *, int);
 extern int copyfile(const char *, const char *, void *, unsigned);
 extern int *__error(void);
 extern int MKBKeyBagCreateSystem(void *, const char *);
+extern long long lseek(int, long long, int);
+extern int open_dprotected_np(const char *, int, int, int, ...);
 
 static void protection_status(const char *label, int value)
 {
@@ -33,9 +35,9 @@ static int recovery_child(const char *path, const char *const *args)
     return status;
 }
 
-static int protected_file(const char *path, const unsigned char *bytes, unsigned length, unsigned uid)
+static int protected_file(const char *path, const unsigned char *bytes, unsigned length, unsigned uid, unsigned mode)
 {
-    const int fd = call(5, (word)path, 0x602, 0600, 0, 0, 0);
+    const int fd = call(5, (word)path, 0x602, mode, 0, 0, 0);
     if(fd < 0) return 0;
     const int written = call(4, fd, (word)bytes, length, 0, 0, 0);
     const int owned = call(123, fd, uid, uid, 0, 0, 0);
@@ -54,6 +56,45 @@ static int protected_directory(const char *path, unsigned uid)
         protection_status(" directory preparation result ", result);
     }
     return result == 0;
+}
+
+static int protected_trek(void)
+{
+    if(!trek_components[0].name) return 1;
+    // A paired system can link its original Trek components into Data.
+    // Formatting Data removes their backing files.
+    const char system_path[] = "/mnt1/usr/local/standalone/firmware/Baseband/Trek/amss.mbn";
+    const char target[] = "/private/var/.v86-trek-test/amss.mbn";
+    char link[sizeof(target) + 1] = {0};
+    const int size = call(58, (word)system_path, (word)link, sizeof(link) - 1, 0, 0, 0);
+    if(size < 0 || !equal(link, target)) return 1;
+    if(!protected_directory("/mnt2/.v86-trek-test", 0)) return 0;
+    const int archive = call(5, (word)"/mnt1/usr/standalone/update/Trek.Release.bbfw", 0, 0, 0, 0, 0);
+    if(archive < 0) return 0;
+    int copied = lseek(archive, 0, 2) == trek_archive_size;
+    unsigned char buffer[8192];
+    for(unsigned i = 0; copied && trek_components[i].name; i++)
+    {
+        char path[64] = "/mnt2/.v86-trek-test/";
+        for(unsigned j = 0; trek_components[i].name[j]; j++)
+            path[sizeof("/mnt2/.v86-trek-test/") - 1 + j] = trek_components[i].name[j];
+        const int fd = open_dprotected_np(path, 0x602, 4, 0, 0644);
+        if(fd < 0) { copied = 0; break; }
+        const unsigned offset = trek_components[i].offset;
+        unsigned remaining = trek_components[i].size;
+        copied = lseek(archive, offset, 0) == offset;
+        while(copied && remaining)
+        {
+            const unsigned requested = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+            const int read = call(3, archive, (word)buffer, requested, 0, 0, 0);
+            if(read <= 0 || call(4, fd, (word)buffer, read, 0, 0, 0) != read) { copied = 0; break; }
+            remaining -= read;
+        }
+        if(call(6, fd, 0, 0, 0, 0, 0)) copied = 0;
+    }
+    call(6, archive, 0, 0, 0, 0, 0);
+    if(copied) put("N94 original Trek components copied to Data\n");
+    return copied;
 }
 
 static int protected_seed(void)
@@ -83,8 +124,17 @@ static int protected_seed(void)
         protected_directory("/mnt2/mobile/Library/Logs", 501) &&
         protected_directory("/mnt2/mobile/Library/Logs/MobileInstallation", 501) &&
         protected_directory("/mnt2/preferences/SystemConfiguration", 0) &&
-        protected_file("/mnt2/preferences/SystemConfiguration/com.apple.radios.plist", radio_plist, sizeof(radio_plist), 0) &&
-        protected_file("/mnt2/mobile/Library/Preferences/com.apple.purplebuddy.plist", setup_plist, sizeof(setup_plist), 501);
+        protected_file("/mnt2/preferences/SystemConfiguration/com.apple.radios.plist", radio_plist, sizeof(radio_plist), 0, 0600) &&
+        (!roaming_plist_length ||
+            (protected_directory("/mnt2/wireless", 25) &&
+             protected_directory("/mnt2/wireless/Library", 25) &&
+             protected_directory("/mnt2/wireless/Library/Preferences", 25) &&
+             protected_file("/mnt2/wireless/Library/Preferences/com.apple.commcenter.plist", roaming_plist, roaming_plist_length, 25, 0600))) &&
+        (!managed_apn_plist_length ||
+            (protected_directory("/mnt2/Managed Preferences", 0) &&
+             protected_directory("/mnt2/Managed Preferences/mobile", 0) &&
+             protected_file("/mnt2/Managed Preferences/mobile/com.apple.managedCarrier.plist", managed_apn_plist, managed_apn_plist_length, 0, 0644))) &&
+        (!setup_plist_length || protected_file("/mnt2/mobile/Library/Preferences/com.apple.purplebuddy.plist", setup_plist, setup_plist_length, 501, 0600));
 }
 
 static void data_main(void)
@@ -127,7 +177,7 @@ static void data_main(void)
     put("N94 protected Data class C read back\n");
 
     const int system_mounted = recovery_child("/sbin/mount_hfs", system) == 0;
-    const int seeded = system_mounted && protected_seed();
+    const int seeded = system_mounted && protected_seed() && protected_trek();
     if(system_mounted && call(159, (word)"/mnt1", 0, 0, 0, 0, 0) < 0) return;
     if(call(159, (word)"/mnt2", 0, 0, 0, 0, 0) < 0) return;
     const int raw = call(5, (word)"/dev/rdisk0", 2, 0, 0, 0, 0);

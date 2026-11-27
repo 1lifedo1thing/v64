@@ -3,7 +3,7 @@
 // and the hardware table of the library's summary and the settings list.
 
 import { format_size } from "./dom.js";
-import { N90_RESTORE, N94_IOS9_RESTORE, ios_restore, ios_saved_label } from "../../ios/catalog.js";
+import { ios_restore, ios_saved_label } from "../../ios/catalog.js";
 import { SYBORG_DEVICE } from "../../symbian/catalog.js";
 import { SYBORG_MIB, SYBORG_PROFILE } from "../../symbian/syborg_profile.js";
 import { NIC_LABELS, SOUND_LABELS } from "./panels/devices.js";
@@ -51,7 +51,6 @@ export function hardware_rows(c)
     if(c.ios)
     {
         const profile = ios_restore(c.ios.model, c.ios.build);
-        const network = profile === N94_IOS9_RESTORE ? "Virtual Wi-Fi" : profile === N90_RESTORE ? "Virtual IP tunnel" : "";
         return [
             ["iPhone", ios_saved_label(c.ios)],
             ["Processor", profile?.processor || c.cpu.profile],
@@ -59,7 +58,7 @@ export function hardware_rows(c)
             ["Display", "640 × 960" + (c.ios.boot_media ? "" : c.ios.gles_proxy ? ", WebGPU" : ", boot diagnostics")],
             [c.ios.boot_media ? "Boot media" : "NAND", describe_image(c.ios.boot_media || c.ios.nand)],
             ...(c.ios.boot_media ? [/** @type {[string, string]} */ (["NAND", describe_image(c.ios.nand)])] : []),
-            ["Network", network && c.ios.network ? network + " · " + c.ios.network_relay : "Offline"],
+            ["Network", c.ios.cellular ? "Virtual 3G · " + c.ios.network_relay : "Offline"],
         ];
     }
     /** @type {Array<[string, string]>} */

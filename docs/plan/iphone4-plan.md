@@ -941,3 +941,11 @@ CPU 创建的 BGRA 表面也能作为 GL 输入。客体在 IOSurface 的只读�
 - QEMU（GPL-2.0，只读参考）：`cortex-a8` 型号与 `realview-pb-a8` 板，Cortex-A8 配置的行为参考
 - ARM：ARMv7-A/R 架构参考手册、Cortex-A8 TRM、PL192 VIC TRM
 - v86 内部：[arm32.md](../arm32.md)（AArch32 核心）、[virt.md](../virt.md)（ARM 机器与 ranchu 的先例）、[glbridge.md](../glbridge.md)（代理与协议）、[gpu-devices.md](../gpu-devices.md)（渲染器通道）
+
+### 2026-11-27：恢复离线 WLAN 硬件
+
+按当前硬件范围恢复 `/arm-io/sdio`，新增 A4 SDHCI 2.0 控制器与 BCM4329 卡。原版 ARM7 IOP 固件执行 CMD5/52/53，经 CDMA 数据端口传输；控制器完成中断送 IOP，卡中断送 AP。提供 CIS、窗口化固件 RAM、SDPCM 控制及快照。该实现没有 AP、关联成功路径或宿主网络总线订阅，普通上网继续使用虚拟 3G。
+
+10B329 原版内核从既有 NAND 只读冷启动，IOSDIO 枚举到 manufacturer `0x02d0`、product `0x4329`、`s=B1`、`P=N90 V=u`，随后原版 AppleBCMWLANCore 以 `52:54:00:86:90:01` 启动，系统卷及数据卷挂载成功且无 panic。此次串口对照未触发原版用户态 WLAN 固件上传；固件 RAM、CDMA、SDPCM 与空扫描路径由独立设备级用例覆盖。启动时不再注入用于缺少 WLAN 时补充 en0 的旧 Ethernet 初始化代码。
+
+`tests/ios/wlan-hardware.mjs` 覆盖寄存器访问宽度、时钟、状态和中断、CIS、跨快照数据传输及不转发网络数据；已加入 `make ios-tests`。本轮复用只读镜像，没有新建 NAND 副本。

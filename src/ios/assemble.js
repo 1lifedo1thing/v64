@@ -102,7 +102,7 @@ function sparse_data()
     };
 }
 
-export async function assemble_n90(ipsw, keySource, scratch, nand, library, progress = () => {}, components = null)
+export async function assemble_n90(ipsw, keySource, scratch, nand, library, progress = () => {}, components = null, cellular = false)
 {
     const restore = select_ipsw_restore(ipsw, N90_RESTORE);
     const keys = restore_keys(ipsw, keySource, restore.profile, restore.components);
@@ -117,17 +117,18 @@ export async function assemble_n90(ipsw, keySource, scratch, nand, library, prog
     const { volume, daemons, lockdown, install_trusted } = await prepare_system_volume(scratch.read, scratch.write, !!library, undefined, true, library, components);
     kernel = graphics_kernel(kernel, daemons, library, components ? null : lockdown, install_trusted);
     const install = components ? initial_install_state(kernel) : null;
-    await write_prepared_n90(scratch.read, nand, { kernel, tree, logo, library, install }, progress, volume);
+    await write_prepared_n90(scratch.read, nand, { kernel, tree, logo, library, install, cellular }, progress, volume);
 }
 
 export async function write_prepared_n90(read, nand, boot, progress, volume = null)
 {
     volume ||= await new HFSPlus(read).open();
-    const { kernel, tree, logo, library, install } = boot;
+    const { kernel, tree, logo, library, install, cellular } = boot;
     const files = [{ path: "/keybags/systembag.kb", bytes: systembag(), dir_mode: 0o700, mode: 0o600 }];
     if(library) files.push({ path: "/v86/libv86gles.dylib", bytes: library, dir_mode: 0o755, mode: 0o755 });
     const lockdownd = await volume.lookup(LOCKDOWN_DAEMON);
-    if(install?.offline || lockdownd && has_offline_lockdown(await volume.contents(lockdownd))) files.push(offline_setup_file(), offline_radio_file());
+    if(install?.offline || lockdownd && has_offline_lockdown(await volume.contents(lockdownd)))
+        files.push(offline_setup_file(), offline_radio_file(!cellular));
     if(install)
     {
         for(const path of ["/mobile/Library/Logs/.v86", "/mobile/Library/Logs/MobileInstallation/.v86"])

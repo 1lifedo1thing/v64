@@ -184,7 +184,7 @@ export async function open_library(root)
             if(!lock) throw new Error("Power off the iPhone before erasing its data");
             try
             {
-                await reset_ios_data(disk_id(ios.nand.path), (stage, percent) => progress(stage + ": " + percent + "%"));
+                await reset_ios_data(disk_id(ios.nand.path), (stage, percent) => progress(stage + ": " + percent + "%"), ios.cellular);
                 config.suspended = null;
                 await store.put(config);
                 await delete_state(config.id);

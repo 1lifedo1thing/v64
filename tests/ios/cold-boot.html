@@ -9,12 +9,13 @@ import { V86 } from "/build/libv86.mjs";
 import { delete_disk, reserve_disk, finish_disk } from "../../src/app/browser_disks.js";
 import { new_ios_config, config_to_options } from "../../src/app/vm_config.js";
 import { NAND_BYTES } from "../../src/apple/nand_geometry.js";
-import { N90_RESTORE, N94_IOS9_RESTORE } from "../../src/ios/catalog.js";
+import { N90_RESTORE, N94_IOS9_RESTORE, ios_restore } from "../../src/ios/catalog.js";
 import { ios_media_size } from "../../src/ios/boot_media.js";
 import { sparse_ppn_size } from "../../src/ios/sparse_nand.js";
 import { VMStore } from "../../src/app/vm_store.js";
 const query = new URLSearchParams(location.search), probe = query.get("probe");
-const n94 = query.get("device") === "n94", firmware = n94 ? N94_IOS9_RESTORE : N90_RESTORE;
+const n94 = query.get("device") === "n94";
+const firmware = n94 ? ios_restore(N94_IOS9_RESTORE.model, query.get("build") || N94_IOS9_RESTORE.build) : N90_RESTORE;
 const desktop_limit = Number(query.get("max_desktop_ms") || 0);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const log = s => document.getElementById("log").textContent += s + "\n";
@@ -199,6 +200,7 @@ async function copy_input(name, size, reserve, packed)
 try
 {
     if(!probe || !/^build\/(?:ios|iphone4s)\/[a-zA-Z0-9_-]+$/.test(probe)) throw Error("Use a disposable local NAND probe");
+    if(!firmware) throw Error("Unknown iPhone firmware build");
     if(n94 && query.has("profile")) throw Error("Use the production CPU Worker for N94");
     if(!Number.isFinite(desktop_limit) || desktop_limit < 0) throw Error("Invalid desktop time limit");
     if(n94 && desktop_limit && (!query.has("console") || !query.has("reference")))
@@ -216,10 +218,18 @@ try
     {
         if(!query.has("console")) throw Error("Reopen an existing test VM through the console");
         const store = await VMStore.open();
-        try { config = await store.get(query.get("vm")); }
+        try
+        {
+            config = await store.get(query.get("vm"));
+            if(config?.name !== "Cold boot timing" || config.ios?.model !== firmware.model || config.ios.build !== firmware.build || config.suspended)
+                throw Error("Expected a local cold-boot test VM without a suspended snapshot");
+            if(query.has("cellular") && !config.ios.cellular)
+            {
+                config.ios.cellular = true;
+                config = await store.put(config);
+            }
+        }
         finally { store.close(); }
-        if(config?.name !== "Cold boot timing" || config.ios?.model !== firmware.model || config.ios.build !== firmware.build || config.suspended)
-            throw Error("Expected a local cold-boot test VM without a suspended snapshot");
         log("Reopening the existing test VM and its NAND");
     }
     else
@@ -230,10 +240,11 @@ try
         const boot_media = n94 ? await copy_input("boot-media.img", size, size, false) : disk;
         log("Image copy (excluded from power-on): " + Math.round(performance.now() - imported) + "ms");
         config = new_ios_config("Cold boot timing", boot_media, !n94 || query.has("webgpu"), firmware);
+        config.ios.cellular = query.has("cellular");
         if(n94)
         {
             config.ios.nand = disk;
-            config.ios.network = query.has("wifi");
+            config.ios.cellular = query.has("cellular");
         }
         if(query.has("console")) { const store=await VMStore.open();config=await store.put(config);store.close(); }
     }

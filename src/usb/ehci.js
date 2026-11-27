@@ -14,8 +14,8 @@
 // their S-mask; isochronous descriptors are skipped: no device has them),
 // then the asynchronous schedule's ring of queue heads (control and bulk),
 // pass after pass while transactions happen, up to a budget of bytes; a
-// pass without any ends it (the reclamation). Interrupt on Async Advance is
-// at once: nothing of the schedule is kept between passes. No split
+// pass without any ends it (the reclamation). An async advance waits
+// for the cursor to reach the current ring before acknowledging. No split
 // transactions (no hubs), no 64-bit buffer pointers above the guest's
 // memory, no isochronous transfers.
 
@@ -244,6 +244,16 @@ EHCIController.prototype.disconnected = function(port)
     this.port_change();
 };
 
+// A built-in device on the bus can signal resume while the schedule is stopped.
+EHCIController.prototype.signal_port_resume = function(port)
+{
+    const state = this.portsc[port];
+    const suspended = PORT_CCS | PORT_PED | PORT_SUSPEND;
+    if((state & (suspended | PORT_FPR)) !== suspended) return;
+    this.portsc[port] = state | PORT_FPR;
+    this.port_change();
+};
+
 EHCIController.prototype.port_change = function()
 {
     this.status |= STS_PCD;
@@ -386,11 +396,9 @@ EHCIController.prototype.write_register = function(offset, bits, mask)
                 this.status |= STS_HALTED;
             }
             this.status = this.status & ~(STS_PSS | STS_ASS) | (this.cmd & CMD_PSE ? STS_PSS : 0) | (this.cmd & CMD_ASE ? STS_ASS : 0);
-            if(this.cmd & CMD_IAAD)
+            if(this.cmd & CMD_IAAD && (this.cmd & (CMD_RS | CMD_ASE)) !== (CMD_RS | CMD_ASE))
             {
-                // Interrupt on Async Advance: no queue head of the
-                // schedule is kept between passes, so the driver may free
-                // the one it took out at once
+                // A stopped schedule cannot resume from an in-flight queue head.
                 this.cmd &= ~CMD_IAAD;
                 this.status |= STS_IAA;
             }
@@ -586,6 +594,8 @@ EHCIController.prototype.process_periodic = function()
  */
 EHCIController.prototype.process_async = function()
 {
+    if(this.cmd & CMD_IAAD && !this.reclaim_async()) return false;
+
     this.async_bytes = ASYNC_BYTES;
     let qh = this.async_address, start = qh, progress = false;
     for(let n = 0; n < ASYNC_QHS && this.async_bytes > 0; n++)
@@ -605,6 +615,30 @@ EHCIController.prototype.process_async = function()
         }
     }
     this.async_address = qh;
+    return true;
+};
+
+/**
+ * Follow the horizontal links before allowing software to free an unlinked head.
+ * @return {boolean}
+ */
+EHCIController.prototype.reclaim_async = function()
+{
+    const visited = new Set();
+    let qh = this.async_address;
+    while(visited.size < ASYNC_QHS && !visited.has(qh))
+    {
+        visited.add(qh);
+        const link = this.dma_read32(this.address(qh));
+        if(link === null) return this.host_error();
+        if(link & LINK_TERMINATE || (link >> 1 & 3) !== TYPE_QH) break;
+        qh = link & ~0x1F;
+    }
+    // A removed head can still point into the schedule. Start from the ring
+    // it reaches, since any earlier heads may be freed once IAA is visible.
+    this.async_address = qh;
+    this.cmd &= ~CMD_IAAD;
+    this.interrupts |= STS_IAA;
     return true;
 };
 

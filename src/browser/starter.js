@@ -671,7 +671,8 @@ V86.prototype.continue_init = async function(emulator, options)
     settings.uart3 = options.uart3;
     settings.parallel1 = options.parallel1;
     settings.cmdline = options.ios ? options.ios.boot_args : options.cmdline;
-    settings.ios_network = !!options.ios?.network;
+    settings.ios_cellular = !!options.ios?.cellular;
+    settings.ios_cellular_cdc = options.apple_build === "10B329";
     settings.symbian = options["symbian"];
     settings.syborg_media = {};
     settings.preserve_mac_from_state_image = options.preserve_mac_from_state_image;

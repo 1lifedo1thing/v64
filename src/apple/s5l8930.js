@@ -11,6 +11,8 @@ import { AppleVIC } from "./vic.js";
 import { AppleI2S } from "./audio.js";
 import { AppleAMC } from "./amc.js";
 import { AppleSPI } from "./spi.js";
+import { N90Baseband } from "./n90_baseband.js";
+import { N90SDIO } from "./n90_sdio.js";
 import { AppleMultitouch } from "./multitouch.js";
 import { AppleDART } from "./dart.js";
 import { AppleAK8975B, AppleCT700, AppleLIS331DLH, AppleMPU3100 } from "./sensors.js";
@@ -27,7 +29,7 @@ export const N90_DEVICE_ORDER = [
     "apple_i2c0", "apple_i2c2", "apple_swi", "apple_dart1", "apple_dart2", "apple_sgx", "apple_iop", "apple_fmi0", "apple_fmi1", "apple_nand", ...auxiliary_uarts, ...audio_controllers, ...spi_controllers, "apple_multitouch", "apple_accelerometer", "apple_gyroscope", "apple_compass", "apple_light_sensor", "apple_amc",
 ];
 
-export function create_n90_devices(cpu, bus, screen, buffer)
+export function create_n90_devices(cpu, bus, screen, buffer, cellular)
 {
     const display = new DisplayHub(bus, screen);
     const vic = new AppleVIC(cpu);
@@ -43,7 +45,10 @@ export function create_n90_devices(cpu, bus, screen, buffer)
     const nand = buffer ? new AppleNAND(cpu, buffer) : null;
     const iop = new AppleIOP(cpu);
     const wait_for_io = pending => iop.wait_for_io(pending);
-    const dma = new AppleCDMA(cpu, (n, level) => (n <= 2 || n === 18 || n === 19 || n >= 23 ? vic : iop.vic).set_line(0x30 + n, level));
+    const dma = new AppleCDMA(cpu, (n, level) => {
+        const ap = n <= 2 || n === 18 || n === 19 || n >= 23 || cellular && (n === 16 || n === 17);
+        (ap ? vic : iop.vic).set_line(0x30 + n, level);
+    });
     const devices = {
         display,
         apple_fmi0: new AppleH2FMI(cpu, 0x81200000, 0, nand, level => iop.vic.set_line(34, level), dma, wait_for_io),
@@ -70,10 +75,19 @@ export function create_n90_devices(cpu, bus, screen, buffer)
         apple_dart2: new AppleDART(cpu, "dart2", 0x89D00000),
         apple_sgx: new AppleRegisterWindow(cpu, "sgx", 0x85100000, 0x1000),
     };
+    devices.apple_n90_sdio = new N90SDIO(cpu, dma,
+        level => iop.vic.set_line(0x26, level), level => vic.set_line(0x26, level));
+    gpio.outputs.set(6, level => { if(!level) devices.apple_n90_sdio.card.reset(); });
     auxiliary_uarts.forEach((name, i) => { devices[name] = new AppleUART(cpu, bus, i + 1); });
     audio_controllers.forEach((name, i) => { devices[name] = new AppleI2S(cpu, i, bus, dma); });
     devices.apple_amc = new AppleAMC(cpu, (controller, level) => vic.set_line(0x56 + 7 * (controller + 1), level), dma);
     spi_controllers.forEach((name, i) => { devices[name] = new AppleSPI(cpu, i, level => vic.set_line(29 + i, level), undefined, dma); });
+    if(cellular)
+    {
+        const baseband = devices.apple_n90_baseband = new N90Baseband(gpio, bus);
+        devices.apple_spi2 = new AppleSPI(cpu, 2, level => vic.set_line(31, level),
+            (byte, first, length) => baseband.exchange(byte, first, length), dma);
+    }
     clcd.translate = address => devices.apple_dart2.translate(address, 0);
     const touch = devices.apple_multitouch = new AppleMultitouch(() => gpio.pulse(21), ready => {
         bus.send("mouse-enable", ready);

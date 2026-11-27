@@ -183,8 +183,9 @@ CORE_FILES=cjs.js const.js io.js machine_clock.js machine_options.js main.js lib
 	   elf.js kernel.js extended_memory.js \
 	   parallel/relocate.js parallel/control.js parallel/machine.js \
 	   ios/boot_media.js ios/catalog.js \
-	   ios/crypto.js ios/lzss.js ios/nand_boot.js ios/sparse_nand.js ios/guest_load.js ios/install_trust.js ios/install_protocol.js ios/install_service.js ios/network.js ios/runtime_trust.js ios/install_api.js apple/a5_smp.js apple/n94_boot.js apple/pl310.js apple/amc.js apple/amc_codec.js apple/audio_decode.js apple/audio.js apple/boot.js apple/n90_compat.js apple/bootlogo.js apple/cdma.js apple/uid.js apple/clcd.js apple/dart.js apple/devicetree.js apple/dwi.js apple/h2fmi.js apple/i2c.js apple/iop.js apple/macho.js apple/multitouch.js apple/nand.js apple/nand_geometry.js apple/ppn_geometry.js apple/s5l8930.js apple/sensors.js apple/spi.js apple/timer.js apple/uart.js apple/vic.js \
-	   apple/n94_usb_host.js apple/n94_wlan.js usb/usb.js usb/usb_device.js usb/ehci.js \
+	   ios/crypto.js ios/lzss.js ios/nand_boot.js ios/sparse_nand.js ios/guest_load.js ios/install_trust.js ios/install_protocol.js ios/install_service.js ios/runtime_trust.js ios/install_api.js apple/a5_smp.js apple/n94_boot.js apple/pl310.js apple/amc.js apple/amc_codec.js apple/audio_decode.js apple/audio.js apple/boot.js apple/n90_compat.js apple/bootlogo.js apple/cdma.js apple/uid.js apple/clcd.js apple/dart.js apple/devicetree.js apple/dwi.js apple/h2fmi.js apple/i2c.js apple/iop.js apple/macho.js apple/multitouch.js apple/nand.js apple/nand_geometry.js apple/ppn_geometry.js apple/s5l8930.js apple/sensors.js apple/spi.js apple/timer.js apple/uart.js apple/vic.js \
+	   apple/bcm_wlan.js apple/n90_sdio.js apple/n94_wlan.js apple/cellular_ipv4.js apple/cellular_sim.js apple/n90_baseband.js apple/n90_mux.js apple/n94_usb_host.js \
+	   apple/n94_baseband.js apple/n94_dload.js apple/n94_sahara.js apple/n94_qmi.js usb/usb.js usb/usb_device.js usb/ehci.js \
 	   arm/state_layout.js arm/cpu.js arm/backdoor_a32.js virt/platform.js virt/io.js virt/pl011.js virt/pl031.js virt/inflate.js virt/dtb.js virt/ranchu.js virt/goldfish.js virt/loader.js \
 	   symbian/syborg_board.js symbian/syborg_accelerometer.js symbian/syborg_devices.js symbian/syborg_audio.js symbian/syborg_framebuffer.js symbian/syborg_graphics.js symbian/syborg_input.js symbian/syborg_modem.js symbian/syborg_nvmemory.js \
 	   symbian/syborg_profile.js symbian/syborg_import.js symbian/syborg_packet_data.js symbian/syborg_isc_data.js symbian/syborg_install_channel.js symbian/syborg_install_rom.js symbian/syborg_install_binary.js symbian/syborg_xip.js symbian/firmware_partitions.js symbian/fpsx.js symbian/rom.js \
@@ -2186,7 +2187,6 @@ ios-a5-smp-test: build/v86-arm64.wasm
 ios-tests:
 	node tests/ios/scanout.mjs
 	node tests/ios/guest-texture.mjs
-	node --test tests/ios/network.mjs
 	node --test tests/ios/graphics-assets.mjs
 	node --test tests/ios/ipa.mjs
 	node --test tests/ios/ipa-prepare.mjs
@@ -2196,6 +2196,8 @@ ios-tests:
 	node tests/ios/boot-tree.mjs
 	node tests/ios/n90-ethernet.mjs
 	node tests/ios/spi-dma.mjs
+	node tests/ios/n94-baseband.mjs
+	node tests/ios/wlan-hardware.mjs
 	node tests/ios/multitouch-device.mjs
 	node tests/ios/sensors.mjs
 	node tests/ios/dart.mjs

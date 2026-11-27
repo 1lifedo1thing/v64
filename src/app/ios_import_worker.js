@@ -154,6 +154,7 @@ globalThis.onmessage = async ({ data }) => {
             await write_prepared_n90(disk_store(scratch).read, nand_store(nand), {
                 kernel: new Uint8Array(files.kernel), tree: new Uint8Array(files.tree),
                 logo: files.logo && new Uint8Array(files.logo), library: files.library && new Uint8Array(files.library),
+                cellular: data.cellular === true,
                 ...(files.install ? (() => { const cleared = reset_install_trust(files.kernel, files.install); return { kernel: cleared.kernel, install: cleared.state }; })() : {}),
             }, progress);
             nand.flush();
@@ -190,7 +191,7 @@ globalThis.onmessage = async ({ data }) => {
             if(!response.ok) throw new Error("The iPhone installation helper is missing. Build it with make ios-install-fixtures before importing this firmware.");
             components[key] = new Uint8Array(await response.arrayBuffer());
         }
-        await assemble_n90(ipsw, data.keys, disk_store(scratch), nand_store(nand), library, progress, components);
+        await assemble_n90(ipsw, data.keys, disk_store(scratch), nand_store(nand), library, progress, components, data.cellular === true);
         nand.flush();
         nand.close();
         nand = null;

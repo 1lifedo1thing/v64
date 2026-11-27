@@ -49,7 +49,6 @@ import { PL031 } from "../virt/pl031.js";
 import { GoldfishFb, GoldfishEvents, GoldfishBattery, GoldfishAudio, GoldfishPipe } from "../virt/goldfish.js";
 import { BackdoorA32, BACKDOOR_NOT_HANDLED } from "./backdoor_a32.js";
 import { IOSInstallService } from "../ios/install_service.js";
-import { IOSNetwork } from "../ios/network.js";
 import { create_syborg_board, load_syborg_rom, SYBORG_LAYOUT_VERSION } from "../symbian/syborg_board.js";
 import { SYBORG_MACHINE, SYBORG_PROFILE } from "../symbian/syborg_profile.js";
 import {
@@ -72,12 +71,13 @@ import { GLES_PLUGINS, PluginDevice, plugin_of_state } from "../device_plugin.js
 import { ParallelMachine } from "../parallel/machine.js";
 import { COMMAND_RELOAD, COMMAND_RESET } from "../parallel/control.js";
 
+const LEGACY_IOS_NETWORK_SLOT = 7 + N90_DEVICE_ORDER.length;
 /** The devices in a snapshot's state[4], in this order */
 const DEVICE_ORDER = ["pl011", "pl031", "goldfish_fb", "goldfish_events", "goldfish_battery", "goldfish_audio", "goldfish_pipe",
-    ...N90_DEVICE_ORDER, "ios_network",
+    ...N90_DEVICE_ORDER, null,
     // Reserved snapshot slots. Keep the Syborg device at its original index.
     ...Array(28).fill(null), "syborg", "apple_a5_smp", "apple_pl310", "apple_l2_control", "apple_miu_secondary", "apple_dwi",
-    "apple_clcd_aux", "apple_dsi_clock", "apple_i2c1", "apple_d1881", "apple_n94_usb_host"];
+    "apple_clcd_aux", "apple_dsi_clock", "apple_i2c1", "apple_d1881", "apple_n94_usb_host", "apple_n90_baseband", "apple_spi2", "apple_n90_sdio"];
 const machine_layout = machine => machine === SYBORG_MACHINE ? SYBORG_LAYOUT_VERSION :
     machine === "ranchu" ? RANCHU_LAYOUT_VERSION : VIRT_LAYOUT_VERSION;
 
@@ -323,7 +323,7 @@ A64CPU.prototype.init = function(settings, device_bus)
     }
     if(machine_type === "s5l8930")
     {
-        this.devices = create_n90_devices(this, device_bus, settings.screen, settings.ios_nand);
+        this.devices = create_n90_devices(this, device_bus, settings.screen, settings.ios_nand, settings.ios_cellular && !settings.initrd);
         this.init_gles_backdoor(settings, { "width": N90_VIDEO.width, "height": N90_VIDEO.height, "dpi": 326 },
             (rgba, width, height) => this.devices.apple_clcd.present(rgba, width, height));
         this.virtio_devices = [];
@@ -361,8 +361,10 @@ A64CPU.prototype.init = function(settings, device_bus)
             apple_dwi: new AppleDWI(this, level => this.devices.apple_clcd?.set_backlight(level)),
         };
         if(nand) this.devices.apple_nand = nand;
-        if(settings.ios_network) this.devices.apple_n94_usb_host = new N94USBHost(this, smp, device_bus);
         const gpio = this.devices.apple_gpio;
+        const cellular = settings.ios_cellular && !settings.initrd;
+        if(!settings.initrd)
+            this.devices.apple_n94_usb_host = new N94USBHost(this, smp, device_bus, gpio, settings.ios_cellular_cdc, !!cellular);
         // The PMU also serves RTC reads and shutdown on serial-only N94 boots.
         // I2C0/1 use port 21 and I2C2 uses port 20. The native driver checks
         // idle SDA/SCL levels in GPIO before queuing commands.
@@ -642,12 +644,9 @@ A64CPU.prototype.init_gles_backdoor = function(settings, display, present)
     if(this.machine_type === "s5l8930" && settings.ios_install_boot)
         this.devices.ios_install = new IOSInstallService(this.device_bus, settings.ios_install_boot);
     const install = this.devices.ios_install;
-    if(this.machine_type === "s5l8930" && settings.ios_network)
-        this.devices.ios_network = new IOSNetwork(this.device_bus);
-    const network = this.devices.ios_network;
-    if(gles || install || network)
+    if(gles || install)
         this.devices.backdoor = new BackdoorA32(this, (name, wake, ...saved) =>
-            install?.service(name) || network?.service(name) || gles?.device["service"](name, wake, ...saved) || null);
+            install?.service(name) || gles?.device["service"](name, wake, ...saved) || null);
 };
 
 A64CPU.prototype.load_boot_files = function()
@@ -663,7 +662,8 @@ A64CPU.prototype.load_boot_files = function()
     {
         const f = this.boot_files;
         const handoff = load_n90_kernel(this.mem8, new Uint8Array(f.kernel), new Uint8Array(f.dtb),
-            f.initrd ? new Uint8Array(f.initrd) : null, f.cmdline, !!this.devices.apple_nand, !!this.devices.gles, !!this.devices.ios_install);
+            f.initrd ? new Uint8Array(f.initrd) : null, f.cmdline, !!this.devices.apple_nand, !!this.devices.gles, !!this.devices.ios_install,
+            !!this.devices.apple_n90_baseband);
         this.wm.exports["a64_bus_written"](0, handoff.memory_end - VIRT_RAM_BASE);
         this.devices.ios_install?.set_arena(handoff.install_arena);
         this.devices.apple_fmi0.configure(handoff.chip_ids, 0);
@@ -681,10 +681,10 @@ A64CPU.prototype.load_boot_files = function()
     else if(this.machine_type === "s5l8940")
     {
         const f = this.boot_files;
-        const panel = this.devices.apple_clcd;
+        const panel = this.devices.apple_clcd, usb = this.devices.apple_n94_usb_host;
         const handoff = load_n94_kernel(this.mem8, new Uint8Array(f.kernel), new Uint8Array(f.dtb),
             f.initrd ? new Uint8Array(f.initrd) : null, f.cmdline, !!this.devices.apple_nand,
-            !!panel, !!this.devices.gles, f.no_effaceable, !!this.devices.apple_n94_usb_host);
+            !!panel, !!this.devices.gles, f.no_effaceable, !!usb?.baseband);
         this.devices.apple_fmi0.configure(handoff.chip_ids, 0);
         this.devices.apple_fmi1.configure(handoff.chip_ids, 1);
         this.wm.exports["a64_bus_written"](0, handoff.length);
@@ -968,7 +968,8 @@ A64CPU.prototype.run_hardware_timers = function(acpi, now)
     const display = this.devices.display ? this.devices.display.timer(now) : 100;
     if(this.devices.apple_timer) return Math.min(display, this.devices.apple_timer.timer(), this.devices.apple_gpio.timer(now),
         this.devices.apple_accelerometer?.timer(now) ?? 100, this.devices.apple_gyroscope?.timer(now) ?? 100,
-        this.devices.apple_compass?.timer(now) ?? 100, this.devices.apple_light_sensor?.timer(now) ?? 100);
+        this.devices.apple_compass?.timer(now) ?? 100, this.devices.apple_light_sensor?.timer(now) ?? 100,
+        this.devices.apple_n90_baseband?.timer(now) ?? 100);
     if(this.devices.apple_a5_smp) return Math.min(display, this.devices.apple_a5_smp.timer(), this.devices.apple_gpio?.timer(now) ?? 100,
         this.devices.apple_accelerometer?.timer(now) ?? 100, this.devices.apple_gyroscope?.timer(now) ?? 100,
         this.devices.apple_compass?.timer(now) ?? 100, this.devices.apple_d1881?.timer(now) ?? 100,
@@ -1466,6 +1467,11 @@ A64CPU.prototype.validate_state = function(state)
             "; this machine is layout " + layout + ", " + this.profile);
     }
     this.devices.syborg?.check_state(state[4]?.[DEVICE_ORDER.indexOf("syborg")]);
+    const n94_usb = state[4]?.[DEVICE_ORDER.indexOf("apple_n94_usb_host")];
+    if(state[4]?.[LEGACY_IOS_NETWORK_SLOT] || n94_usb?.[4] && n94_usb[4][21] !== 1)
+        throw new Error("Start the iPhone from its NAND after removing this older network snapshot");
+    if(this.machine_type === "s5l8940" && !!n94_usb?.[5] !== !!this.devices.apple_n94_usb_host?.baseband)
+        throw new Error("snapshot and machine must use the same N94 cellular configuration");
     if(["s5l8930", "s5l8940"].includes(this.machine_type) &&
         !!state[4]?.[DEVICE_ORDER.indexOf("apple_nand")] !== !!this.devices.apple_nand)
     {
@@ -1652,8 +1658,7 @@ A64CPU.prototype.get_diagnostics = function(include_steps = false)
     });
     return {
         "host_time": performance.now(),
-        "ios_network": this.devices.ios_network?.status() || null,
-        "ios_wifi": this.devices.apple_n94_usb_host?.wlan.status() || null,
+        "ios_cellular": this.devices.apple_n94_usb_host?.baseband?.status() || this.devices.apple_n90_baseband?.status() || null,
         "clock": Object.assign({ "mode": this.clock.mode, "rate": this.clock.rate,
             "now_ms": this.clock.now(), "paused": this.clock.paused }, this.clock.get_diagnostics()),
         "cpu_type": this.cpu_type,

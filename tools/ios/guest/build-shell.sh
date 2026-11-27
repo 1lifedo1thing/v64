@@ -42,7 +42,7 @@ if [ -n "${native_object:-}" ]; then set -- "$@" "$native_object"; fi
 if [ -n "$ios9" ]; then
     system_symbols=dyld_stub_binder
     if [ -n "$protected_data" ]; then
-        system_symbols="$system_symbols, _fork, _execv, __exit, _waitpid, _copyfile, ___error, _memcpy, _memset"
+        system_symbols="$system_symbols, _fork, _execv, __exit, _waitpid, _copyfile, ___error, _memcpy, _memset, _lseek, _open_dprotected_np"
     fi
     cat > "$out/libSystem.tbd" <<EOF
 --- !tapi-tbd-v3

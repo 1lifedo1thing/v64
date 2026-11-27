@@ -434,7 +434,21 @@ adc.write(0x24, 4);
 assert.equal(adc.fifo[1], 0x20);
 adc.write(0x24, 4);
 assert.equal(adc.fifo[1], 0);
-console.log("PASS: PMU ADC status, masked GPIO event, VIC3 delivery and snapshot restore");
+for(const [channel, bytes] of [[1, [0, 0]], [8, [8, 0x42]], [10, [3, 0x33]]])
+{
+    adc.write(0x10, 0x30);
+    adc.write(0x18, 1);
+    adc.write(0x20, channel);
+    adc.write(0x24, 5);
+    adc.write(0x20, 0x10 | channel);
+    adc.write(0x24, 5);
+    adc.set_state(adc.get_state());
+    adc.write(0x10, 0x31);
+    adc.write(0x18, 2);
+    adc.write(0x24, 4);
+    assert.deepEqual(adc.fifo, bytes);
+}
+console.log("PASS: D1815 room-temperature ADC readings, masked GPIO event, VIC3 delivery and snapshot restore");
 
 let rtc_seconds = 0x12345678;
 const rtc = new AppleI2C({ ...cpu, clock: { wall_time: () => rtc_seconds * 1000 } },

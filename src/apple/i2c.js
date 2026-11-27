@@ -3,6 +3,9 @@
 import { AppleCS42L61, AppleMikey } from "./audio.js";
 
 const D1815_RTC = 0x4C, D1815_RTC_OFFSET = 0x84;
+// The N90 driver converts 819 to the board thermistor's 10 kΩ at 25°C.
+// With the driver's default die calibration, 1064 is approximately 25°C.
+const D1815_ROOM_TEMPERATURE_ADC = [0, 0, 819, 0, 0, 0, 0, 0, 1064, 0, 819, 819, 819, 819, 819, 0];
 
 export class AppleI2C
 {
@@ -81,11 +84,12 @@ export class AppleI2C
                         // D1815 OOCSHDWN: the native OS has already synced
                         // and unmounted its volumes before requesting power.
                         if(reg === 0x12 && this.pmu[reg] & 1 && !(before & 1)) this.power_off?.();
-                        // D1815 software-start conversion. Unconnected analog
-                        // inputs read zero; signal completion to the native PMU driver.
+                        // D1815 software-start conversion and completion interrupt.
                         if(reg === 0x30 && (this.pmu[reg] & 0x10) && !(before & 0x10))
                         {
-                            this.pmu[0x31] = this.pmu[0x32] = 0;
+                            const reading = D1815_ROOM_TEMPERATURE_ADC[this.pmu[reg] & 0xF];
+                            this.pmu[0x31] = reading & 0xF;
+                            this.pmu[0x32] = reading >> 4;
                             const pending = this.pmu[2] & 0x20;
                             this.pmu[2] |= 0x20;
                             if(!pending) this.pmu_irq?.();

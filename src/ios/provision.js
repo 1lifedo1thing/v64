@@ -15,9 +15,9 @@ function provisioning(board)
     return { derive: label => new SHA256().update(ascii(prefix + label)).digest(), deviceKey };
 }
 
-// The emulated phone has neither a cellular modem nor a SIM. Native
-// Preferences.framework checks ForceNoBuddy before presenting Setup
-// Assistant and reads SetupVersion and SetupDone for its upgrade path.
+// Offline volumes use the native Setup Assistant preferences. The
+// framework reads ForceNoBuddy before presenting Setup Assistant and
+// uses SetupVersion and SetupDone for its upgrade path.
 export function offline_setup_file()
 {
     return {
@@ -33,11 +33,29 @@ export function offline_setup_file()
 // RadiosPreferences uses this system-wide SCPreferences file. Create its
 // parent directory with the data volume: committing the native preference
 // cannot create a missing SystemConfiguration directory on first boot.
-export function offline_radio_file()
+export function offline_radio_file(airplane_mode = true)
 {
     return { path: "/preferences/SystemConfiguration/com.apple.radios.plist", uid: 0, gid: 0, mode: 0o644, dir_mode: 0o755,
         bytes: ascii('<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' +
-            "<key>AirplaneMode</key><true/></dict></plist>\n") };
+            "<key>AirplaneMode</key>" + (airplane_mode ? "<true/>" : "<false/>") + "</dict></plist>\n") };
+}
+
+// The stock N94 carrier data treats the virtual test network as roaming.
+export function cellular_roaming_file()
+{
+    return { path: "/wireless/Library/Preferences/com.apple.commcenter.plist", uid: 25, gid: 25, mode: 0o600, dir_mode: 0o755,
+        bytes: ascii('<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>' +
+            "<key>InternationalRoamingEDGE</key><true/></dict></plist>\n") };
+}
+
+export function cellular_apn_file()
+{
+    return { path: "/Managed Preferences/mobile/com.apple.managedCarrier.plist", uid: 0, gid: 0, mode: 0o644, dir_mode: 0o755,
+        bytes: ascii('<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>' +
+            "<key>apns</key><array><dict><key>apn</key><string>internet</string>" +
+            "<key>type-mask</key><integer>513</integer>" + // Default data and over-the-air activation.
+            "<key>username</key><string></string><key>password</key><string></string>" +
+            "</dict></array></dict></plist>\n") };
 }
 
 function join(parts)

@@ -10,7 +10,7 @@ import { lwvm_header } from "../../src/ios/nand_volumes.js";
 import { PPN_DATA } from "../../src/apple/ppn_geometry.js";
 import { install_system_file, prepare_system_mounts, rewrite_daemon } from "../../src/ios/system_volume.js";
 import { DISPLAY_DAEMONS, SYSTEM_GL_LIBRARY, link_guest_gles } from "../../src/ios/guest_load.js";
-import { offline_radio_file, offline_setup_file, systembag } from "../../src/ios/provision.js";
+import { cellular_apn_file, cellular_roaming_file, offline_radio_file, offline_setup_file, systembag } from "../../src/ios/provision.js";
 
 const SECTOR = 4096;
 
@@ -105,10 +105,21 @@ export function n94_restore_source(media, profile, mode, diagnostics = [], graph
                 frames = records(null, chunk, 0, null);
                 return;
             }
-            const files = profile.build === "13G37" ? [
-                { path: "/keybags/systembag.kb", bytes: systembag("N94", !process.env.N94_NO_EFFACEABLE), dir_mode: 0o700, mode: 0o600 },
-                offline_radio_file(), offline_setup_file(), ...diagnostics,
-            ] : [];
+            const ios9 = profile.build === "13G37";
+            const missing_effaceable = Boolean(process.env.N94_NO_EFFACEABLE);
+            const files = [];
+            if(ios9 || missing_effaceable)
+                files.push({ path: "/keybags/systembag.kb", bytes: systembag("N94", !missing_effaceable), dir_mode: 0o700, mode: 0o600 });
+            const cellular = process.env.N94_CELLULAR_PROBE === "1";
+            if(ios9 || cellular) files.push(offline_radio_file(!cellular));
+            if(cellular)
+                for(const file of [cellular_roaming_file(), cellular_apn_file()])
+                    if(!(await system.lookup("/private/var" + file.path))) files.push(file);
+            if(ios9)
+            {
+                if(!cellular) files.push(offline_setup_file());
+                files.push(...diagnostics);
+            }
             data = new Map();
             await write_hfsx_data(system, (dataEnd - dataChunk) * chunk, (at, bytes) => {
                 for(let done = 0; done < bytes.length;)

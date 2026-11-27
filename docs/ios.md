@@ -190,40 +190,25 @@ GL calls or GL errors remained in that run.
 
 ## Networking
 
-New iPhones offer an Internet connection through a virtual IP tunnel. The
-native helper opens iOS 6's `utun` interface and configures IPv4, a default
-route and DNS; packets use the browser's existing Wisp backend. Configure
-the relay in the VM's iPhone settings. The default is
-`wisps://wisp.mercurywork.shop/v86/`; Internet traffic passes through that
-server. Turn the virtual network off to keep the VM offline. The `fetch`
-backend is also available for HTTP endpoints that permit CORS.
+The iPhone's virtual 3G modem uses the browser's Wisp relay. Enable virtual
+3G in the VM settings, then use the guest's Cellular Data and Airplane Mode
+settings to control the connection. The default relay is
+`wisps://wisp.mercurywork.shop/v86/`. Relay changes take effect at the next
+power-on. Older network snapshots require a cold boot from the same NAND.
 
-This does not emulate a cellular modem or a Wi-Fi access point. Imported
-phones seed the native airplane-mode preference independently of the IP
-tunnel. Guest applications use
-their normal sockets and resolver, including Safari. Old iOS TLS, trust
-stores and WebKit still limit which modern HTTPS sites can be displayed.
+On system boots, WLAN hardware is present independently of the virtual 3G setting: the
+iPhone 4 has an SDHCI/SDIO BCM4329 card driven by the original IOP firmware,
+and the iPhone 4s has a BCM4330 on HSIC port 3, alongside the optional
+3G modem on port 2. These WLAN models provide firmware loading, local
+radio controls and empty scans. They advertise no access point, reject
+association, and have no Wisp or `net0` connection. Internet access uses
+virtual 3G. The disconnected cards and pending hardware transactions are
+included in snapshots; snapshots from the former virtual Wi-Fi backend
+still require a cold boot.
 
-The networking helper is included in newly imported NAND images. An older
-VM's on-disk helper does not acquire new code when the website is updated;
-keep that VM and its data, and import a new iPhone to use this helper.
-Changing the relay or disabling networking takes effect at the next power-on.
-The tunnel reconnects after restoring a memory snapshot; existing TCP
-sessions may need to be reloaded. DNS uses the existing DoH backend, with
-Google as a fallback when the default Cloudflare endpoint fails. An
-explicitly configured DoH server is used without a fallback provider.
-
-For owner-firmware acceptance, build the helper with
-`V86_NETWORK_PROBE=1 sh tools/ios/guest/build-apps.sh build/ios-network-probe`,
-prepare a disposable NAND using that directory, and run
-`node tests/ios/network-native.mjs <probe-directory>`. The test requires
-native DNS resolution and an HTTP 200 response from `example.com`.
-Release helpers are built without `V86_NETWORK_PROBE`.
-
-The iOS 6 Safari UI was also verified loading `http://example.com/` through
-this tunnel on 2026-11-16. Since there is no associated Wi-Fi or cellular
-radio, Safari can initially show its native airplane-mode data warning;
-dismiss it with OK to continue using the tunnel.
+The iPhone 4 accepts native 3G and has loaded HTTPS in Safari over Wisp.
+Both iPhone 4s modem transports pass the device-level relay check. The
+full iPhone 4s browser checks are tracked in the [iPhone 4s plan](plan/iphone4s-plan.md).
 
 ## Local tools and checks
 
@@ -245,8 +230,9 @@ pixels.
 The VM manager's `ios_dialog` browser test checks the experimental
 entry, firmware rejection and fixed hardware settings.
 
-The model does not emulate the boot ROM or iBoot, the cellular modem,
-Wi-Fi, Bluetooth or the SGX hardware. Native audio control is present;
+The model does not emulate the boot ROM, iBoot, Bluetooth or the
+SGX hardware. WLAN has an offline hardware model as described above.
+Native audio control is present;
 PCM output is not implemented. A NAND cold boot has displayed the
 original iOS lock screen and accepted a touch swipe to SpringBoard's
 home screen on the simulated LCD. The plan tracks app interactions and

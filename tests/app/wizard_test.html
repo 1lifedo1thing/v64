@@ -931,8 +931,15 @@ const parts = {
         check(!settings.querySelector("select[aria-label='Add hardware']"), "iPhone cannot attach unsupported hardware");
         settings.querySelector("[data-item=ios]").click();
         set(settings.querySelector("select"), "90");
+        const cellular = Array.from(settings.querySelectorAll("label.check"))
+            .find(label => label.textContent.includes("virtual 3G"))?.querySelector("input");
+        check(cellular && !cellular.checked, "an existing iPhone can opt in to virtual 3G");
+        cellular.click();
         button("Save", settings).click();
-        await until(async () => (await store.get(config.id))?.ios?.orientation === 90, "saved initial orientation");
+        await until(async () => {
+            const saved = await store.get(config.id);
+            return saved?.ios?.orientation === 90 && saved.ios.cellular;
+        }, "saved initial orientation and virtual 3G");
         await store.delete(config.id);
         log("generic iOS source without an experimental badge, incorrect IPSW rejected, PC flow restored, fixed iPhone hardware and saved orientation");
     },

@@ -5,8 +5,9 @@ import { N90_VIDEO } from "./clcd.js";
 import { macho_parse, CPU_TYPE_ARM } from "./macho.js";
 import { dt_parse, dt_serialize, dt_find, dt_name, dt_property, dt_strings, dt_set } from "./devicetree.js";
 import { IOS_TRUST_ARENA_BYTES, IOS_STATIC_TRUST_HEAD } from "../ios/runtime_trust.js";
-import { n90_ethernet, n90_i2c_counters } from "./n90_compat.js";
+import { n90_i2c_counters } from "./n90_compat.js";
 import { fill_sensor_calibration } from "./sensors.js";
+import { N90_WLAN_MAC } from "./n90_sdio.js";
 
 const PHYS = 0x40000000, VIRT = 0x80000000;
 const page = n => Math.ceil(n / 4096) * 4096;
@@ -20,7 +21,7 @@ function cells(...values)
 }
 
 /** Populate guest RAM and return the physical PC and r0 used at reset. */
-export function load_n90_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, nand = false, gles = false, install = false)
+export function load_n90_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, nand = false, gles = false, install = false, cellular = false)
 {
     const kernel = macho_parse(kernelcache);
     if(kernel.is64 || kernel.cputype !== CPU_TYPE_ARM || kernel.filetype !== 2 ||
@@ -39,11 +40,15 @@ export function load_n90_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
         return node;
     };
     // This board has the internal LCD. External video, camera codecs,
-    // USB, cellular and radio peripherals have no emulated endpoints.
+    // USB has no emulated endpoint. SDIO retains its offline WLAN card.
     const io = required("/arm-io");
-    tree.children = tree.children.filter(child => dt_name(child) !== "baseband");
-    io.children = io.children.filter(child => !["sdio", "spi2", "tv-out", "rgbout", "displayport", "isp",
+    if(!cellular) tree.children = tree.children.filter(child => dt_name(child) !== "baseband");
+    io.children = io.children.filter(child => (cellular || dt_name(child) !== "spi2") &&
+        !["tv-out", "rgbout", "displayport", "isp",
         "venc", "vxd", "jpeg", "scaler", "usb-complex", "otgphyctrl"].includes(dt_name(child)));
+    const wlan = dt_find(tree, "/arm-io/sdio");
+    if(wlan && !dt_property(wlan, "local-mac-address")?.value.some(byte => byte !== 0))
+        dt_set(wlan, "local-mac-address", N90_WLAN_MAC);
     // iBoot would identify the internal panel before XNU starts. The
     // restore tree carries a zero placeholder, which ApplePinotLCD rejects.
     const lcd = dt_find(tree, "/arm-io/mipi-dsim/lcd");
@@ -71,10 +76,12 @@ export function load_n90_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
     // iBoot fills these device-clock slots. A zero pclk/nclk makes the
     // original Samsung SPI driver reject the controller before mapping it.
     const clock_property = dt_property(io, "clock-frequencies");
-    if(clock_property && clock_property.value.length >= 0x31 * 4)
+    if(clock_property && clock_property.value.length >= (cellular ? 0x32 : 0x31) * 4)
     {
         const clocks = clock_property.value.slice(), view = new DataView(clocks.buffer, clocks.byteOffset);
-        for(const [slot, hz] of [[0x22, 100000000], [0x2f, 24000000], [0x30, 24000000]])
+        const slots = [[0x22, 100000000], [0x29, 51300000], [0x2f, 24000000], [0x30, 24000000]];
+        if(cellular) slots.push([0x31, 24000000]);
+        for(const [slot, hz] of slots)
             if(!view.getUint32(slot * 4, true)) view.setUint32(slot * 4, hz, true);
         dt_set(io, "clock-frequencies", clocks);
     }
@@ -145,7 +152,6 @@ export function load_n90_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
         ram.fill(0, offset + s.filesize, offset + s.vmsize);
     }
     n90_i2c_counters(ram, kernel);
-    if(nand) n90_ethernet(ram, kernel);
     if(ramdisk) ram.set(ramdisk, disk);
     ram.set(dt, treeOffset);
     ram.fill(0, args, args + 4096);

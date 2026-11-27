@@ -495,17 +495,21 @@ test("iPhone virtual networking keeps old configurations offline and validates i
     const c = new_ios_config("Network iPhone", { kind: "browser", path: "v86/disks/network.img", size: N90_RESTORE.nand_bytes }, true);
     assert.deepEqual(validate_config(c), []);
     const options = config_to_options(c, ENV);
-    assert.equal(options.ios.network, true);
-    assert.equal(options.net_device.type, "none", "the IP tunnel does not add an unsupported hardware NIC");
+    assert.equal(options.ios.cellular, true);
+    assert.equal(options.net_device.type, "none", "the baseband supplies the guest's native network interface");
     assert.match(options.network_relay_url, /^wisps:\/\//);
-    delete c.ios.network; delete c.ios.network_relay;
+    delete c.ios.cellular; delete c.ios.network_relay;
     const legacy = with_defaults(c);
-    assert.equal(legacy.ios.network, false);
+    assert.equal(legacy.ios.cellular, false);
     assert.equal(config_to_options(legacy, ENV).network_relay_url, undefined);
-    legacy.ios.network = true; legacy.ios.network_relay = "javascript:bad";
-    assert.ok(validate_config(legacy).some(p => p.path === "ios.network_relay"));
-    legacy.ios.network_relay = "fetch";
-    assert.deepEqual(validate_config(legacy), []);
+    const cellular = with_defaults({ ...c, ios: { ...c.ios, network: true, network_relay: "fetch" } });
+    assert.deepEqual(validate_config(cellular), []);
+    assert.equal("network" in cellular.ios, false);
+    const cellular_options = config_to_options(cellular, ENV);
+    assert.equal(cellular_options.ios.cellular, true);
+    assert.equal(cellular_options.network_relay_url, cellular.ios.network_relay);
+    cellular.ios.network_relay = "fetch";
+    assert.deepEqual(validate_config(cellular).map(problem => problem.path), ["ios.network_relay"]);
 });
 
 test("iPhone 4 enables the ARM32 JIT by default and honors an explicit opt-out", () =>
@@ -541,18 +545,18 @@ test("both iPhone 4s builds retain their own media and options when saved and re
         assert.equal(options.cpu_profile, "cortex-a9");
         assert.equal(options.cpu_cores, 2);
         assert.equal(options.apple_build, profile.build);
-        assert.equal(options.gles_backdoor, profile === N94_IOS9_RESTORE);
-        assert.equal(options.ios.network, false);
+        assert.equal(options.gles_backdoor, true);
+        assert.equal(options.ios.cellular, false);
         assert.equal(options.network_relay_url, undefined);
         assert.equal(config_to_options(change(reopened, "ios.gles_proxy", false).config, ENV).gles_backdoor, false);
         assert.match(options.ios.boot_media.url, new RegExp(profile.build));
         const nand = { kind: "browser", path: `v86/disks/${profile.build}-nand.img`, size: N94_PPN.bytes };
         reopened.ios.nand = nand;
-        reopened.ios.network = true;
+        reopened.ios.cellular = true;
         assert.deepEqual(validate_config(reopened), []);
         assert.deepEqual(config_images(reopened), [nand, media]);
         const with_nand = config_to_options(reopened, ENV);
-        assert.equal(with_nand.network_relay_url, profile === N94_IOS9_RESTORE ? reopened.ios.network_relay : undefined);
+        assert.equal(with_nand.network_relay_url, reopened.ios.network_relay);
         const location = globalThis.location;
         try
         {
@@ -563,8 +567,15 @@ test("both iPhone 4s builds retain their own media and options when saved and re
             assert.equal(wire.ios.nand.url, "opfs:" + nand.path);
             assert.equal(wire.ios.nand.disk_option, "read_write");
             assert.equal(wire.ios.display, true);
-            assert.equal(wire.ios.network, profile === N94_IOS9_RESTORE);
+            assert.equal(wire.ios.cellular, true);
             assert.equal(encode_worker_options({ ...with_nand, net_device: undefined }).net_device.type, "none");
+            const cellular = migrate(JSON.parse(JSON.stringify(change(reopened, "ios.cellular", true).config)));
+            assert.deepEqual(validate_config(cellular), []);
+            const cellular_options = config_to_options(cellular, ENV);
+            assert.equal(cellular_options.network_relay_url, reopened.ios.network_relay);
+            const cellular_wire = encode_worker_options(cellular_options);
+            assert.equal(cellular_wire.ios.cellular, true);
+            assert.equal(cellular_wire.ios.nand.url, "opfs:" + nand.path);
         }
         finally { globalThis.location = location; }
         if(profile === N94_IOS9_RESTORE)

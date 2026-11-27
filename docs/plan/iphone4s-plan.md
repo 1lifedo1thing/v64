@@ -106,7 +106,7 @@ S3 使用 13G37 自带的无 Effaceable 存储模式。在恢复写入和日常�
 
 ES 1.1 和 2.0 探针分别创建上下文、绘制已知图案并读回预期像素。让应用提交 IOSurface，由系统合成器消费，核对交换顺序、同步和销毁后的资源释放。最后从锁屏触控解锁，在 SpringBoard 翻页、打开设置、切回桌面，完成熄屏与唤醒。保留输入事件及操作前后的客体画面。
 
-用户仅用发布网页，从新恢复的 13G37 NAND 完成原版激活和首次设置。首次设置允许联网。随后在客体中开启飞行模式并关闭 Wi‑Fi，原生关机后从同一持久 NAND 冷启动，再验收锁屏与主屏操作。飞行模式是有效的桌面验收状态。
+使用本地离线准备后的 13G37 NAND，通过发布网页冷启动并完成锁屏解锁和主屏操作。客体可在飞行模式下完成验收。原生关机后从同一持久 NAND 再次冷启动，重复交互检查。Apple 在线激活和宿主本地客户端已移出 S4 验收范围。
 
 在启用模拟面板的 13G37 冷启动中，原版 `AppleMobileCLCD` 探测到 `0x3A100000`，系统加载了钥匙包，`backboardd` 和 `SpringBoard` 持续运行。本地 13G37 共享缓存的 OpenGLES UUID 已匹配，生成了 442 个原版 Thumb TLS 入口对应的分派槽。原版恢复内核下以 `N94_GLES_PROBE=transport` 运行 `--n94-ios9-gles` 探针，两种 API 均向测试后端提交缓冲并读回响应。恢复环境中的原生 EAGL 探针在映射 dyld 共享缓存时返回 `EINVAL`。通过持久盘正常启动的诊断轮次也未取得原生 EAGL 探针的通过标记。实际像素、IOSurface 合成和触控操作仍待验收。
 
@@ -376,6 +376,219 @@ iOS 9 安装助手现通过原有错误回调返回最内层原生错误的域�
 
 覆盖 iPhone 4 + iOS 6.1.3、iPhone 4s + iOS 6.1.3 和 iPhone 4s + iOS 9.3.6。分别接通 N90 与 N94 的基带控制和数据通道，让原版 `CommCenter` 自动注册模拟网络并建立蜂窝数据会话。浏览器通过现有 Wisp 中继转发 IP 流量。用户打开网页后，由客体自动联网并在原版状态栏显示 **3G**。
 
-三套系统分别从发布网页冷启动。飞行模式关闭且蜂窝数据开启时，验证无需选择 Wi‑Fi，状态栏显示 **3G**，应用通过蜂窝接口完成 DNS 和 HTTPS 请求，且打开联网应用时不出现飞行模式提示。验证关闭蜂窝数据或开启飞行模式会停止转发，恢复设置时能够重新注册。iPhone 4s 的 13G37 还要验证从新恢复 NAND 通过网页完成原版首次激活，再从同一持久 NAND 在飞行模式下冷启动并完成 S4 交互检查。
+三套系统分别从发布网页冷启动。飞行模式关闭且蜂窝数据开启时，验证无需选择 Wi‑Fi，状态栏显示 **3G**，应用通过蜂窝接口完成 DNS 和 HTTPS 请求，且打开联网应用时不出现飞行模式提示。验证关闭蜂窝数据或开启飞行模式会停止转发，恢复设置时能够重新注册。iPhone 4s 的 13G37 单独按 S4 的离线准备流程验收桌面，再在原版系统内开启蜂窝数据验证 3G。
 
-上述验收通过后，移除 iPhone 专用的 `utun` 服务和客体助手、`v86 Wi-Fi` 无线设备与接入点实现，以及对应的配置、界面、构建入口和测试。用曾启用旧联网方式的持久 NAND 核对配置迁移、启动和数据保留。Wisp 继续为 3G 和其他现有使用方提供中继。[现有 IP 隧道](../../src/ios/network.js) · [N94 无线设备](../../src/apple/n94_wlan.js)
+已移除 iPhone 专用的 `utun` 服务、客体助手中的 IP 隧道、`v86 Wi-Fi` 无线设备及对应配置与测试。现有虚拟机的旧网络配置会迁移到 3G。旧网卡快照需要从原持久 NAND 冷启动。Wisp 继续为 3G 和其他现有使用方提供中继。
+
+在 Chrome 的 iPhone 4 测试中，原版 10B329 在状态栏显示过 `v86 3G`，CommCenter 发出过 PDP 激活命令。模型已补齐测试 SIM 就绪通知、温度遥测和原版驱动读取的 3G 信号报告。使用同一测试 NAND 的首两轮 Chrome 原版 Safari 复测均未建立 PDP，状态栏分别显示 `Searching…` 和 `No Service`。CMUX 双向 IPv4 和关闭射频后的断开已通过设备测试。[N90 基带](../../src/apple/n90_baseband.js)
+
+后续冷启动捕获到原版 `BasebandSPIIFXProtocolVersion2` 的 `SRDY Timeout`，当时 MRDY 与 SRDY 均为高电平，SPI 已停止收发。模型现在允许在主机拉高 MRDY 后补发一次 SRDY 上升沿。设备测试覆盖首次边沿在 MRDY 之前出现、重试延时与快照恢复。
+
+IFX 报文捕获确认原版驱动请求新额度后改用裸 AT 探测，原先的模型仍处于 CMUX 模式。模型现在能够退出 CMUX、回复 AT 并重新协商。Chrome 原版 10B329 冷启动已由 CommCenter 发出 `CGACT` 和 `CGDATA`。真实 Wisp 中继已转发客体的 DNS 请求与应答，并观察到双向 TLS 应用数据。锁屏显示 3G，但该轮仍有多次基带重连，Safari 页面加载和无线开关复测仍待通过。
+
+N90 收到 `AT+COPS=0` 后重新发送注册与信号报告，覆盖原版系统对同一运营商发起的再次搜索。设备回归验证收到新报告及关闭射频后的断开。Chrome 复测累计转发 104 个出站和 90 个入站 IPv4 包，之后原版数据会话再次断开。另一次冷启动的锁屏仍显示 `Searching…`。
+
+iPhone 4s 的原版 10B329 和 13G37 均已枚举 HSIC 基带并发布 PDP 接口。模型已提供 13G37 Mav2 所需的五组 QMUX 链路、按链路分配的 QMI 客户端和只读测试 UIM。13G37 的独立恢复诊断验证了 USB 批量端点和控制端点的 QMI 往返，并能发起 PDP 会话。绑定 `pdp_ip0` 的 DNS 诊断超时，原版驱动记录 `Blocking Outgoing Traffic`，请求未到达基带数据端点。整机启动时，两版的 CommCenter 尚无 QMI 请求。浏览器自动数据连接、13G37 首次激活和 S4 仍待验收。[N94 基带](../../src/apple/n94_baseband.js)
+
+10B329 的测试 Data 卷使用与虚拟设备一致的钥匙包。恢复写盘和冷启动均设置 `N94_NO_EFFACEABLE=1`，恢复时设置 `N94_CELLULAR_PROBE=1` 则将飞行模式初始偏好设为关闭。原版恢复环境写入后正常关机。同盘冷启动未再报 `FATAL KEYBAG ERROR: kb_load`，结束时 `CommCenter`、`CommCenterMobile` 和 `SpringBoard` 均在运行。USB 报文仍只到枚举和配置阶段。
+
+N94 现在根据 QMI NAS 订阅发送注册和离网通知，设备回归覆盖按链路投递、快照恢复与释放客户端。13G37 的恢复诊断通过原版 USB 批量接口收到两种通知，随后正常关机。
+
+13G37 的纯批量端点对照和系统启动后的 HSIC 断开重连均完成 USB 枚举，未触发原版 CommCenter 的 QMI 请求。10B329 的重连对照在 USB 重新分配地址后遇到测试盘的系统钥匙包加载错误，未完成该轮整机复测。
+
+从 N90 的原始 IPv4 数据通道和 N94 的 HSIC PDP 端点分别发起独立探针。两条路径均通过实际 Wisp 中继解析 `example.org` 并收到 HTTP 200。N94 的独立探针随后也完成了校验服务器证书的 HTTPS 请求并收到 HTTP 200。启用实验基带选项的启动会选择蜂窝网络，避免与原先的联网设备竞争同一中继。原版应用的 DNS 和 HTTPS 验收仍待通过。
+
+在 Chrome 的同版冷启动中，原版复用器逐条应答新 DLCI 的 CMUX 状态通知。原版进程仍曾约每十秒退出。跟踪定位到 CommCenter 将温度通知中的 25 读作传感器编号，触发编号必须小于 6 的断言。加入编号后，Chrome 冷启动未复现连续退出。另一次原版解释器对照处理了多次温度上报并建立 PDP 会话。浏览器仍曾进入温度保护界面，随后原版 CommCenter 发出注销命令。增加其他传感器上报的对照仍复现保护界面。原版温度监控器按百分之一摄氏度传递数值，基带现以 2500 表示 25°C。锁屏信号和 Safari 验收继续进行。
+
+N94 的 13G37 原版冷启动确认四个 PDP 接口进入通电状态。跟踪记录到原版库成功在 `AppleUSBHSICDevice` 上订阅通知。首次 USB 连接安排在订阅之后的对照完成枚举和配置，仍未出现原版 QMI 请求。
+
+N90 的原版温度监控器将多个 PMU 传感器的异常读数用于保护判断，浏览器对照记录到保护级别 16。根据原版 D1815 驱动的热敏电阻查表和芯片校准公式补齐室温读数后，原版监控器读取到约 25°C，SpringBoard 读取的保护级别为 0。Chrome 冷启动截取了带信号格和 3G 的锁屏及带 `v86 3G` 的桌面。蜂窝数据保持在线至该轮测试结束，收发各超过 5,000 个 IPv4 包。原版 Safari 已能打开，指定 HTTPS 页面、蜂窝数据开关和飞行模式回归继续验收。
+
+N94 的 10B329 基带布局现在按实机登记表为 3、5、7、9 和 11 号接口提供单个中断端点，并在端点 0 处理各接口自己的 CDC 封装控制请求。设备回归检查接口描述符、按链路通知和可恢复队列。用原版恢复环境重建 10B329 的测试 Data 卷并正常关机后，冷启动已枚举新描述符并启动原版 CommCenter。尚未观察到原版 CDC QMI 请求。13G37 的就绪信号和重新枚举对照已观察到原版 HSIC 回调，首次激活仍待通过。[iPhone 4s 实机 USB 登记表](https://gist.github.com/fergy/3844426)
+
+使用原版 iOS 6 设置打开飞行模式，CommCenter 下发 `AT+CFUN=4`，锁屏切换为飞行模式。关闭后下发 `AT+CFUN=1`，锁屏恢复信号格和 `v86 3G`。该轮实际输入 `https://example.org` 后，Safari 报告未连接到互联网，基带也没有收到新的 PDP 激活命令。原版蜂窝数据开关可用，重新建立数据会话仍需验收。
+
+N94 已接通基带的 `RESET_DET` 和状态 GPIO。10B329 的冷启动对照首次在 11 号接口发出 CDC 封装的 QMI `SYNC`，同时打开中断端点。原版驱动随后重发 `SYNC`，尚未完成该接口握手。设备测试覆盖基带启动通知、整机复位及快照恢复。13G37 使用同一硬件信号的对照已加载原版系统钥匙包，整机注册和激活仍待验收。
+
+另一轮 Chrome 冷启动在对照 Worker 中延后入网通知，并在原版恢复射频时重报 SIM 就绪。该轮原版 Safari 完整加载了 `https://example.org`，浏览器跟踪记录到该域名的 DNS 请求和回应，以及双向 TLS 数据。打开飞行模式后，原版 iOS 断开已运行的 PDP。关闭后恢复了注册状态，Safari 再次请求仍未触发 PDP 重建。该 Worker 的时序试验未合入设备模型。
+
+10B329 原版驱动在接收 CDC 中断通知时读取头部后的 32 位序号，用来检测丢包。基带模型已补上按接口递增的序号，并扩大中断端点包长，使这条通知能在一次 USB 事务内传完。设备回归覆盖了连续通知与快照恢复。原版 CommCenter 的同步成功仍待整机复测。
+
+
+Chrome 原版 iPhone 4 对照记录到关闭飞行模式后重新执行 `CGACT` 和 `CGDATA`。复网时原版驱动先收到分组网络正在搜索，随后收到已注册和 CMUX 载波恢复。设备模型现按此顺序发送通知。发布版控制台冷启动显示信号格和 `v86 3G`，并以基带收发计数证实在线。实际打开、关闭原版飞行模式，数据会话先断开并自动重建。原版蜂窝数据开关也使会话断开并在开启后自动重建。 再次使用发布版控制台冷启动，原版锁屏显示信号格和 3G。原版 Safari 通过 Wisp 加载 `https://example.org`，显示锁图标及网页正文。新建 iPhone 4 的向导默认启用虚拟 3G，准备或重置已启用 3G 的测试数据卷时将初始飞行模式设为关闭。
+
+10B329 原版 CommCenter 已在第 11 号 CDC 接口完成 QMI `SYNC`，然后设置数据格式和省电模式，并分配 PDS、DMS 客户端。当前已实现独立的省电模式状态、闲置定位服务复位和使用虚拟设备时钟的 DMS 时间读数。原版跟踪还发现 DMS 厂商配置读取。整机入网和 PDP 激活继续验收。[DMS 时间格式](https://chromium.googlesource.com/chromiumos/third_party/libqmi/+/refs/tags/1.34.0/data/qmi-service-dms.json)
+
+13G37 原版恢复环境在独立 NAND 上关闭初始飞行模式，保留首次设置，并在写入受保护 Data 卷后正常关机。从该 NAND 冷启动加载了系统钥匙包，CommCenter 与 MobileActivation 均启动。HSIC 已枚举，原版路由库创建了 3、5、7、9、11 号控制接口并订阅 HSIC 通知。重新通电的对照送达设备就绪通知并完成重新枚举，仍无原版 QMI 请求。将此前测试浏览器的持久 NAND 复制到隔离的配置文件再冷启动，欢迎页的信号栏显示 `Searching…`，三个黑色矩形未复现。设置助理进入 `Connect to iTunes`，同时基带数据会话尚未建立。原版 SpringBoard 正常关机后，发布版控制台完成 NAND 刷盘并关闭。用同一块尚未激活的 NAND 直接冷启动，再次加载了系统钥匙包。首次激活和激活后的飞行模式冷启动仍待验收。
+
+N94 现响应原版驱动对开漏基带 PMU 复位线的操作。复位期间断开 HSIC 并清空 QMI 状态，重启后通过 `RESET_DET` 和 `DEVICE_READY` 通知主机，等 `HOST_READY` 再连接 USB。回归覆盖复位时断开、重启中的快照恢复和再次连接。10B329 冷启动跟踪确认原版驱动再次枚举基带及访问 11 号接口，仍反复出现基带启动超时。部分重新枚举在分配 USB 地址后停住，原版 EHCI 驱动此时已将中断使能清零。13G37 的对照跟踪确认内核发布复位和解除复位两项事件，以及原版 CommCenter 已注册监听。该轮仍未观察到用户态复位回调或原版 QMI 请求。两版的蜂窝数据和 Wisp 验收仍待通过。
+
+N94 的 SoC 现在把 EHCI 中断延后一个微帧（125 微秒）送达，给原版驱动留出恢复控制器状态的时间。回归覆盖挂起的中断、快照恢复和取消中断。10B329 用当前设备模型完成初次配置以及八次复位后的重新配置。该轮未再出现驱动清零中断使能，仍未观察到主要控制接口的入网请求。13G37 同一版冷启动成功枚举基带，仍未发出原版 QMI 请求。
+
+10B329 的原版 CommCenter 反复打开 `/usr/local/standalone/firmware/Baseband/Trek/Trek-personalized.zip` 并检查同一目录，随后以 `No firmware data available` 结束基带启动。两版原版系统卷均带有 `/usr/standalone/update/Trek.Release.bbfw`，其内容与各自 IPSW 中的通用基带包一致。对 13G37 的 S3 测试盘副本只读挂载，确认有通用包，个性化 ZIP 与对应票据均缺失。
+
+13G37 的原版 FlashlessBootController 同样在查找 Trek 目录时报告固件不可用。在独立 NAND 副本的原版恢复环境内建立目录，并链接系统卷自带的 Apple 通用包后，基带启动越过目录检查并运行 BBUpdaterPersonalized。该轮连续重试，USB 仍只到枚举和配置，未建立 QMI 控制会话。
+
+13G37 只链接原版通用包时，原版 BBUpdater 返回错误 35（`Firmware data incomplete`）。在独立 NAND 的原版恢复环境内，将同包的六个成员原样展开到启动路径并关机，冷启动的原版更新器成功加载 RestoreDBL、EDBL、OSBL 和 AMSS。10B329 的独立 NAND 在同一路径放入未修改的原版通用包后，也越过了固件查找。两版原版更新器都在 HSIC 批量端点 1 发送 `7e07c7847e` 并等待应答。这是 Qualcomm DLOAD 的参数查询，尚未进入主控制接口的 QMI 入网阶段。[DLOAD 命令定义](https://github.com/openpst/libopenpst/blob/master/include/qualcomm/dload.h)
+
+N94 基带已在 HSIC 批量端点回应 DLOAD 参数查询，并忽略校验码错误的请求。两版原版更新器的对照均接受该应答，继续发送 `0x0c` 读取引导器版本。设备回归、浏览器构建和应用类型检查通过。固件下载、正常 QMI 模式以及原版应用的 3G 联网仍在验证。
+
+两版原版驱动均接受 DLOAD 引导器版本和序列号应答。报告已烧录序列号的对照中，10B329 拒绝载入未个性化镜像，13G37 查找测试镜像中缺少的 `bbticket.der`。改用空白虚拟基带后，两版原版驱动均使用各自 IPSW 的 Apple 通用固件，向 `0x20012000` 完整下载 DBL 并发出启动命令。实际收包分别为 122,916 和 123,256 字节，SHA-256 与原包完全一致。设备模型已支持跨 USB 包重组、CRC 检查、快照恢复和已知 DBL 校验。13G37 随后进入第二阶段准备，10B329 发起第二阶段传输检查。原版入网仍待通过。
+
+用隔离的 HSIC 对照在已校验的 DBL 启动应答后发送 Sahara `HELLO`。两版原版驱动都返回 48 字节的 `HELLO_RESP`，协商到协议版本 1 和镜像传输模式。OSBL、AMSS 和正常 QMI 仍待通过。[Qualcomm Sahara 报文说明](https://github.com/torvalds/linux/blob/master/drivers/accel/qaic/sahara.c)
+
+两版原版更新器均通过 Sahara 完整传输 OSBL 与 AMSS，四份文件的 SHA-256 与各自 IPSW 的原始成员完全一致。13G37 的原版基带启动返回成功，并在五条批量控制链路发送 QMI SYNC。10B329 的原版 CommCenter 也进入服务初始化，并在五条 CDC 控制链路发送 QMI SYNC。基带当前会按固件版本报告修订号，并根据原版 DMS 订阅发送电台模式变化。两版均未建立可用于原版应用的 PDP 数据会话。
+
+13G37 的原版路由器在空闲 QMUX Bulk IN 读取上返回 `0xe00002d6`，随后重启基带。完成 AMSS 校验后，13G37 的基带按虚拟时钟完成空闲的短 USB 传输，让原版读取端继续等待。该传输间隔随快照恢复。
+
+两块隔离 NAND 经原版恢复环境写入托管 APN `internet`，原生卸载、刷盘并关机。Chrome 发布构建的冷启动看到两版原版系统均把电台切到在线，10B329 的控制跟踪还记录了 DMS `Set Operating Mode` 和 WDS 承载查询。两版的浏览器样本均未建立 PDP 会话，基带 IP 收发计数为零。13G37 的浏览器轮使用写入 APN 的隔离 NAND，10B329 的浏览器轮使用 APN 对照前的隔离 NAND；10B329 的 APN 对照另外在原版冷启动中验证了电台模式及承载查询。浏览器原版状态栏 3G、Safari 经 Wisp 联网及原版开关仍待验收。
+
+N94 QMI 已补齐 WCDMA 数据能力、NAS 网络选择偏好和 System Info 查询及订阅、SIM 文件属性与刷新订阅，以及 WDS 当前承载类型。设备回归验证了快照恢复、低功耗断开、分组承载变化和原版 10B329 使用的 CDC 通知。隔离测试盘中的 APN 仅用于对照，尚未进入浏览器的导入和准备流程。[NAS 原始报文结构](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-nas.json)
+
+10B329 的对照把 NAS 通知排入已挂起的 HSIC，原版 EHCI 此时停止调度，CDC 队列没有被原版驱动读取。加入 HSIC 远程恢复后，原版驱动主动完成恢复并读走了五条通知。正式模型现用 EHCI 的恢复信号和端口状态中断唤醒有待收数据的基带端口。回归覆盖了快照恢复和队列清空后的再次挂起。
+
+10B329 的原版 NAS 注册请求未关闭默认的 Serving System 事件，13G37 的部分客户端明确关闭了该事件。模型现按 QMI 默认行为发送注册变更并遵守关闭请求。10B329 冷启动复测确认原版 CommCenter 收到 UMTS 注册通知，并继续查询网络、运营商、信号和基带状态。设备回归同时核对了关闭射频和持久低功耗的 DMS 枚举。原版 CommCenter 暂未发起 WDS Start Network，Safari 和飞行模式整机验收仍待通过。[QMI NAS 默认事件](https://www.scribd.com/document/381746890/Telit-LM940-QMI-Command-Reference-Guide-r1) [DMS 模式定义](https://github.com/linux-mobile-broadband/libqmi/blob/main/src/libqmi-glib/qmi-enums-dms.h)
+
+10B329 原版 CommCenter 已读取托管 APN。含普通上网和 OTA 激活 APN 的对照中，电台进入在线，三条其他数据上下文仍未匹配 APN。原版的 OTA 策略检查把普通上网上下文的可用状态设为关闭。此轮未发送 WDS Start Network。
+
+13G37 的隔离对照使用原版 Cellular 配置格式，将 APN 写入 `_wireless` 的当前主机偏好，刷盘并原生关机。原版 CommCenter 冷启动仍报告三个数据上下文缺少 APN。Chrome 冷启动约 256 秒首次报告电台在线，约 652 秒的最后取样中 IP 收发计数均为零。[Apple Cellular 配置结构](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.cellular.yaml) [Core Foundation 主机偏好范围](https://developer.apple.com/documentation/corefoundation/kcfpreferencescurrenthost)
+
+从此前能显示欢迎页的配对 13G37 NAND 准备独立测试盘，加入原版 Trek 固件和打开电台的原版偏好。正式网页控制台的 1.0 倍冷启动约两分钟报告电台在线，655 秒取样时仍停在启动画面，IP 收发均为零。使用同一来源的独立 NAND 副本和发布 CPU Worker，将测试时钟设为 0.65 倍，约 382 秒显示原版欢迎页，能看到五格信号。滑动并继续设置后进入 **Connect to iTunes**。此轮没有建立数据会话。
+
+原版 13G37 的偏好跟踪确认，配对盘只含按主机保存的 Cellular 配置时，CommCenter 的读取返回空。对同源测试盘增加普通偏好文件后，冷启动在进入在线模式前后均实际读取了第一条 APN。该对照尚未观察到 WDS Start Network。10B329 的另一轮对照补入多个 APN 用途后，原版仍报告另外三个上下文缺少 APN，普通上网仍受 OTA 激活策略控制。
+
+补入普通 Cellular 偏好文件的 13G37 配对 NAND 在 0.65 倍发布 Worker 中复测，约 476 秒出现显示五格信号的原版欢迎页。继续后仍进入 **Connect to iTunes**，原版 Home 菜单只有紧急呼叫和取消。完整观察窗口内没有蜂窝 IP 流量。同条件的 10B329 Chrome 对照报告电台在线，未看到原版可操作界面或蜂窝 IP 流量。暂保留 `utun` 和 `v86 Wi-Fi`，等待原版 3G 数据及 S4 浏览器激活验收。
+
+原版 13G37 设置助理在点按「继续」后成功读取 OTA 激活上下文，索引为 0，并从 CommCenter 确认分组网络已附着。随后读取到数据制式 `None`，因此转到 **Connect to iTunes**，未发起 MobileActivation 请求或 WDS Start Network。仅枚举 WLAN 的对照可进入原版 Wi‑Fi 选网页。WLAN 未关联时，该页也没有蜂窝激活选项。独立 N94 探针通过 HSIC 和 Wisp 完成了 DNS 与校验证书的 HTTPS，收到 HTTP 200。
+
+无会话时，基带的 WDS 当前承载查询现返回 `OUT_OF_CALL`，会话建立后仍返回 WCDMA。原版 13G37 只请求旧式 WDS 承载和休眠事件。隔离对照中的新版数据系统事件没有让原版驱动订阅该事件，发布构建继续使用原有 WDS 版本。旧式承载对照进入原版 CommCenter 的 WCDMA 制式处理，设置助理查询 OTA 上下文时仍收到 `None`，没有发起 PDP 会话。独立探针可通过 Wisp 到达 Apple 的激活 HTTPS 端点。[QMI WDS 事件与承载查询](https://pdfcoffee.com/telit-lm940-qmi-command-reference-guide-r1-pdf-free.html)
+
+原版 10B329 的普通数据上下文在电台上线后仍返回 `-2`，受 OTA 激活期间的数据策略限制。使用 10B329 对应 CDC 控制接口的独立探针，经 HSIC 和 Wisp 完成了 DNS 与校验证书的 HTTPS，收到 HTTP 200。写入 OTA APN 的整机对照中，原版电台已上线，尚未出现 Setup Assistant 的 OTA 激活请求或原版应用的 IP 收发。
+
+13G37 原版 CommCenter 已将全局制式设为 WCDMA，同时给每个分组上下文缓存了 `None`。原版漫游策略在三项配置标志均关闭时读取 `_wireless` 的 `InternationalRoamingEDGE`。只把这一项合并到隔离 NAND 的原版偏好后，恢复环境卸载、刷盘并正常关机。浏览器冷启动时，在线 OTA 上下文的制式从 0 变为 3，表示 WCDMA。已有偏好通过合并保留。新建蜂窝测试 Data 卷时，原生准备工具会在缺少系统种子偏好的情况下写入该选项。
+
+Chrome 中的原版 13G37 欢迎页和 **Update Completed** 页显示五格信号和 **3G**。继续后，原版设置助理通过蜂窝能力判断并调用 `_startActivation`。原版崩溃报告将主线程的 `SIGABRT` 定位到蜂窝激活分支构造运营商标识字典的调用。该轮没有 `WDS Start Network` 或蜂窝 IP 收发，也未取得激活记录。10B329 的同类漫游偏好对照已核实 SpringBoard 和 CommCenter 在运行，面板仍未显示可交互的设置流程，普通数据上下文仍受 OTA 策略限制。
+
+N94 模型将 HSIC 端口重新枚举与基带 PMU 重启作为两类硬件事件处理。端口复位清除地址和传输队列，保留电台注册和 PDP 会话。PMU 重启清除固件运行状态和 QMI 会话。设备回归覆盖了这两类事件。Chrome 另一次跟踪捕获到原版驱动主动拉低基带 PMU 复位线，后续又从原版固件启动，周期性的掉线仍在整机验证范围内。
+
+只读跟踪确认原版 Setup 收到的 `CTCarrier` 对象存在，`mobileCountryCode` 和 `mobileNetworkCode` 均为空。另一组原版 Carrier Lab 支持的测试号段已通过基带被客体读入，继续时仍得到相同结果。测试 Data 卷的生成流程现为蜂窝对照提供本地 APN 和原生漫游偏好。13G37 恢复环境已在隔离盘写入种子，原生卸载、刷盘和关机均通过。
+
+第一次用新建 Data 卷冷启动时，原版 BBUpdater 报错 35（固件内容不完整）。配对 System 卷的 Trek 链接指向 Data，格式化清除了六个链接目标。蜂窝测试准备模式现在从配对 System 卷内的原版 `Trek.Release.bbfw` 复制六个组件。13G37 原版恢复环境在独立 NAND 上完成复制、种子写入、刷盘和 D1881 关机。10B329 则在原版恢复环境中从 HFSX 种子写入相同的无线电、APN 和漫游偏好，随后正常关机。
+
+在新建 13G37 Data 卷的浏览器跑测中，原版系统重新完成 Trek 启动，欢迎页显示五格信号和 3G。原版设置助理接受语言和地区的触控输入，随后显示正在激活并选择蜂窝激活引擎。跟踪仍捕获空的订户 MCC 和 MNC，随后在构造运营商标识字典时抛出 Objective-C 异常。未观察到原版 WDS Start Network 或 Apple 激活请求。使用已有配对盘的独立只读跟踪同时确认，CommCenter 曾报告原版 SIM 初始化完成，后续提交给订户回调的 MCC 和 MNC 仍为空。
+
+在 13G37 的独立基带对照中，向原版驱动报告未配置的测试基带状态后，CommCenter 在读取该响应时触发原版断言并重启。本轮没有恢复订户标识，正式基带保留原有响应。10B329 的 `lockdownd` 与项目 iPhone 4 离线准备所用的二进制逐字节一致。隔离的 4s 测试盘复用了现有本地准备流程，经原版恢复环境写盘、刷盘并关机。带钥匙包的测试盘冷启动通过系统钥匙包初始化，随后启动原版用户态服务。
+
+13G37 的另一块隔离诊断盘在设置助理中省略空的运营商字段。该诊断保留原生 MobileActivation 会话创建和票据验证。原版重试通过蜂窝路由进入激活引擎，界面显示无法联系激活服务器。读取设置助理收到的原生错误对象后确认，`com.apple.MobileActivation.ErrorDomain` 的错误 `-2` 来自 `createSessionInfoWithCompletionBlock:`，详细原因是无法加载 `/System/Library/Caches/apticket.der`。诊断盘和检查过的本地 13G37 引导介质均缺少该文件。该轮没有 `WDS Start Network` 或客体 DNS/HTTPS 流量，因此没有 Apple 服务端激活结果。整机仍须使用与测试设备匹配的 Apple 签名恢复票据完成真实激活，再以同一 NAND 验证飞行模式冷启动。[Apple 软件授权与设备个性化](https://support.apple.com/guide/security/secure-software-updates-secf683e0b36/web)
+
+10B329 的离线测试盘在浏览器运行了约 622 秒客体时间。`backboardd` 与 `SpringBoard` 均加载了本地图形桥，原生方法钩子已经安装，检查时两个进程均无 GLES 上下文和可显示的窗口缓冲。按下 Home 后面板仍是黑屏。原生报告记录了 `assetsd` 多次在 `0x3b40700c` 异常退出，尚未建立与黑屏的因果关系。此次观察窗口电台未进入在线，也没有发起 WDS 会话。锁屏、Safari 经 Wisp 联网和飞行模式的整机验证仍待完成。
+
+10B329 中 `assetsd` 的重复故障地址经当次 dyld 缓存滑移换算到文件偏移 `0x0a6de000`，对应原始固件的一张全零页。在隔离 NAND 中用原版恢复环境显式重写了从固件核对过的 1,396 张零页，随后原生关机。浏览器冷启动后，原版 SpringBoard 实际显示锁屏，原版合成器完成了超过 790 次画面交换，检查未重新抓到此前的 `assetsd` 异常。锁屏左上角仍显示 `Searching…`，Home 和电源键可以唤醒面板，原版滑动解锁尚未通过。该轮 10B329 原版驱动暂停 HSIC 后断言基带 PMU 复位，随后反复报告 `forcePower` 超时。抓取窗口内未达到 DMS 在线或 WDS 数据会话，因此 Safari 和飞行模式尚未验收。完整 System 卷恢复路径已包含向原版 FTL 写入全零块的步骤。
+
+同一块 10B329 锁屏盘的只读检查发现，已恢复的 System 卷缺少 CommCenter 查找的 `/usr/local/standalone/firmware/Baseband/Trek/Trek-personalized.zip`，也无法打开通用包的原始路径。在独立副本上通过原版恢复环境向 Data 写入配对引导介质里的 `Trek.Release.bbfw`，在驱动查找位置创建符号链接，卸载两个卷并原生关机。原包 SHA-256 为 `c9e5f2bd91b9e8563eda2fd861788a1c24a6c41de23328cb52159e83a59504ed`。Chrome 发布 Worker 从这组介质冷启动，原版锁屏显示五格信号和 **3G**。观测到客体时间 860 秒时电台仍在线，蜂窝数据会话未启动，发送与接收计数均为零。独立 CDC/QMI 探针经同一 Wisp 中继访问 example.org，通过 TLS 证书校验并收到 HTTP 200。
+
+10B329 的媒体故障也经过原版线程调用栈核实。SpringBoard 等待 Fig 的远程调用，mediaserverd 的主线程阻塞在 `cmsmUpdateAirtunesPortListeners` 的互斥锁，另一个线程在 VirtualAudio 的属性查询中等待互斥锁。超时后媒体服务收到 `FigRPCTimeout_server` 请求，自行发送 SIGKILL。仅关闭“锁定声”的对照仍捕获到相同的媒体服务退出。此时滑动解锁与原版 Safari 的蜂窝请求仍待验证。
+
+在单独的 10B329 副本上，把 VirtualAudio 从 HAL 插件扫描目录移出，并关闭锁屏音效。观测窗口内没有再次捕获媒体看门狗的 SIGKILL，屏幕仍停留在锁屏。滑动生成 47 帧，原版驱动取走全部帧，`MTSimpleEmbeddedHIDManager` 记下最后的时间 140.501 秒，与客体时钟相符。原版 backboardd 的输入线程曾阻塞在 AppleHDQGasGaugeHID 到 UART 的同步调用。另一块副本从设备树省略未实现的电池计量设备后，输入线程回到 Mach 等待，但原版滑块仍未移动。音频和设备树调整均为隔离诊断。两次对照还观察到客体主动重启基带，从在线或已枚举状态退回离线。
+
+BackBoard 的原版输入路径把拖动转换为 `0x0bb9` 手指事件，位置从约 (50, 423) 移到 (203.5, 423) pt，随后发出取消事件。另一次短滑动可在真实 LCD 输出中把滑块推到右侧，当前仍未验收到主屏。基准 NAND 大小为 18,408,800,256 B，对应旧版 PPN 布局。复制并扩展到 18,426,101,760 B 后用发布构建冷启动，原版 `AppleARMBacklight` 记录已找到 CLCD 服务。扩展只为原有两颗 NAND 追加 NVRAM 区，原始盘仍可作为对照。
+
+采用追加 NVRAM 区的副本在发布 Worker 中，从客体约 166 秒到 307 秒连续报告 DMS 在线。原版背光可启停，SpringBoard 仍反复阻塞在 `FigPlayerRemoteClient_Register`，同期 mediaserverd 阻塞在 `cmsmUpdateAirtunesPortListeners`。在静音及省略未实现计量设备的对照中，两个进程均到达原生事件循环。该轮仍发生 HSIC 掉线，进入熄屏后 GPIO 0、1 被原版驱动屏蔽，Home 和电源键的释放边沿留在模拟器队列。原版设备树另把这两个按键的唤醒状态接到 D1881。此次尚未建立经过 WDS 的整机数据会话，Safari 不能作为已通过的验收项。
+
+对追加 NVRAM 的 10B329 基准盘按原版 `pthread_mutex_lock` 的布局读取了两个锁的所有者，并与内核线程 ID 交叉核对。mediaserverd 的主线程 0x24b4 持有属性查询线程 0x24b8 所等待的锁，后者也持有主线程所等待的锁。限制原版内核只调度一个核心后，SpringBoard 仍重启。省略蓝牙设备或仅将 AirTunes HAL 插件移出加载目录也未解除等待。单独移出 VirtualAudio 并关闭锁屏音效的对照，媒体服务越过初始化并进入原生事件循环。
+
+10B329 的本轮 CommCenter 已命中原版 APN 列表处理。OTA 激活策略为普通上网上下文 `0x1` 多次报告 `allowed=0`。相同启动窗口的 QMI 跟踪没有 WDS Start Network。用原版恢复环境只读检查该副本，两条标准 Lockdown 路径均返回 ENOENT。独立探针先前已通过 Wisp HTTPS。后续优先完成 SpringBoard 的原版主屏验收。
+
+使用 18,426,101,760 B 的 10B329 NAND，在原版恢复环境移出 HAL 扫描目录内的 VirtualAudio 插件，并关闭 SpringBoard 的锁定声。Chrome 发布 Worker 使用这份只读镜像及配对的引导盘，独立冷启动两次。两次均在测试标签页位于前台时，从原版锁屏滑入主屏并从 Dock 打开原版 Safari，状态栏显示 3G。首次完成解锁约在客体时间 152 秒，第二次约在 250 秒。原版 SpringBoard 在两次运行中均保持 PID 68，首次解锁后采样显示 SpringBoard 和 MobileSafari 主线程均已进入 UIKit 事件循环。首次在 Safari 输入地址时媒体服务曾重启，SpringBoard 仍在运行。这些调整仅写入测试镜像。
+
+第一次在 Safari 点按地址栏后，原版界面弹出 `Could not activate cellular data network`。复测启动 Safari 后，基带仍报告 DMS 在线，数据会话保持未启动，收发计数均为零。原版 Safari 的 3G/Wisp 网页加载仍等待普通数据会话能建立后验证。
+
+第三次冷启动使用沿用前述两项调整的 NAND 副本，并在原版恢复环境写入 `com.apple.preferences.sounds.plist` 的 `keyboard=false`。原版 SpringBoard 在客体约 189 秒完成滑动解锁。用 Safari 的屏幕键盘输入 `example.org` 并点按 Go 后，Safari 进入 Loading 并弹出同一个蜂窝数据激活报错。提交后的样本仍为 SpringBoard PID 68、mediaserverd PID 21、MobileSafari PID 120。启动到采样期间只出现一次 mediaserverd 的启动记录。基带在线，提交窗口内无 WDS Start Network，收发计数仍为零。保留了这份关闭键盘声的镜像和 Safari 提交后的截图。
+
+使用同一只读 10B329 NAND 的原始构建对照中，AppleUSBEHCI 在异步完成中断之后仍观察到已移除的队列头位于 ASYNCLISTADDR，随后捕获了 CommCenter 重启。现在 EHCI 在活动的异步队列上跟随横向链接，进入仍有效的环后才确认 Async Advance。设备回归覆盖从已摘除队列头切换到剩余环再确认中断。发布 Worker 复测中未复现该条队列头警告，原版仍出现过 HSIC 重试，随后成功入网并显示 3G。原版 Safari 提交 `example.org` 后仍报蜂窝数据激活失败，基带计数为零。[EHCI 规范 4.8.2](https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/ehci-specification-for-usb.pdf)
+
+临时 NAND 经过原版恢复环境核实，原托管 APN 使用合并的 `513` 用途。将普通上网和 OTA 激活改为两个独立条目后，发布 Worker 再次冷启动、显示 3G 并打开原版 Safari。提交 `example.org` 后仍无 WDS Start Network，基带没有收发客体 IP 包。同期同一 Wisp 中继的独立 N94 10B329 CDC/HSIC 探针完成了 DNS 和校验证书的 HTTPS，并收到 HTTP 200。
+
+用分项 APN 的只读诊断构建观察原版 CommCenter 查询 Lockdown 的返回值。26 个票据查询样本全部返回无票据，普通上网上下文的 16 个有效策略样本均返回 `allowed=0`。在另一独立副本中恢复 10B329 的 Apple 签名 `lockdownd`，校验散列、核对受影响的八个系统扇区，并移走离线设置助理偏好。原版恢复环境刷盘并正常关机。该副本用于验证原版激活流程。
+
+原版设置助理从滑动欢迎屏进入语言和地区选择，随后通过 3G 启动 OTA 激活。QMI WDS 启动成功。两次尝试均通过同一 Wisp 解析 `albert.apple.com`、建立到 443 的 TCP 连接并收到 Apple TLS 1.2 证书链。客体在发出 ClientKeyExchange 前关闭了连接，设置助理报告无法联系激活服务器。连接所用链根是 DigiCert Global Root G2，原版 10B329 的 `securityd` 内置根中没有它。主机使用相同链验证域名成功。[Apple 公布的服务器证书链](https://valid-gr2-rsa.apple.com/)
+
+在隔离副本的用户信任库中加入同一张公有根证书后，保持原版校验流程，地区选择与前次一致。首次尝试和原版设置助理的 Try Again 重试均启动了 WDS 会话，经 3G/Wisp 完成 TLS 1.2 握手，双向交换了应用数据。原版 Setup 两次均从 Apple 的响应显示 Activation Error，界面报告无法完成激活请求。客体解析到的错误页面没有激活确认或可用的具体错误码。这份测试 NAND 未获得有效激活票据，原版 Safari 的普通数据会话仍未通过验收。
+
+在 iPhone 4 的同源离线 NAND 上重新跟踪冷启动。引导记录确认该盘使用本地离线设置。原版 launchd 将进程记入 CommCenter 沙盒，加载的实际程序是 `CommCenterClassic`。在客体 104.749 秒，N90 接受普通上下文 1 的 `AT+CGACT=1,1`。19 毫秒后接受同一上下文的 `CGDATA` 并打开原始 IP 通道，约 1.4 秒后已经收发 IPv4 包。原版程序只有一处 `lockdown_copy_value` 调用，读取的是 `ActivityURL`。本轮五次捕获到该调用返回对象，首个返回样本在建链约 29 秒后。4s 加载的是另一份原版可执行文件 `CommCenter`，跟踪到 `DeviceHasExistingTicket` 返回无票据后，普通上下文 1 的 OTA 策略返回 `allowed=0`。两条路径的差异发生在普通数据会话建立之前。
+
+4s 的跟踪进一步定位到原版 CommCenter 通过 QMI BSP 查询调制解调器的业务状态。基准运行中三次 `Get Postponement State` 均收到不支持的应答。诊断原型通过 TLV 3 报告虚拟基带的本地业务状态和未发送票据的结果。原型两次成功应答后，原版程序采到了业务状态 0。该轮采到的 49 次 Apple 票据查询均返回无票据。旧记录中一次 `type=1, allowed=1` 来自只按虚拟地址归属的采样，已在后续跟踪中排除。
+
+原版 CommCenter 的 BSP 初始化还读取芯片型号和序号。`Get Chip ID and Serial Number` 的 TLV 1 包含两个小端 32 位值。型号使用 10B329 Trek 固件清单的 MDM6610 芯片编号 `0x5a00e1`，虚拟熔丝值沿用 DLOAD 查询中返回的零。原版 CommCenter 接受了诊断原型中的两次读取，并在后续初始化中将射频切换为在线，状态栏显示 3G。回归覆盖芯片应答的 TLV、拒绝带额外参数的读取，以及读取前后保持未启动的数据会话。
+
+带两项 BSP 应答的试验构建在 0.5 倍客体时钟冷启动。芯片查询成功两次，业务状态查询在客体 149.696 秒成功，初次 Safari 提交 HTTPS 网址时射频仍为 `Offline`。由原版设置开关飞行模式后，CommCenter 发出 DMS 模式切换，虚拟基带进入 `Online` 并返回 NAS 服务系统。客体状态栏变为 `No Service`，普通 WDS Start Network 和目标站点 IP 包仍为零。重发虚拟基带当前的注册通知也未恢复客体服务。该轮原版 Safari 显示无法连接互联网。
+
+同一只读介质的诊断对照在 BSP 业务状态应答中追加 TLV `0x19`，报告虚拟测试网的运营商 OTA 配置服务已停用。原版成功接收应答，飞行模式重连后虚拟射频进入 `Online`。原版设置确认蜂窝数据、3G 和数据漫游均打开。状态栏仍显示 `No Service`，Safari 重试后的 WDS 建链和目标报文计数为零。
+
+在隔离对照中让虚拟射频从冷启动起处于 `Online`，原版仍未完成入网。虚拟基带向已登记的 UIM 客户端重报 SIM 状态，再向 NAS 客户端依次报告搜索和注册，Safari 重新加载 `https://example.org` 后依旧没有 WDS Start Network 和目标站点报文。试验中的 BSP 业务状态应答伴随原版启动后无法入网，已从正式设备模型撤回。正式模型保留了已验证的芯片查询修复。
+
+重新构建正式 Worker 后，0.5 倍时钟复测在客体约 108 秒滑动解锁。BSP 芯片读取成功两次，CommCenter 自行发送 DMS 在线命令，客体约 150 秒进入 3G，无需切换飞行模式。原版 Safari 提交 `https://example.org` 后弹出 `Could not activate cellular data network`。WDS Start Network 次数和基带 IP 收发计数均为零。基于同一正式设备模型的独立 CDC/HSIC 探针经 Wisp 通过目标站点证书校验并收到 HTTP 200。
+
+重新核对 10B329 原版 `server_CTGetPacketContextActiveByType` 后，确认旧的单次 `type=1, allowed=1` 无效。`Controlling dataAllowed to be for OTAActivation` 只在基带激活条件未通过的回退分支打印，日志实参中的 `allowed` 由 `type == 0x200` 直接生成。新跟踪同时核对指令位置和格式字符串地址，普通上网 `type=1` 的有效回退样本为 `allowed=0`。
+
+跟踪点延伸到原版的 PDP 索引查询、最终结果和 WDS 发送。正式模型的 3G 窗口内，原版查到类型 `1` 配置了 PDP 索引 `0`。在 OTA 激活和运营商业务控制分支之后，查询结果是 `-2`。没有进入 WDS 发送，Safari 复现蜂窝数据网络激活报错。静态检查还确认 `DeviceManagement` 分支在运营商业务制备条件未通过、相关配置存在时限制普通数据。引导介质中测试 PLMN `00101` 对应系统自带 `CarrierLab.bundle`，其原始 `carrier.plist` 无该配置字典。运行时还需确认该分支的配置来源。
+
+基带补全测试订户元数据。DMS Get MSISDN 返回 `NotProvisioned`，对应没有分配电话号码的测试 SIM。10B329 原版号码查询回调会处理该状态，原先的 `Unsupported` 则走记录错误后退出的分支。NAS Get Home Network 和在线 Serving System 应答明确报告 `001-01` 是 3GPP 网络，MNC 为两位。回归核对这三项应答和离线注册状态。[libqmi DMS 错误枚举](https://github.com/linux-mobile-broadband/libqmi/blob/main/src/libqmi-glib/qmi-errors.h) [libqmi NAS 应答定义](https://chromium.googlesource.com/chromiumos/third_party/libqmi/+/refs/tags/1.34.0/data/qmi-service-nas.json)
+
+沿用虚拟基带本地业务制备状态的 BSP 对照，原版普通上下文的策略检查通过，共五次返回 PDP 索引 `0`。飞行模式重连后，虚拟电台在线，NAS 服务系统读取成功，原版状态栏仍显示 `No Service`，设置的运营商名称不可用。两次对照均未进入 WDS 发送路径。普通上下文的策略检查和原版认可的蜂窝网络注册是两项独立条件。
+
+正式基线发过一次无参数的 DMS `ExitNoServiceState`，本地业务制备对照没有发出该命令。正式模拟器补上该应答，DMS `Set Operating Mode` 继续负责控制射频。原版运营商选择页触发 NAS `Network Scan`。扫描应答补上后，原版列出本地 WCDMA 运营商 `v86`。点选后原版发送 NAS `Initiate Network Register`，手动目标为 `001-01`，制式为任意。模拟器补上了对本地网络的选择、查询和注册状态通知。[libqmi NAS 扫描与注册定义](https://chromium.googlesource.com/chromiumos/third_party/libqmi/+/refs/tags/1.34.0/data/qmi-service-nas.json)
+
+运营商选择的隔离对照中，原版收到了选网成功应答，并进入 NAS 注册通知处理。状态栏仍显示 `No Service`，Safari 重载目标网址后无 WDS 请求和客体 IP 报文。新版正式模型的冷启动自动进入 3G，原版 CommCenter 在处理 NAS 通知时将 `Data Attached` 重新计算为 `true`。该轮没有发出 `ExitNoServiceState`，说明自动连接无需该命令。随后 Safari 触发的普通类型查询仍因 OTA 限制五次返回 `-2`，界面显示蜂窝数据网络激活失败。新版的独立探针通过相同 Wisp 完成 DNS 和校验证书的 HTTPS，收到 HTTP 200。
+
+新版正式模型也通过原版设置的手动选网复测。NAS 扫描和手动注册各成功一次，原版在 `v86` 行显示选中标记并保持 3G。原版 Safari 重载 `https://example.org` 后报告 `A data connection is not currently allowed`。本轮普通 WDS 请求和目标站点报文均为零，端到端验收未通过。
+
+
+### 2026-11-27：原版激活请求与 FairPlay 签名
+
+在一份隔离的 10B329 NAND 上恢复 Apple 签名的原版 `lockdownd`，沿用公有 DigiCert 根证书信任库。原版设置助理经 3G/Wisp 完成 TLS 并收到 Apple 的通用 Activation Error。完整请求显示 `ActivationInfoComplete=false`，`ActivationInfoErrors` 为 `Could not sign with necessary certificate`，且缺少 `FairPlaySignature` 和 `FairPlayCertChain`。按原版进程、调用参数和同一栈指针核对，`lockdownd` 在 `0x10F48` 调用其内置签名函数 `0x25634`，两次均在 `0x10F4C` 返回 `-42052`（`0xFFFF5BBC`）。独立 OpenSSL 检查确认请求的 CSR 自签名正确，失败发生在 FairPlay 签名层。
+
+BSP 芯片身份查询存在一个独立的字段顺序错误。原版 `CommCenter` 在 `0x2A0C76` 先读取并倒序保存第一个 32 位值作为基带序号，再在 `0x2A0CC4` 读取第二个值作为芯片 ID。旧模型把两者写反，实际请求因此显示 `BasebandSerialNumber=005a00e1`、`BasebandChipID=0`。修复并冷启动后，原版请求正确报告空白虚拟熔丝序号 `00000000` 和 MDM6610 芯片 ID `0x5A00E1`。
+
+10B329 恢复设备树的 `/product/product-id` 也是全零。该 build 原版 N94 iBoot 在 `0x9FF1B4F2` 调用 `0x9FF27750`，取得 `0x9FF4154C` 的 20 字节机型标识并复制到设备树。直接引导现补上同一行为，仅填充长度为 20 的全零占位；已有非零标识保留。该值是机型数据，不是另一个设备的序列号或密钥。
+
+补齐产品标识后的同盘冷启动，原版 FairPlay 签名函数返回 `0`。按进程页表重组的原版请求为 `ActivationInfoComplete=true`，包含 128 字节签名和 2812 字节证书链。用链中原版 iPhone FairPlay 证书的公钥独立验证 `ActivationInfoXML` 的 RSA/SHA-1 签名成功。此步骤无需外部 FairPlay 私钥或替换签名器。
+
+Apple 对签名成功请求的回复改为 **Device Unknown**。该请求中的 `SerialNumber` 和 `ModelNumber` 仍为空，`UniqueChipID=0`，`UniqueDeviceID` 为 40 个 `f`；本轮没有取得激活记录。不能把机型标识修复或传输成功记为 Apple 已激活。原版 Safari 的普通蜂窝数据端到端验收仍待完成。
+
+`node tests/ios/boot-tree.mjs`、`node tests/ios/n94-baseband.mjs` 和 `node tests/ios/devices.mjs` 通过，正式 `cpu-worker.js` 构建无编译错误。修复后的独立 N94 CDC/HSIC 探针仍经同一 Wisp 对 example.org 完成证书校验并收到 HTTP 200。原版请求、响应、签名验证和截图的本机证据保存在 `n94-ios6-3g-20261126/activation-20261127/`。完成激活诊断后删除本轮 NAND 副本，后续 Safari 对照复用只读主屏基线。
+
+补齐产品标识和芯片字段后的本地业务状态对照复用只读主屏基线。在运行时为 BSP `Get Postponement State` 提供 TLV 3 `[0,0,2,0]` 和 TLV `0x19` 的 `kActivationModeBypass=2`，原版成功接收一次。原版飞行模式开关使 DMS 从低功耗转为在线，系统仍显示 **No Service**。普通上网类型的有效 PDP 查询返回索引 `0`，但没有 WDS Start Network。原版 Safari 使用屏幕键盘提交 `example.org` 后显示未连接互联网，目标 DNS/TCP 报文和基带 IP 收发均为零。该业务状态应答只用于运行时诊断，未纳入正式模型；这轮没有新建 NAND 镜像。Apple **Device Unknown** 和原版 Safari 端到端验收仍未解决。
+
+
+### 2026-11-27：隔离普通数据激活策略
+
+在保留的原版主屏基线上建立一组隔离 boot/NAND。CommCenter 查询路径的两处 BL（`0x7FF24`、`0x80170`）仅对普通类型 `1` 返回本地数据许可；其他类型尾调用原谓词，保留原参数、SP 和 LR。原版普通 PDP 索引由 `-2` 变为 `0`，但这两处修改本身没有触发 WDS。16 个实际执行的 Thumb 机器码用例核对了分支范围和寄存器保留。
+
+可选的前台 UIKit 诊断 App 从原版主屏手动打开，调用原版 CoreTelephony 普通 PDP 0 断言 API。原版返回 CTError `0/0` 并成功持有断言，CommCenter 进入根据断言激活 PDP 的路径。此前守护进程启动实验已撤回，曾导致启动问题的 launchd.conf 不在当前盘中；rc.server 备用方案被自动审批拒绝且从未执行。前台 App 安装不修改系统启动入口。
+
+扩展只读采样核对到实际 `_SetPacketContextActive` 请求：ID `0`、active `1`，专用标志全为零。`0x7B9A0` 调用 `0x29F4A0` 后返回 `0`，随后 `0x7BAFE` 使用格式串 `0x721B2C` 记录类型掩码 `0x1` 因基带激活状态 `false` 而不支持。该检查早于先前观察的后段业务制备检查，解释了普通 PDP 索引已经有效却仍未发出 WDS 的现象。
+
+第三处本地策略只允许 PDP 0 且 tethering、provisioning、OTA 和 mask-0x1000 标志均为零的调用返回许可。其他调用保留原谓词，不改变设备对 Apple 的激活身份。新增 24 个实际机器码执行用例通过，核对普通与专用用途分支以及原参数、SP 和 LR。
+
+第三处策略的运行时对照使原版 CommCenter 成功发出普通 WDS Start Network，并成功读取 Runtime Settings。HSIC 应答和通知队列随后为空，表明客体已取走消息。该轮原版 Safari 仍显示未连接互联网，基带 IP 收发均为零，不能记为端到端成功。同一策略写入隔离盘后的冷启动直接 Safari 对照也能建立 WDS，无需前台 App 先持有断言，但仍没有客体 IP 报文。
+
+Device Unknown 的身份来源进一步定位到原版 MobileGestalt：序列号读 IOPlatformExpertDevice 的 IOPlatformSerialNumber，型号读 model-number，ECID 读 /chosen/unique-chip-id，这些恢复树字段仍为空或零。40 个 f 的 UDID 是原版计算失败的回退值，计算还需要 Wi-Fi/蓝牙 MAC 及按 UDIDVersion 选择的 ECID 或 IMEI。Apple 后端没有指明单个错误字段；现有证据不能把某一个字段单独认定为官方拒绝原因。
+
+只读原版 SystemConfiguration 对照解释了最后一处阻断：`pdp_ip0` 已有 `192.168.86.100`，服务 DNS 已有 `192.168.86.1`，但运行时服务 `Available=false`、`PrimaryRank=Never`，全局 IPv4/DNS 均未发布，默认路由可达性为零。原版 `0x7E0F0` 接收接口索引 `0`、requestedAvailable `1`，在 `0x7E18E` 调用激活谓词后返回 `0`，`0x7E1B6` 使用格式串 `0x720727` 明确记录因基带未制备或激活而强制隐藏数据服务。下游 `0x38E6A` 因此把服务主路由优先级设为 Never。
+
+第四处策略仅对当前快照的普通接口索引 `0` 且 requestedAvailable 恰为 `1` 返回许可，其他接口及显式不可用请求尾调用原谓词；下游原版无线电和漫游检查保留。新增 16 个实际 Thumb 执行用例通过，四处策略共 56 个用例。901 个受影响的压缩资源分叉扇区全部先校验再写入，经原版恢复内核 flush、卸载和 D1881 shutdown PASS。最终 CommCenter SHA-256 为 `af54d13e11681014f9cafc2c94dd9d458e7e4d81d95deb13f56b768f2d263683`。
+
+四处策略持久化后，使用正式 `build/v86-arm64.wasm` 冷启动，直接通过原版屏幕键盘让 Safari 打开 `http://example.org/`。该次启动没有运行前台诊断 App 或调用 PDP 断言 API。原版成功发出一次 WDS Start Network、读取 Runtime Settings、经 HSIC/Wisp 完成 example.org DNS 往返，并在客体时间 162.565 秒发出带 `Mobile/10B329 Safari/8536.25` User-Agent 的 `GET /`；162.664 秒收到 `HTTP/1.1 200 OK`。状态栏显示 3G，Safari 标题为 Example Domain，正文完整可见。此项普通数据端到端验收通过；这次验收使用 HTTP，没有把独立探针的 HTTPS 成功当作原版 Safari HTTPS 证明。
+
+页面验收后才手动运行前台 App 的只读检查，确认全局主接口为 `pdp_ip0`、全局 DNS 为 `192.168.86.1`、普通服务 Available 为 true，默认路由可达性 flags 从零变为 `0x50003`。同次稳定 3G 下原版 MobileGestalt 仍返回空序列号、空型号、ECID 0 和 40 个 f 的 UDID，但 IMEI 已能读取为本地测试值 `000000000000018`，与 `src/apple/cellular_sim.js` 一致。ICCID/IMSI 的两个长名称查询返回 NULL；未确认这些名称是受支持的 MobileGestalt 键，故不据此断言 SIM 数据不存在。此前签名请求缺少这些字段仍是兼容性线索。Apple 的 Device Unknown 没有字段级错误码，原始设备身份缺失仍未修复，也没有获得 Apple 激活记录。
+
+镜像、启动入口、机器码用例和验收证据保存在 `n94-ios6-3g-20261126/ordinary-data-20261127/`。`safari-acceptance.json`、`cold-four-native-trace.json`、`cold-four-network-identity.json` 和 `safari-example-org-3g.png` 对应本次真实冷启动。保留唯一有效的 `boot-ordinary-isolated.img` / `nand-ordinary-isolated.img`；临时服务路径仅为同一文件的符号链接，没有另存一份 NAND。`launch.sh` 启动本地只读测试入口 `http://127.0.0.1:8260/test.html`。弃用 NAND 及完成测试的恢复镜像已删除，见 cleanup.json；原始基线保留。
+
+### 2026-11-27：WLAN 硬件与 3G 后端分离
+
+恢复 BCM4330 的 USB 枚举、OTP、固件上传及原版控制接口，系统启动时独立于虚拟 3G 选项提供 WLAN。HSIC 第三端口、GPIO 31 DEVICE_READY 与 GPIO 47 HOST_READY 属于 WLAN；第二端口及原有基带 GPIO 继续服务 3G。无线电控制和空扫描由 BCM4329/BCM4330 共用本地控制实现，没有虚拟 AP、成功关联或 net0 收发路径。旧 WLAN 联网快照仍要求冷启动，新硬件快照保留待完成握手、控制应答和中断。
+
+10B329 原版 WLAN 驱动识别出本地 MAC 并上传固件。TRX 声明长度为 240,070 字节，实际上传为 242,458 字节；原模型把 TRX 长度当作整个上传上限而拒绝后续尾部，现对完整传输使用 2 MiB 上限并报告实际字节计数。正式构建冷启动后，原版日志报告 `setupFirmware(): Succeeded` 与 `setupDriver(): Succeeded`，无线电已启用，扫描结果为空，未关联。原版 Safari 的 3G 共存复测结果见本轮验收记录。
+
+iOS 6 的原版扫描器使用 `iscan` / `iscanresults`，已补齐增量扫描完成与零 BSS 结果应答；设备用例及原版扫描器运行时对照通过，正式运行文件包含同一实现。WLAN 无线电开启且未关联时，原版 Safari 经普通 3G PDP/HSIC/Wisp 对 example.org 发出请求，在客体时间 175.528 秒收到 HTTP 200 并显示正文，3G 共存验收通过。本轮复用既有只读镜像，没有新增 NAND 副本；日志、截图及验证边界见 `n94-ios6-3g-20261126/wlan-hardware-20261127/acceptance.json`。

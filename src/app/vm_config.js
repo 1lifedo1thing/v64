@@ -9,10 +9,9 @@ import { CPU_PROFILES, MACHINE_CPU_PROFILES, ARM_MACHINE_TYPES, CPU_TYPES, FIRMW
     check_machine_options } from "../machine_options.js";
 import { ANDROID_DEVICES as ANDROID_DEVICE_MODELS } from "../android/bootloader.js";
 import { DEFAULT_GLES_VERSION, GLES_VERSIONS } from "../android/devices.js";
-import { IOS_RESTORES, N90_RESTORE, N94_IOS9_RESTORE, ios_restore } from "../ios/catalog.js";
+import { IOS_RESTORES, N90_RESTORE, ios_restore } from "../ios/catalog.js";
 import { ios_media_size } from "../ios/boot_media.js";
 import { n94_ppn_geometry } from "../apple/ppn_geometry.js";
-import { IOS_NETWORK_RELAY } from "../ios/network.js";
 import { SYBORG_DEVICE, SYBORG_MEDIA } from "../symbian/catalog.js";
 import { SYBORG_MACHINE, SYBORG_PROFILE, SYBORG_C_SEEDS, SYBORG_MIB, syborg_wisp_url } from "../symbian/syborg_profile.js";
 import { DISK_OPTIONS, DISK_ERRORS, check_disk_options } from "../disk_options.js";
@@ -167,11 +166,12 @@ export const ANDROID_DISPLAYS = ["device", "window"];
 /** the GLES version an emulator image announces on the host's GPU (docs/plan/gles3-plan.md) */
 export const ANDROID_GLES_VERSIONS = Object.keys(GLES_VERSIONS);
 /** @typedef {{model: string, build: string, nand: Image | null, boot_media?: Image | null, boot_args: string, verbose: boolean,
- *     gles_proxy: boolean, orientation: 0 | 90 | 180 | 270, network: boolean, network_relay: string}} IOS */
+ *     gles_proxy: boolean, orientation: 0 | 90 | 180 | 270, cellular: boolean, network_relay: string}} IOS */
+const DEFAULT_WISP_RELAY = "wisps://wisp.mercurywork.shop/v86/";
 /** @type {IOS} */
 const IOS_DEFAULTS = { model: N90_RESTORE.model, build: N90_RESTORE.build, nand: null,
-    boot_args: "", verbose: true, gles_proxy: true, orientation: 0, network: false, network_relay: IOS_NETWORK_RELAY };
-export const SYMBIAN_NETWORK_RELAY = IOS_NETWORK_RELAY;
+    boot_args: "", verbose: true, gles_proxy: true, orientation: 0, cellular: false, network_relay: DEFAULT_WISP_RELAY };
+export const SYMBIAN_NETWORK_RELAY = DEFAULT_WISP_RELAY;
 /** an android section's defaults
  * @type {Android} */
 export const ANDROID_DEFAULTS = { device: "cf_arm64_only_phone", gpu_mode: "swiftshader", vendor_ramdisk: "release", debug_ramdisk: null, selinux: "enforcing",
@@ -244,7 +244,7 @@ export function new_ios_config(name, media, gles_proxy, profile = N90_RESTORE)
     Object.assign(c.display, { adapter: "none", vram_mb: null, proxy: false });
     c.network = [];
     c.sound.device = "none";
-    c.ios = { ...IOS_DEFAULTS, model: profile.model, build: profile.build, gles_proxy, network: profile === N90_RESTORE,
+    c.ios = { ...IOS_DEFAULTS, model: profile.model, build: profile.build, gles_proxy, cellular: profile === N90_RESTORE,
         ...(profile === N90_RESTORE ? { nand: media } : { boot_media: media }) };
     return c;
 }
@@ -296,7 +296,17 @@ export function with_defaults(config)
     c.floppies = Array.isArray(c.floppies) ? c.floppies.map(f => Object.assign({ image: null, disk_option: "read_only" }, f)) : [];
     c.kernel = is_object(c.kernel) ? Object.assign({ bzimage: null, initrd: null, cmdline: null, multiboot: null, from_filesystem: false }, c.kernel) : null;
     c.android = is_object(c.android) ? Object.assign({}, ANDROID_DEFAULTS, c.android) : null;
-    c.ios = is_object(c.ios) ? Object.assign({}, IOS_DEFAULTS, c.ios) : null;
+    if(is_object(c.ios))
+    {
+        const { network, ...ios } = c.ios;
+        if(ios.cellular === undefined && network === true)
+        {
+            ios.cellular = true;
+            if(ios.network_relay === "fetch") ios.network_relay = DEFAULT_WISP_RELAY;
+        }
+        c.ios = Object.assign({}, IOS_DEFAULTS, ios);
+    }
+    else c.ios = null;
     if(is_object(c.symbian)) c.symbian = { network: false, network_relay: SYMBIAN_NETWORK_RELAY, ...c.symbian };
     section("display", { adapter: DEFAULT_FORM.graphics_adapter, vram_mb: DEFAULT_VGA_MEMORY_SIZE, proxy: false, vulkan: "none", displays: 1 });
     c.network = Array.isArray(c.network) ? c.network.map(n => Object.assign(default_network(), n)) : [default_network()];
@@ -545,11 +555,9 @@ export function validate_config(config)
                 problem("ios.boot_args", "Use a single line of up to 160 characters");
             bool(ios.verbose, "ios.verbose");
             bool(ios.gles_proxy, "ios.gles_proxy");
-            bool(ios.network, "ios.network");
-            if(typeof ios.network_relay !== "string" || !/^(wisps?:\/\/[^\s]+|fetch)$/.test(ios.network_relay) ||
-                (profile === N94_IOS9_RESTORE && ios.network && ios.network_relay === "fetch"))
-                problem("ios.network_relay", profile === N94_IOS9_RESTORE ? "Use a wisp:// or wisps:// relay URL" :
-                    "Use a wisp:// or wisps:// relay URL, or fetch for HTTP with CORS");
+            bool(ios.cellular, "ios.cellular");
+            if(typeof ios.network_relay !== "string" || ios.cellular && !/^wisps?:\/\/[^\s]+$/.test(ios.network_relay))
+                problem("ios.network_relay", "Use a wisp:// or wisps:// relay URL");
             if(![0, 90, 180, 270].includes(ios.orientation)) problem("ios.orientation", "Choose portrait or a right-angle rotation");
         }
         if(profile && (cpu.type !== "arm32" || cpu.cores !== profile.cores || cpu.parallel || cpu.profile !== profile.cpu || config.memory.mb !== 512))
@@ -1022,7 +1030,7 @@ export function config_to_options(config, env)
         const ios = config.ios, profile = ios_restore(ios.model, ios.build);
         if(!profile || machine.type !== profile.machine) throw new Error("The iPhone model and build do not match the machine");
         const nand = image(ios.nand), prepared = image(ios.boot_media);
-        const network = ios.network && (profile === N90_RESTORE || profile === N94_IOS9_RESTORE);
+        const cellular = ios.cellular === true;
         const boot_args = [ios.verbose ? "-v serial=3" : "serial=3", "rd=disk0s1s1", ios.boot_args.trim()].filter(Boolean).join(" ");
         return {
             machine_type: profile.machine, apple_model: ios.model, apple_build: ios.build, cpu_type: "arm32", cpu_profile: profile.cpu,
@@ -1033,10 +1041,10 @@ export function config_to_options(config, env)
             cpu_worker_url: "build/cpu-worker.js" + env.query_append,
             wasm_path: "build/" + (env.debug ? "v86-arm64-debug.wasm" : "v86-arm64.wasm") + env.query_append,
             screen: { container: env.screen_container }, graphics_adapter: "none", net_device: { type: "none" },
-            network_relay_url: network ? ios.network_relay : undefined,
-            gles_backdoor: ios.gles_proxy && (profile === N90_RESTORE || profile === N94_IOS9_RESTORE),
-            ios: profile === N90_RESTORE ? { nand_boot: true, nand: { ...nand, disk_option: "read_write" }, boot_args, network: ios.network } :
-                { boot_media: prepared, nand: nand && { ...nand, disk_option: "read_write" }, boot_args, display: true, network },
+            network_relay_url: cellular ? ios.network_relay : undefined,
+            gles_backdoor: ios.gles_proxy,
+            ios: profile === N90_RESTORE ? { nand_boot: true, nand: { ...nand, disk_option: "read_write" }, boot_args, cellular } :
+                { boot_media: prepared, nand: nand && { ...nand, disk_option: "read_write" }, boot_args, display: true, cellular },
             initial_state: image(config.initial_state), disable_speaker: false, autostart: true,
         };
     }
