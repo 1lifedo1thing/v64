@@ -3,7 +3,11 @@
 These ARMv7 binaries are compiled from `tools/ios/guest` with macOS Command
 Line Tools and local symbol-only link stubs. They contain v86 code and
 ad-hoc signatures, without Apple framework implementations, firmware or keys.
-They target the supported N90 iOS 6.1.3 build 10B329 runtime.
+The application installation helpers target N90 iOS 6.1.3 build 10B329.
+`v86-n94-restore` is a temporary N94 10B329 restore guest used by the
+iPhone 4s creation wizard. It writes the owner's prepared volumes through
+the original NAND driver, flushes them and shuts down before the new
+machine cold-boots its system. It is not installed into the system volume.
 
 `manifest.json` binds each binary and its build inputs to SHA-256 digests.
 `make app` and `make pages` verify and copy this complete set on any build

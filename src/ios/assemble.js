@@ -15,7 +15,7 @@ import { NAND_BYTES, NAND_SLOT, nand_offset } from "../apple/nand_geometry.js";
 import { N90_RESTORE } from "./catalog.js";
 import { ios_media_size, SYSTEM_OFFSET, write_ios_media_header } from "./boot_media.js";
 
-function restore_keys(ipsw, source, profile, components)
+export function restore_keys(ipsw, source, profile, components)
 {
     const keys = keys_parse(source, profile);
     for(const name of ["Kernelcache", "DeviceTree", "RestoreRamdisk", "RootFileSystem"])
@@ -34,7 +34,7 @@ export async function verify_restore_keys(ipsw, source, expected, report, progre
     }, profile);
 }
 
-async function restore_boot_files(ipsw, keys, profile, progress)
+export async function restore_boot_files(ipsw, keys, profile, progress)
 {
     async function payload(name)
     {
@@ -46,16 +46,16 @@ async function restore_boot_files(ipsw, keys, profile, progress)
     const tree = await payload("DeviceTree");
     read_restore_tree(tree, profile);
     const kernel = complzss_decompress(await payload("Kernelcache"));
-    await payload("RestoreRamdisk");
+    const ramdisk = await payload("RestoreRamdisk");
     const logo = keys.images.AppleLogo ? await payload("AppleLogo") : undefined;
-    return { kernel, tree, ...(logo ? { logo } : {}) };
+    return { kernel, tree, ramdisk, ...(logo ? { logo } : {}) };
 }
 
 export async function prepare_ios_boot_media(ipsw, source, profile, progress = () => {})
 {
     const { components } = select_ipsw_restore(ipsw, profile);
     const keys = restore_keys(ipsw, source, profile, components);
-    const parts = await restore_boot_files(ipsw, keys, profile, progress);
+    const { ramdisk, ...parts } = await restore_boot_files(ipsw, keys, profile, progress);
     const root = keys.images.RootFileSystem;
     const entry = ipsw.member(root.file);
     return async media => {

@@ -1,0 +1,49 @@
+<!doctype html><html><head><meta charset="utf-8"><base href="/">
+<!-- Local acceptance: run with tests/app/browser_runner.mjs, isolated=1 webgpu=1,
+     TEST_ARTIFACT_DIR and a persistent BROWSER_PROFILE. Select the owner's IPSW
+     and keys through the real wizard, then visually verify the cold-boot screen
+     before calling accept_lock_screen() in DevTools to save evidence and pass. -->
+<title>iPhone 4s iOS 6 creation acceptance</title>
+<link rel="stylesheet" href="/src/app/app.css">
+<style>#screen{width:320px;height:480px}#screen canvas{width:320px;height:480px}#log{max-height:150px;overflow:auto}</style>
+<script type="importmap">{"imports":{"v86":"/build/libv86.mjs"}}</script>
+</head><body><pre id="result">Running: choose the local iPhone 4s IPSW and keys in the wizard.</pre>
+<pre id="log"></pre><div id="screen"><div></div><canvas></canvas></div>
+<script src="/build/glbridge/libv86-webgpu.js"></script>
+<script type="module">
+import { V86 } from "/build/libv86.mjs";
+import { open_wizard } from "/src/app/ui/wizard.js";
+import { VMStore } from "/src/app/vm_store.js";
+import { config_to_options, check_config } from "/src/app/vm_config.js";
+const result=document.querySelector('#result'),output=document.querySelector('#log');
+const log=s=>{output.textContent+=s+'\n'};
+const artifact=async(name,body)=>{const r=await fetch('/__artifact?name='+name,{method:'POST',body});if(!r.ok)throw Error('Cannot save '+name)};
+let previous='',serial='';window.creation={samples:[],serial:()=>serial};
+new MutationObserver(()=>{const s=document.querySelector('.wizard-status')?.textContent;if(s&&s!==previous){previous=s;log(s)}}).observe(document.body,{childList:true,subtree:true,characterData:true});
+window.accept_lock_screen=async()=>{
+ if(!window.phone||!creation.config?.ios?.nand||serial.includes('panic(cpu')||!creation.samples.length)throw Error('Native cold boot incomplete');
+ await artifact('lock-screen.png',await(await fetch(phone.screen_make_screenshot().src)).blob());
+ await artifact('serial.txt',serial);
+ await artifact('acceptance.json',JSON.stringify({config:creation.config,normalColdBoot:true,initialState:false,lockScreenVisuallyVerified:true,samples:creation.samples},null,2));
+ result.textContent='PASS original iPhone 4s lock screen after creation from the original IPSW';
+};
+try{
+ const store=await VMStore.open();
+ const saved=new URLSearchParams(location.search).get('vm');
+ const config=saved ? await store.get(saved) : await open_wizard({store,service:null,names:[]});
+ if(!config)throw Error('Creation cancelled');
+ check_config(config);if(config.ios?.model!=='iPhone4,1'||config.ios.build!=='10B329'||!config.ios.nand||config.initial_state)throw Error('Incorrect new N94 configuration');
+ await store.put(config);creation.config=config;
+ await artifact('created-config.json',JSON.stringify(config,null,2));log('Saved new iPhone 4s; cold booting its newly restored NAND');
+ const options=config_to_options(config,{debug:false,query_append:'',graphics_proxy:false,screen_container:document.querySelector('#screen'),file:()=>undefined});
+ // Production app pages live at the root; this acceptance page is nested.
+ for(const key of ['wasm_path','cpu_worker_url'])options[key]=new URL(options[key],document.baseURI).href;
+ window.phone=new V86(options);
+ phone.add_listener('serial0-output-byte',b=>serial+=String.fromCharCode(b));
+ phone.add_listener('emulator-error',e=>{result.textContent='FAIL '+e;log(String(e))});
+ phone.add_listener('emulator-loaded',()=>{
+  result.textContent='Running: original iPhone 4s cold boot; awaiting lock-screen verification';
+  setInterval(async()=>{try{const d=await phone.get_diagnostics(false);creation.samples.push(d);if(serial.includes('panic(cpu')){result.textContent='FAIL native kernel panic';await artifact('serial.txt',serial)}}catch(e){log(e.message)}},5000);
+ });
+}catch(e){result.textContent='FAIL '+e.message;log(e.stack)}
+</script></body></html>

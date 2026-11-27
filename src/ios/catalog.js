@@ -18,7 +18,7 @@ const N94 = { model: "iPhone4,1", name: "iPhone 4s", board: "n94ap",
     machine: "s5l8940", cpu: "cortex-a9", cores: 2, processor: "Apple A5 (2 × Cortex-A9)", ipa: A4_A5_IPA };
 
 export const N94_IOS6_RESTORE = Object.assign({}, N94, {
-    version: "6.1.3", build: "10B329", purpose: "A5 platform validation",
+    version: "6.1.3", build: "10B329", purpose: "iOS 6 lock screen and desktop",
     file: "iPhone4,1_6.1.3_10B329_Restore.ipsw", size: 965016471, system_bytes: 1279774720,
     sha1: "7a62ee60b574301a6aafc48dcc9cccf0894ffb27",
     wiki_keys_title: "BrightonMaps_10B329_(iPhone4,1)",
@@ -32,6 +32,11 @@ export const N94_IOS9_RESTORE = Object.assign({}, N94, {
 });
 
 export const IOS_RESTORES = [N90_RESTORE, N94_IOS6_RESTORE, N94_IOS9_RESTORE];
+
+export function ios_creates_nand(profile)
+{
+    return profile === N90_RESTORE || profile === N94_IOS6_RESTORE;
+}
 
 export function ios_restore(model, build)
 {

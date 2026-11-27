@@ -9,7 +9,7 @@ import { CPU_PROFILES, MACHINE_CPU_PROFILES, ARM_MACHINE_TYPES, CPU_TYPES, FIRMW
     check_machine_options } from "../machine_options.js";
 import { ANDROID_DEVICES as ANDROID_DEVICE_MODELS } from "../android/bootloader.js";
 import { DEFAULT_GLES_VERSION, GLES_VERSIONS } from "../android/devices.js";
-import { IOS_RESTORES, N90_RESTORE, ios_restore } from "../ios/catalog.js";
+import { IOS_RESTORES, N90_RESTORE, ios_restore, ios_creates_nand } from "../ios/catalog.js";
 import { ios_media_size } from "../ios/boot_media.js";
 import { n94_ppn_geometry } from "../apple/ppn_geometry.js";
 import { SYBORG_DEVICE, SYBORG_MEDIA } from "../symbian/catalog.js";
@@ -244,7 +244,7 @@ export function new_ios_config(name, media, gles_proxy, profile = N90_RESTORE)
     Object.assign(c.display, { adapter: "none", vram_mb: null, proxy: false });
     c.network = [];
     c.sound.device = "none";
-    c.ios = { ...IOS_DEFAULTS, model: profile.model, build: profile.build, gles_proxy, cellular: profile === N90_RESTORE,
+    c.ios = { ...IOS_DEFAULTS, model: profile.model, build: profile.build, gles_proxy, cellular: ios_creates_nand(profile),
         ...(profile === N90_RESTORE ? { nand: media } : { boot_media: media }) };
     return c;
 }

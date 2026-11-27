@@ -6,7 +6,7 @@ static void recovery_delay(int microseconds)
 
 #ifdef N94_TEST_RESTORE
 // Copy the owner's volumes into the native N94 block device from a local
-// diagnostic ramdisk. Only the N94 boot test provides this backdoor service.
+// temporary ramdisk. The local importer or N94 boot test provides the service.
 static unsigned char restore_buffer[16384] __attribute__((aligned(4096)));
 
 static int restore_transport(int operation, const void *buffer, word size, int connection)
@@ -33,7 +33,11 @@ static int restore_receive(int connection, void *bytes, unsigned length)
 
 static const char *restore_disk(void)
 {
+#ifdef N94_INSTALL_RESTORE
+    const char service[] = "v86.ios.restore.n94";
+#else
     const char service[] = "v86.test.n94.restore";
+#endif
     const int connection = restore_transport(1, service, sizeof(service), 0);
     if(connection < 0) return "N94 restore transport unavailable\n";
     for(unsigned page = 0; page < sizeof(restore_buffer); page += 4096)

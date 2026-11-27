@@ -41,7 +41,7 @@ const FILES = [
     "build/symbian-import-worker.js", "build/symbian-import-worker.js.map",
     "build/symbian-archive.js", "build/symbian-archive.wasm", "build/symbian-archive-LICENSE.txt",
     "bios/symbian-syborg/README.md", "bios/symbian-syborg/QEMBIAN-LICENSE.txt",
-    ...["v86-app-agent","libv86appbootstrap.dylib","libv86install.dylib"].map(n=>"build/ios-install-fixtures/"+n),
+    ...["v86-app-agent","libv86appbootstrap.dylib","libv86install.dylib","v86-n94-restore"].map(n=>"build/ios-install-fixtures/"+n),
     "bios/ios-guest/README.md", "bios/ios-guest/manifest.json",
     "build/v86.wasm", "build/v86-fallback.wasm", "build/v86-parallel.wasm",
     "build/v86-arm64.wasm", "build/v86-arm64-fallback.wasm", "build/v86-arm64-parallel.wasm",

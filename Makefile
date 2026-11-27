@@ -1054,6 +1054,8 @@ ios-graphics-assets-n94-refresh: ios-guest-n94
 .PHONY: ios-install-fixtures
 ios-install-fixtures:
 	sh tools/ios/guest/build-apps.sh build/ios-install-fixtures
+	sh tools/ios/guest/build-shell.sh build/ios-restore-helper --n94-install
+	cp build/ios-restore-helper/recovery-shell build/ios-install-fixtures/v86-n94-restore
 
 .PHONY: ios-install-assets ios-install-assets-refresh
 ios-install-assets:
@@ -2197,6 +2199,7 @@ ios-tests:
 	node tests/ios/n90-ethernet.mjs
 	node tests/ios/spi-dma.mjs
 	node tests/ios/n94-baseband.mjs
+	node --test tests/ios/n94-assemble.mjs
 	node tests/ios/wlan-hardware.mjs
 	node tests/ios/multitouch-device.mjs
 	node tests/ios/sensors.mjs

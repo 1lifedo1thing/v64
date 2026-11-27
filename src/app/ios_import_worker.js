@@ -1,6 +1,7 @@
 // The iPhone firmware never leaves this browser worker or its local disk.
 import { assemble_n90, prepare_ios_boot_media, verify_restore_keys, write_prepared_n90 } from "../ios/assemble.js";
-import { ios_restore, N90_RESTORE } from "../ios/catalog.js";
+import { ios_restore, N90_RESTORE, N94_IOS6_RESTORE } from "../ios/catalog.js";
+import { assemble_n94 } from "../ios/n94_assemble.js";
 import { inspect_ipsw_restore, ipsw_open } from "../ios/ipsw.js";
 import { ios_media_size, read_ios_media } from "../ios/boot_media.js";
 import { read_nand_boot } from "../ios/nand_boot.js";
@@ -41,7 +42,7 @@ async function check_n94_partitions(read)
 }
 
 globalThis.onmessage = async ({ data }) => {
-    let previousStage = "", previous = 0, directory, scratch, nand, cleanup;
+    let previousStage = "", previous = 0, directory, scratch, nand, cleanup, ppn, ppn_cleanup;
     const progress = (stage, done, total) => {
         const percent = Math.min(100, Math.floor(done * 100 / total));
         if(stage !== previousStage || percent !== previous)
@@ -77,9 +78,38 @@ globalThis.onmessage = async ({ data }) => {
         const selected = profile || N90_RESTORE;
         if(data.op === "reset" && selected !== N90_RESTORE) throw new Error("This iPhone does not yet support resetting its data");
         const ipsw = data.op === "import" ? await inspect_ipsw_restore(read, data.file.size, selected, progress) : null;
-        const prepare = ipsw && selected !== N90_RESTORE ? await prepare_ios_boot_media(ipsw, data.keys, selected, progress) : null;
+        const prepare = ipsw && selected !== N90_RESTORE && selected !== N94_IOS6_RESTORE ?
+            await prepare_ios_boot_media(ipsw, data.keys, selected, progress) : null;
         directory = await navigator.storage.getDirectory();
         for(const name of ["v86", "disks"]) directory = await directory.getDirectoryHandle(name, { create: true });
+        if(ipsw && selected === N94_IOS6_RESTORE)
+        {
+            if(!/^[A-Za-z0-9_-]+$/.test(data.nand_id) || data.nand_id === data.id)
+                throw new Error("Missing separate iPhone 4s NAND destination");
+            let library = null;
+            if(data.acceleration)
+            {
+                const file = data.library;
+                const response = file ? null : await fetch(new URL("ios-guest/libv86gles.dylib", globalThis.location.href));
+                if(!file && !response.ok) throw new Error("The iPhone graphics adapter is missing");
+                library = new Uint8Array(await (file || response).arrayBuffer());
+            }
+            const response = await fetch(new URL("ios-install-fixtures/v86-n94-restore", globalThis.location.href));
+            if(!response.ok) throw new Error("The iPhone 4s restore helper is missing. Build with make ios-install-assets.");
+            const helper = new Uint8Array(await response.arrayBuffer());
+            const { V86 } = await import(new URL("libv86.mjs", globalThis.location.href).href);
+            cleanup = data.id + ".img";
+            ppn_cleanup = data.nand_id + ".img";
+            nand = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
+            ppn = await (await directory.getFileHandle(ppn_cleanup, { create: true })).createSyncAccessHandle();
+            await assemble_n94(ipsw, data.keys, disk_store(nand), open_sparse_ppn(ppn, true), library, helper, V86,
+                new URL("v86-arm64.wasm", globalThis.location.href).href, progress, data.cellular === true);
+            nand.flush(); ppn.flush(); nand.close(); ppn.close();
+            nand = ppn = null;
+            cleanup = ppn_cleanup = null;
+            globalThis.postMessage({ result: true });
+            return;
+        }
         if(import_nand || boot_media)
         {
             const raw_nand = import_nand && n94_ppn_geometry(data.file.size);
@@ -202,12 +232,15 @@ globalThis.onmessage = async ({ data }) => {
     }
     catch(error)
     {
+        console.error(error);
         globalThis.postMessage({ error: error?.message || String(error) });
     }
     finally
     {
         nand?.close();
+        ppn?.close();
         scratch?.close();
         if(directory && cleanup) await directory.removeEntry(cleanup).catch(() => {});
+        if(directory && ppn_cleanup) await directory.removeEntry(ppn_cleanup).catch(() => {});
     }
 };

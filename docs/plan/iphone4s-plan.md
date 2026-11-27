@@ -592,3 +592,15 @@ Device Unknown 的身份来源进一步定位到原版 MobileGestalt：序列号
 10B329 原版 WLAN 驱动识别出本地 MAC 并上传固件。TRX 声明长度为 240,070 字节，实际上传为 242,458 字节；原模型把 TRX 长度当作整个上传上限而拒绝后续尾部，现对完整传输使用 2 MiB 上限并报告实际字节计数。正式构建冷启动后，原版日志报告 `setupFirmware(): Succeeded` 与 `setupDriver(): Succeeded`，无线电已启用，扫描结果为空，未关联。原版 Safari 的 3G 共存复测结果见本轮验收记录。
 
 iOS 6 的原版扫描器使用 `iscan` / `iscanresults`，已补齐增量扫描完成与零 BSS 结果应答；设备用例及原版扫描器运行时对照通过，正式运行文件包含同一实现。WLAN 无线电开启且未关联时，原版 Safari 经普通 3G PDP/HSIC/Wisp 对 example.org 发出请求，在客体时间 175.528 秒收到 HTTP 200 并显示正文，3G 共存验收通过。本轮复用既有只读镜像，没有新增 NAND 副本；日志、截图及验证边界见 `n94-ios6-3g-20261126/wlan-hardware-20261127/acceptance.json`。
+
+### 2026-11-27：从创建向导生成 iPhone 4s iOS 6 NAND
+
+设备选项按 iPhone 4 iOS 6.1.3、iPhone 4s iOS 6.1.3、iPhone 4s iOS 9.3.6 排列。N94 的 10B329 现在与 N90 一样经过 IPSW、密钥、名称、NAND 和摘要步骤；向导生成并保存独立的引导介质与 packed PPN NAND，默认提供 WebGPU 与虚拟 3G 选项。13G37 保留原有的引导介质准备流程。
+
+系统改动保存在内存稀疏覆盖层中，原版系统卷只提取一次。临时恢复 ramdisk 使用项目自行编译的 ARMv7 PID1，经原版 PPN FTL 完成格式化、所有系统页（包括全零页）、初始 Data、LwVM 表的写入与原生 flush/shutdown。该程序不进入日常启动系统。内核严格核对原版 10B329 指纹，仅向本地信任链增加本轮准备的签名代码。导入失败或取消时清理两个目标镜像。
+
+首次完整对照复现 VirtualAudio 的原版媒体互斥等待及 SpringBoard 重启。N94 准备阶段将 HAL 内的 VirtualAudio.plugin 等长改名为 VirtualAudio.v86off，保留包内容，并更新目录项、线程项和索引键；相邻目录顺序必须保持。Data 中关闭锁定声和键盘声，沿用本地离线设置准备。这些兼容处理用于稳定界面，不代表 Apple 激活成功或普通 3G 数据已获许可。
+
+最终验收通过真实向导读取本地 iPhone4,1_6.1.3_10B329_Restore.ipsw 和密钥，原生恢复后直接以保存配置冷启动，没有初始快照或运行时客体代码修改。默认时钟 rate=1；约 150 秒看到完整原版锁屏、滑动解锁和相机控件。客体约 92 至 202 秒，backboardd PID 15、mediaserverd PID 21、SpringBoard PID 68、assetsd PID 85 均保持不变。通过正常 Home 键维持唤醒，未把滑动解锁或联网作为本次验收项。
+
+本地证据位于 build/iphone4s/create-ios6-20261127/：lock-screen-review.png、lock-screen.png、created-config.json、acceptance.json、stability.json 和 cleanup.json。失败、取消及旧媒体诊断镜像均已删除；只保留最终 VM 的启动介质与 NAND，以及两个 JSON 磁盘记录。新增合成 HFSX 目录改名、稀疏覆盖、PPN 初始表、异步 IOP 完成和分段恢复协议测试；make ios-tests、make app-check、配置测试及 part=ios_dialog 浏览器测试通过。tests/ios/create-n94.html 可再次执行本地原版固件验收；截图核对后才调用 accept_lock_screen() 保存证据并通过。

@@ -13,11 +13,15 @@
     "tools/ios/guest/app-service.c": "92611c2654a62315669b16ae99a01ba005457f5e05762df44632b4e6e616e09f",
     "tools/ios/guest/app-bootstrap.c": "365efa127b2a4ad6a5e31cc3f775a7b2ff29dbb108c7309d305503ece6489752",
     "tools/ios/guest/install-policy.c": "9e659915cf1c4ddc843c47e9c5c04fc6c00002e72115a737cb9b1930545c4a4e",
-    "tools/ios/guest/build-apps.sh": "4dcc2d016031d91b45cc7d891f82f83b9a9c0a1f3a0de8e4bda79f500bb1e805"
+    "tools/ios/guest/build-apps.sh": "4dcc2d016031d91b45cc7d891f82f83b9a9c0a1f3a0de8e4bda79f500bb1e805",
+    "tools/ios/guest/recovery-shell.c": "fa7437ea0f09ec53273500b24ac5de268f10a03ba1d23ec89e5d4deeaa2e2d06",
+    "tools/ios/guest/n94-storage.h": "67eb0a556673b5e7ea8f69f9cd26d80927e5ed7e24fade2549f7dc53b2bc8c8e",
+    "tools/ios/guest/build-shell.sh": "b43eb4a42984674c0bfd34539276a32cb8b0c0d6b74f87b2d8e0d00b8d022841"
   },
   "files": {
     "v86-app-agent": "e5788590246d13d05d4bf2bfe35fcf0993a730da8906dee5cb5e137840f823c1",
     "libv86appbootstrap.dylib": "23c7c057580722753ce23d3c9ce5c2df0dded8b1b9ea5dae90c196e8227ae30a",
-    "libv86install.dylib": "8307a9737c2dc6738f22da2f3ad55169ffa874d26fa5d073b632dca3d32737e4"
+    "libv86install.dylib": "8307a9737c2dc6738f22da2f3ad55169ffa874d26fa5d073b632dca3d32737e4",
+    "v86-n94-restore": "d653e51fae37627acc9f93af9d729e3df7f90eb4574a0b5530b4a457fb0bdcc0"
   }
 }

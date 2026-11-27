@@ -21,7 +21,8 @@ import { inspect_android_package, import_android_package, import_android_package
     DEFAULT_USERDATA_GIB } from "../android_import.js";
 import { ANDROID_CATALOG } from "../android_catalog.js";
 import { import_ios_package, inspect_ios_package, verify_ios_keys } from "../ios_import.js";
-import { IOS_RESTORES, N90_RESTORE, ios_restore, ios_restore_label } from "../../ios/catalog.js";
+import { IOS_RESTORES, N90_RESTORE, N94_IOS6_RESTORE, ios_restore, ios_restore_label, ios_creates_nand } from "../../ios/catalog.js";
+import { N94_PPN } from "../../apple/ppn_geometry.js";
 import { ios_media_size } from "../../ios/boot_media.js";
 import { new_ios_config } from "../vm_config.js";
 import { check_syborg_package, import_syborg_package } from "../symbian_import.js";
@@ -102,7 +103,7 @@ export function open_wizard(options)
         };
         element.addEventListener("cancel", e => { e.preventDefault(); if(state.importing) state.importing.abort(); else close(null); });
         const step_titles = () => state.source === "symbian" ? ["Source", "Name", "Summary"] : state.source === "ios" ?
-            ["Source", "Keys", "Name", state.ios.profile && state.ios.profile !== N90_RESTORE ? "Storage" : "NAND", "Summary"] :
+            ["Source", "Keys", "Name", !state.ios.profile || ios_creates_nand(state.ios.profile) ? "NAND" : "Storage", "Summary"] :
             ["Source", "System", "Name", "Hard disk", "Summary"];
 
         function unique(name)
@@ -138,6 +139,8 @@ export function open_wizard(options)
                     { kind: "browser", path: made || "(made when finished)", size: ios_media_size(profile) }, state.ios.acceleration, profile);
                 config.notes = state.notes;
                 if(config.ios) config.ios.cellular = state.ios.cellular;
+                if(!made && profile === N94_IOS6_RESTORE && config.ios)
+                    config.ios.nand = { kind: "browser", path: "(made when finished)", size: N94_PPN.bytes };
                 return config;
             }
             const p = /** @type {import("../guest_presets.js").Preset} */ (preset(state.preset));
@@ -177,6 +180,7 @@ export function open_wizard(options)
         {
             state.error = "";
             let url;
+            /** @type {Image | null} */ let ios_nand = null;
             if(state.source === "symbian")
             {
                 const s = state.symbian;
@@ -209,9 +213,10 @@ export function open_wizard(options)
                     render();
                     const disk = await import_ios_package(i.file, i.keys, i.name, {
                         prefs: options.store, profile: i.profile, signal: abort.signal, library: i.library, acceleration: i.acceleration,
-                        cellular: i.profile === N90_RESTORE && i.cellular, progress: ios_progress,
+                        cellular: i.cellular, progress: ios_progress,
                     });
                     url = disk.path;
+                    if(disk.nand) ios_nand = /** @type {Image} */ (disk.nand);
                 }
                 catch(error)
                 {
@@ -289,6 +294,7 @@ export function open_wizard(options)
                 }
             }
             let config = build(url);
+            if(config.ios && ios_nand) config.ios.nand = ios_nand;
             if(customize)
             {
                 element.close();
@@ -486,7 +492,7 @@ export function open_wizard(options)
             input.onchange = () => { if(input.files?.[0]) void take_ipsw(input.files[0]); };
             const zone = h("div.drop-zone", null,
                 profile ? [
-                    "purpose" in profile ? h("p.note", null, profile.purpose + ". After preparing the firmware, attach a restored N94 NAND image in the console.") : null,
+                    "purpose" in profile ? h("p.note", null, profile.purpose + (ios_creates_nand(profile) ? ". The wizard prepares a new NAND from this firmware." : ". After preparing the firmware, attach a restored N94 NAND image in the console.")) : null,
                     h("p", null, "Choose or drop " + profile.file + " (" + format_size(profile.size) + ")."),
                     h("p.note", null, "SHA-1: " + profile.sha1), input,
                 ] : h("p", null, "Drop an IPSW to identify the device and iOS version."),
@@ -731,7 +737,7 @@ export function open_wizard(options)
             if(state.source === "ios")
             {
                 const i = state.ios;
-                if(i.profile !== N90_RESTORE) return [h("p", null,
+                if(!ios_creates_nand(i.profile)) return [h("p", null,
                     "Prepare " + format_size(ios_media_size(i.profile)) + " of boot media in this browser. The A5 runtime is still in development."),
                     h("label.check", null, h("input", { type: "checkbox", checked: i.cellular, onchange: e => {
                         i.cellular = e.target.checked;
@@ -739,7 +745,7 @@ export function open_wizard(options)
                 const library = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".dylib", "aria-label": "Local graphics adapter" }));
                 library.onchange = () => { i.library = library.files?.[0] || null; render(); };
                 return [
-                    h("p", null, "Create a 16 GB iPhone NAND disk in this browser. The system and your changes stay on this computer."),
+                    h("p", null, "Create a 16 GB " + i.profile.name + " NAND disk in this browser. The system and your changes stay on this computer."),
                     h("label.check", null, h("input", { type: "checkbox", checked: i.acceleration, onchange: e => {
                         i.acceleration = e.target.checked; render();
                     } }), " Use WebGPU for iPhone graphics"),
@@ -748,7 +754,7 @@ export function open_wizard(options)
                         i.cellular = e.target.checked;
                     } }), " Connect to the Internet over virtual 3G"),
                     h("p.note", null, "Virtual 3G uses the Wisp relay in iPhone settings. Control cellular data and Airplane Mode in iOS."),
-                    h("p.note", null, "Only written NAND blocks and the original system volume for reset use browser storage."),
+                    h("p.note", null, i.profile.model === "iPhone3,1" ? "Only written NAND blocks and the original system volume for reset use browser storage." : "Only written NAND blocks and the original system volume use browser storage."),
                 ];
             }
             if(state.source === "android")

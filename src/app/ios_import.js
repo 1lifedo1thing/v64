@@ -1,9 +1,9 @@
 // The VM manager keeps IPSW files and keys out of its saved configuration.
 import { delete_disk, finish_disk, make_room, replace_disk_record, reserve_disk } from "./browser_disks.js";
 import { query_append } from "./emulator_bridge.js";
-import { N90_RESTORE } from "../ios/catalog.js";
+import { N90_RESTORE, N94_IOS6_RESTORE } from "../ios/catalog.js";
+import { N94_PPN, n94_ppn_geometry } from "../apple/ppn_geometry.js";
 import { ios_media_size } from "../ios/boot_media.js";
-import { n94_ppn_geometry } from "../apple/ppn_geometry.js";
 
 export { N90_RESTORE };
 
@@ -70,18 +70,31 @@ export async function import_ios_package(file, keys, label, options)
     // Only written NAND chunks and the original system volume count.
     const profile = options.profile || N90_RESTORE;
     const size = ios_media_size(profile);
-    const { id } = await reserve_disk(profile === N90_RESTORE ? 4 * 1024 ** 3 : size, options.prefs);
+    const full_n94 = profile === N94_IOS6_RESTORE;
+    const { id } = await reserve_disk(full_n94 ? 6 * 1024 ** 3 : profile === N90_RESTORE ? 4 * 1024 ** 3 : size, options.prefs);
+    let nand_id;
     try
     {
+        if(full_n94) nand_id = (await reserve_disk(0, options.prefs)).id;
         await worker_request({ op: "import", id, file, keys,
+            nand_id,
             model: profile.model, build: profile.build,
             acceleration: options.acceleration, library: options.library || null, cellular: options.cellular === true }, options);
         if(options.signal?.aborted) throw new Error("Cancelled");
-        return await finish_disk(id, label, { source: file.name, size, ios: { model: profile.model, build: profile.build } });
+        const disk = await finish_disk(id, label, { source: file.name, size, ios: { model: profile.model, build: profile.build } });
+        if(nand_id)
+        {
+            const target = await finish_disk(nand_id, label + " NAND", { source: file.name, size: N94_PPN.bytes,
+                ios: { model: profile.model, build: profile.build } });
+            return { ...disk, nand: { kind: "browser", path: target.path, size: N94_PPN.bytes } };
+        }
+        return { ...disk, nand: null };
     }
     catch(error)
     {
-        await discard_import(id);
+        const cleanup = await Promise.allSettled([id, nand_id].filter(Boolean).map(discard_import));
+        const failed = cleanup.find(result => result.status === "rejected");
+        if(failed) throw new Error(error.message + "; failed to remove incomplete media: " + failed.reason.message);
         throw error;
     }
 }

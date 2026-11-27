@@ -888,7 +888,11 @@ const parts = {
         const firmware = () => wizard.querySelector('input[aria-label="iPhone firmware"]');
         check(device().value === "" && !firmware() && !button("Next", wizard), "the device must be selected before choosing firmware");
         check(device().options.length === 4 && device().options[1].text === "iPhone 4 (GSM) · iOS 6.1.3 (10B329)", "the dropdown lists the original iPhone and both iPhone 4s builds");
+        check(device().options[2].text === "iPhone 4s · iOS 6.1.3 (10B329)", "iPhone 4s iOS 6.1.3 follows iPhone 4 iOS 6.1.3");
         device().focus();
+        set(device(), "iPhone4,1/10B329");
+        check(steps() === "Source,Keys,Name,NAND,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_6.1.3_10B329_Restore.ipsw"),
+            "iPhone 4s iOS 6 creates a NAND from the original firmware");
         set(device(), "iPhone4,1/13G37");
         check(steps() === "Source,Keys,Name,Storage,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_9.3.6_13G37_Restore.ipsw"),
             "the iPhone 4s selection changes the restore file and storage step");
@@ -920,6 +924,8 @@ const parts = {
         const { N90_RESTORE } = await import("../../src/ios/catalog.js");
         const config = new_ios_config("iPhone dialog test",
             { kind: "browser", path: "v86/disks/iphone-dialog.img", size: N90_RESTORE.nand_bytes }, true);
+        // A saved configuration from before virtual 3G was enabled by default.
+        config.ios.cellular = false;
         await store.put(config);
         library.remove();
         await open_library();

@@ -247,6 +247,55 @@ function compare_catalog_key(a, b)
     return a.length - b.length;
 }
 
+// Equal-length renames that retain sibling order need no catalog rebalance.
+// Update the thread and any index copies as well as the directory entry.
+export async function rename_system_entry(volume, write, path, name)
+{
+    const slash = path.lastIndexOf("/"), old = path.slice(slash + 1), parent = path.slice(0, slash) || "/";
+    expect(volume.case_sensitive && volume.catalog.key_compare === 0xBC && name.length === old.length &&
+        /^[A-Za-z0-9._-]+$/.test(name) && name !== old, "Unsupported system rename");
+    const directory = await volume.lookup(parent), entry = await volume.lookup(path);
+    expect(directory?.type === "directory" && entry, "Missing system rename source: " + path);
+    const siblings = await volume.list(directory.id), index = siblings.findIndex(file => file.id === entry.id);
+    expect(index >= 0 && (index === 0 || siblings[index - 1].name < name) &&
+        (index + 1 === siblings.length || name < siblings[index + 1].name), "System rename would reorder the catalog");
+    const before = catalog_key(directory.id, old), after = catalog_key(directory.id, name);
+    const thread = catalog_thread(directory.id, old, entry.type === "directory");
+    const updated = catalog_thread(directory.id, name, entry.type === "directory");
+    const tree = volume.catalog, changes = [], seen = new Set();
+    let entries = 0, threads = 0;
+    async function visit(n)
+    {
+        expect(!seen.has(n), "Cyclic system catalog"); seen.add(n);
+        const leaf = await volume.node(tree, n);
+        expect(leaf.kind === 0 || leaf.kind === -1, "Unexpected system catalog node");
+        const bytes = await volume.read_fork(tree.file_id, tree.fork, n * tree.node_size, tree.node_size), v = view(bytes);
+        let changed = false;
+        for(const [i, record] of leaf.records.entries())
+        {
+            const at = v.getUint16(tree.node_size - 2 * (i + 1));
+            if(equals(record.key, before))
+            {
+                bytes.set(after, at); changed = true;
+                if(leaf.kind === -1) entries++;
+            }
+            if(leaf.kind === -1 && view(record.key).getUint32(2) === entry.id && view(record.key).getUint16(6) === 0)
+            {
+                expect(equals(record.data.subarray(0, thread.length), thread), "Unexpected system catalog thread");
+                bytes.set(updated, at + record.key.length); changed = true; threads++;
+            }
+            if(leaf.kind === 0) await visit(view(record.data).getUint32(0));
+        }
+        if(changed) changes.push([n, bytes]);
+    }
+    await visit(tree.root);
+    expect(entries === 1 && threads === 1, "Incomplete system catalog rename");
+    for(const [n, bytes] of changes) await write_fork(write, volume, tree.file_id, tree.fork, 0, n * tree.node_size, bytes);
+    tree.cache.clear();
+    expect(!await volume.lookup(path) && (await volume.lookup(parent + "/" + name))?.id === entry.id,
+        "Could not verify the system rename");
+}
+
 async function insert_catalog_record(volume, write, key, data)
 {
     const tree = volume.catalog, size = tree.node_size;
@@ -354,10 +403,10 @@ export async function prepare_system_mounts(volume, write, compress = deflate, d
         "Patched fstab could not be read back");
 }
 
-export async function prepare_system_volume(read, write, graphics, compress = deflate, offline = false, library = null, components = null)
+export async function prepare_system_volume(read, write, graphics, compress = deflate, offline = false, library = null, components = null, data_protection = true)
 {
     const volume = await new HFSPlus(read).open(), daemons = [];
-    await prepare_system_mounts(volume, write, compress);
+    await prepare_system_mounts(volume, write, compress, data_protection);
     if(graphics)
         for(const path of DISPLAY_DAEMONS) daemons.push(await rewrite_daemon(volume, write, path, compress, link_guest_gles));
     if(library)
