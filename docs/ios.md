@@ -232,8 +232,13 @@ entry, firmware rejection and fixed hardware settings.
 
 The model does not emulate the boot ROM, iBoot, Bluetooth or the
 SGX hardware. WLAN has an offline hardware model as described above.
-Native audio control is present;
-PCM output is not implemented. A NAND cold boot has displayed the
+Native iPhone 4s iOS 6.1.3 system sounds reach the browser speaker through
+the CS42L63, AE2 control transport and I2S/CDMA stereo S16 path at 44.1 kHz.
+AE2 firmware execution and its protected AAC decoder are not implemented;
+unknown DSP endpoint requests fail explicitly. New iOS 6 installations retain
+the original VirtualAudio plugin. Earlier installations prepared with that
+plugin disabled need a fresh IPSW import to receive the audio preparation.
+A NAND cold boot has displayed the
 original iOS lock screen and accepted a touch swipe to SpringBoard's
 home screen on the simulated LCD. The plan tracks app interactions and
 guest rotation separately.

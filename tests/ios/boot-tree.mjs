@@ -85,6 +85,8 @@ function n94_calibration(input, ramdisk = null, gles = false, product_id = new U
         node("product", { "product-id": product_id }),
         node("baseband", { compatible: ascii("baseband,n94") }),
         node("arm-io", {}, [node("sgx", { compatible: ascii("gpu,s5l8940x"), "opengl-standard": cells(0x200) }),
+            node("i2s0", { "function-pclk_gate": cells(0x42000000) }), node("i2s-switch"), node("ae2"), node("i2s1"),
+            node("uart5", {}, [node("gas-gauge")]),
             node("usb-complex", {}, [node("usb-ehci", {}, [node("wlan", { "local-mac-address": mac }), node("hsic-baseband"), node("unimplemented")])]),
             node("i2c2", {}, [node("accelerometer", { "accel-sensitivity-calibration": input }),
             node("gyro", { "gyro-sensitivity-calibration": input })])]),
@@ -94,9 +96,20 @@ function n94_calibration(input, ramdisk = null, gles = false, product_id = new U
     const args = r0 - N94_RAM_BASE, view = new DataView(ram.buffer);
     const start = view.getUint32(args + 0x30, true) - 0x80000000, length = view.getUint32(args + 0x34, true);
     const loaded = dt_parse(ram.subarray(start, start + length));
-    if(ramdisk) assert.equal(dt_find(loaded, "/arm-io/usb-complex"), null);
+    if(ramdisk)
+    {
+        assert.equal(dt_find(loaded, "/arm-io/usb-complex"), null);
+        assert.equal(dt_find(loaded, "/arm-io/i2s0"), null);
+    }
     else
     {
+        assert.ok(dt_find(loaded, "/arm-io/i2s0"));
+        assert.ok(dt_find(loaded, "/arm-io/i2s-switch"));
+        assert.ok(dt_property(dt_find(loaded, "/arm-io/i2s0"), "function-pclk_gate"));
+        assert.ok(dt_find(loaded, "/arm-io/ae2"));
+        assert.ok(dt_find(loaded, "/arm-io/i2s1"));
+        assert.ok(dt_find(loaded, "/arm-io/uart5"));
+        assert.equal(dt_find(loaded, "/arm-io/uart5/gas-gauge"), null);
         const wlan = dt_find(loaded, "/arm-io/usb-complex/usb-ehci/wlan");
         assert.deepEqual(dt_property(wlan, "local-mac-address").value,
             mac.some(byte => byte !== 0) ? mac : Uint8Array.of(0x52, 0x54, 0, 0x86, 0x94, 1));

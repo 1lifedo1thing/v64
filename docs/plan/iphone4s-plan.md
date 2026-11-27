@@ -604,3 +604,17 @@ iOS 6 的原版扫描器使用 `iscan` / `iscanresults`，已补齐增量扫描�
 最终验收通过真实向导读取本地 iPhone4,1_6.1.3_10B329_Restore.ipsw 和密钥，原生恢复后直接以保存配置冷启动，没有初始快照或运行时客体代码修改。默认时钟 rate=1；约 150 秒看到完整原版锁屏、滑动解锁和相机控件。客体约 92 至 202 秒，backboardd PID 15、mediaserverd PID 21、SpringBoard PID 68、assetsd PID 85 均保持不变。通过正常 Home 键维持唤醒，未把滑动解锁或联网作为本次验收项。
 
 本地证据位于 build/iphone4s/create-ios6-20261127/：lock-screen-review.png、lock-screen.png、created-config.json、acceptance.json、stability.json 和 cleanup.json。失败、取消及旧媒体诊断镜像均已删除；只保留最终 VM 的启动介质与 NAND，以及两个 JSON 磁盘记录。新增合成 HFSX 目录改名、稀疏覆盖、PPN 初始表、异步 IOP 完成和分段恢复协议测试；make ios-tests、make app-check、配置测试及 part=ios_dialog 浏览器测试通过。tests/ios/create-n94.html 可再次执行本地原版固件验收；截图核对后才调用 accept_lock_screen() 保存证据并通过。
+
+### 2026-11-27：iPhone 4s iOS 6 原版系统音效
+
+补入 A5 的 CS42L63 寄存器端口、TS3A8235 耳机开关、四个 I2S 控制窗口与采样时钟，以及 AE2 的控制寄存器、192 KiB SRAM、EmbeddedIOP 控制环和 AIC 97 中断。普通启动保留 AE2、I2S 与 i2s-switch 的原版设备树，也保留 AE2 的时钟门控依赖。恢复环境继续省略音频设备。
+
+AE2 仅处理已观测的 nop、休眠、恢复等控制消息，不执行其固件或解密受保护的 AAC。未知 DSP 请求显式失败。控制环游标跨空闲/唤醒保留，完成中断在门铃写入后延迟交付。寄存器和协议参考 [iPhonEmu 的 AE2 实现及硬件记录](https://github.com/kazin1898/iPhonEmu/blob/main/docs/n94/hardware.md)，并用本地原版 10B329 驱动复核。
+
+原版控制轨迹确认 I2S version 3 的 +8 是 TXCOM（0x01ff4a06），不是旧版 IISMOD。NCO 的 +0x114 为 2,822,400 Hz，原生 S16 立体声路径用 64 分频得到 44.1 kHz。错误读取 TXCOM 曾把频率计算为无效值，导致 DMA 不推进。
+
+在隔离 NAND 中撤掉全部实验 HAL 回调拦截、恢复原版 mediaserverd 后，正式 Worker 冷启动并播放原版系统音效。原版媒体服务仅启动一次；AE2 启动 3 次、完成 8 条消息、未知请求 0。浏览器直连扬声器收到 508,050 个立体声帧，35,208 帧非零，峰值 0.558，AudioContext 为 running。没有运行时的时钟或客体代码覆盖。该证据来自硬件 PCM 总线和浏览器音频端口，不是宿主生成的测试音。
+
+证据位于 build/iphone4s/audio-ios6-20261127/ 的 audio-formal-pcm.json、audio-formal-browser.json、audio-formal-system.wav 和 audio-formal-serial.txt。实验 VM 与两块镜像已删除，保留小型证据文件；随后经真实向导从原始 IPSW 完整新建 VM 6611cbc1-9833-4d08-a9cb-918424b42994，普通冷启动显示完整原版锁屏。默认解锁音效通过原版驱动送出 268,144 个立体声帧，其中 31,395 帧非零，峰值 0.229；媒体服务只启动一次，无内核 panic。证据为 audio-clean-pcm.json、audio-clean-browser.json、audio-clean-system.wav 和 acceptance.json。最终只保留该 VM 的一组引导盘/NAND；此前的实验盘与旧测试浏览器镜像已删除。新的 10B329 准备不再移出 VirtualAudio，也不再关闭锁定声和键盘声；已有关闭插件的安装盘需重新导入原版 IPSW。13G37 暂保留原有媒体兼容处理，音频尚未验收。
+
+普通启动还从 UART5 的设备树中省略未实现的 HDQ gas-gauge 子设备，保留 UART 寄存器及 D1881 电池状态，避免原版 HID provider 等待不存在的串口回复。实验 HDQ 实现未通过原生内核稳定性验证，已撤回，不属于发布代码。

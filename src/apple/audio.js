@@ -36,27 +36,62 @@ export class AppleCS42L61
     set_state(state) { this.reset(); if(state) this.regs.set(state[0]); }
 }
 
-// Three independent Samsung I2S v2 control banks. Bit 0 requests the serial
+// N94's CS42L63 uses the same three-byte identification transaction, with
+// device family 3 in the high nibble of the third byte.
+export class AppleCS42L63
+{
+    constructor() { this.regs = new Uint8Array(256); this.reset(); }
+    reset() { this.regs.fill(0); this.regs.set([0x42, 0xa6, 0x30], 1); }
+    read(reg) { return this.regs[reg] || 0; }
+    write(reg, value) { if(reg === 0 || reg > 3 && reg < 256) this.regs[reg] = value; }
+    get_state() { return [this.regs.slice()]; }
+    set_state(state) { this.reset(); if(state) this.regs.set(state[0]); }
+}
+
+// N94's analog headset switch is controlled through registers 2, 3 and 12.
+// It has no attached headset; the codec and GPIO retain plug detection.
+export class AppleTS3A8235
+{
+    constructor() { this.regs = new Uint8Array(16); }
+    reset() { this.regs.fill(0); }
+    read(reg) { return this.regs[reg] || 0; }
+    write(reg, value) { if(reg === 2 || reg === 3 || reg === 12) this.regs[reg] = value; }
+    get_state() { return [this.regs.slice()]; }
+    set_state(state) { this.reset(); if(state) this.regs.set(state[0]); }
+}
+
+// A5's NCO frequency at +0x114 is 64 * fs on the native stereo S16 path.
+// I2S version 3 puts TXCOM at +8; it is not the older bank's IISMOD.
+export function n94_i2s_rate(regs, pmgr, index = 0)
+{
+    if(!(pmgr[(0x110 + index * 0x10) >>> 2] & 0x80000000)) return 0;
+    return pmgr[(0x114 + index * 0x10) >>> 2] / 64;
+}
+
+// Samsung I2S control banks. Bit 0 requests the serial
 // clock; bit 1 acknowledges that it has stopped. PCM DMA follows the
 // programmed bit clock and advances only whole stereo S16 frames.
 export class AppleI2S
 {
-    constructor(cpu, index, bus = null, dma = null)
+    constructor(cpu, index, bus = null, dma = null, options = {})
     {
         this.cpu = cpu;
         this.index = index;
         this.bus = bus;
         this.dma = dma;
-        this.port = 0x84500410 + index * 0x1000;
+        const base = options.base ?? 0x84500000 + index * 0x1000;
+        const registers = options.registers ?? 0x400;
+        this.port = base + registers + 0x10;
+        this.clock_rate = options.clock_rate || (() => (cpu.devices?.apple_timer?.regs[(0x104 + index * 0x10) >>> 2] || 0) / 64);
         this.last = cpu.clock?.now() || 0;
         this.rate = 0;
         this.frames = 0;
         this.regs = new Uint32Array(0xc00 / 4);
         dma?.ports.set(this.port, () => { this.last = this.cpu.clock.now(); });
-        cpu.io.register_mmio(0x84500000 + index * 0x1000, 0x1000, {
+        cpu.io.register_mmio(base, 0x1000, {
             name: "i2s",
-            read: offset => this.read(offset - 0x400),
-            write: (offset, width, value) => this.write(offset - 0x400, Number(value)),
+            read: offset => this.read(offset - registers),
+            write: (offset, width, value) => this.write(offset - registers, Number(value)),
         });
     }
 
@@ -74,13 +109,12 @@ export class AppleI2S
     poll()
     {
         if(!this.dma) return;
-        const now = this.cpu.clock.now(), bclk = this.cpu.devices?.apple_timer?.regs[(0x104 + this.index * 0x10) >>> 2] || 0;
-        const rate = bclk / 64;
+        const now = this.cpu.clock.now(), rate = this.clock_rate(this.regs);
         if(!(this.regs[0] & 1) || !Number.isInteger(rate) || rate < 8000 || rate > 192000)
         {
             this.last = now;return;
         }
-        for(let n = 1; n < 38; n++)
+        for(let n = 1; n < this.dma.channel.length / 8; n++)
         {
             const i = n * 8;
             if(!(this.dma.channel[i] & 1) || this.dma.channel[i + 2] !== this.port) continue;

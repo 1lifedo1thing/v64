@@ -19,10 +19,12 @@ import { N94_RAM_BASE, load_n94_kernel } from "../apple/n94_boot.js";
 import { N94USBHost } from "../apple/n94_usb_host.js";
 import { A5Smp } from "../apple/a5_smp.js";
 import { AppleIOP } from "../apple/iop.js";
+import { AppleAE2 } from "../apple/ae2.js";
 import { AppleH2FMI } from "../apple/h2fmi.js";
 import { AppleNAND } from "../apple/nand.js";
 import { N94_PPN, n94_ppn_geometry } from "../apple/ppn_geometry.js";
 import { AppleDWI } from "../apple/dwi.js";
+import { AppleCS42L63, AppleTS3A8235, AppleI2S, n94_i2s_rate } from "../apple/audio.js";
 import { AppleCDMA } from "../apple/cdma.js";
 import { AppleDART } from "../apple/dart.js";
 import { AppleUART } from "../apple/uart.js";
@@ -77,7 +79,8 @@ const DEVICE_ORDER = ["pl011", "pl031", "goldfish_fb", "goldfish_events", "goldf
     ...N90_DEVICE_ORDER, null,
     // Reserved snapshot slots. Keep the Syborg device at its original index.
     ...Array(28).fill(null), "syborg", "apple_a5_smp", "apple_pl310", "apple_l2_control", "apple_miu_secondary", "apple_dwi",
-    "apple_clcd_aux", "apple_dsi_clock", "apple_i2c1", "apple_d1881", "apple_n94_usb_host", "apple_n90_baseband", "apple_spi2", "apple_n90_sdio"];
+    "apple_clcd_aux", "apple_dsi_clock", "apple_i2c1", "apple_d1881", "apple_n94_usb_host", "apple_n90_baseband", "apple_spi2", "apple_n90_sdio",
+    "apple_audio_codec", "apple_i2s_switch", "apple_headset_switch", "apple_ae2", "apple_i2s3"];
 const machine_layout = machine => machine === SYBORG_MACHINE ? SYBORG_LAYOUT_VERSION :
     machine === "ranchu" ? RANCHU_LAYOUT_VERSION : VIRT_LAYOUT_VERSION;
 
@@ -298,7 +301,7 @@ A64CPU.prototype.init = function(settings, device_bus)
     const adapter = this.graphics_adapter_descriptor;
     this.create_memory(memory_size, adapter ? Math.max(DEVICE_MEMORY_SIZE,
         adapter["device_memory_size"]?.({ "test": settings.graphics_adapter_test }) || 0) :
-        syborg ? syborg.profile.rofs_window_size : machine_type === "s5l8930" ? 1 << 20 : 0,
+        syborg ? syborg.profile.rofs_window_size : ["s5l8930", "s5l8940"].includes(machine_type) ? 1 << 20 : 0,
         syborg ? 0 : machine_type === "s5l8940" ? N94_RAM_BASE : VIRT_RAM_BASE);
     this.configure_extended_memory(settings.extended_memory_size || 0, settings.extended_memory_cache);
     this.device_bus = device_bus;
@@ -362,6 +365,13 @@ A64CPU.prototype.init = function(settings, device_bus)
         };
         if(nand) this.devices.apple_nand = nand;
         const gpio = this.devices.apple_gpio;
+        this.devices.apple_audio_codec = new AppleCS42L63();
+        this.devices.apple_headset_switch = new AppleTS3A8235();
+        this.devices.apple_ae2 = new AppleAE2(this, level => smp.set_line(0x61, level));
+        for(let n = 0; n < 4; n++)
+            this.devices["apple_i2s" + n] = new AppleI2S(this, n, device_bus, dma, { base: 0x34190000 + n * 0x1000, registers: 0,
+                clock_rate: regs => n94_i2s_rate(regs, smp.pmgr, n) });
+        this.devices.apple_i2s_switch = new AppleRegisterWindow(this, "i2s-switch", 0x3FA01000, 0x1000);
         const cellular = settings.ios_cellular && !settings.initrd;
         if(!settings.initrd)
             this.devices.apple_n94_usb_host = new N94USBHost(this, smp, device_bus, gpio, settings.ios_cellular_cdc, !!cellular);
@@ -379,7 +389,8 @@ A64CPU.prototype.init = function(settings, device_bus)
         gpio.inputs.set(37, () => accel.lines[1]);
         const gyro = this.devices.apple_gyroscope = new AppleL3GD20(() => gpio.pulse(32));
         gpio.inputs.set(32, () => gyro.pin_level());
-        this.devices.apple_i2c0 = new AppleFifoI2C(this, 0x33200000, 0x12, smp, new Map([[0x74, pmu]]));
+        this.devices.apple_i2c0 = new AppleFifoI2C(this, 0x33200000, 0x12, smp,
+            new Map([[0x74, pmu], [0x4A, this.devices.apple_audio_codec], [0x3B, this.devices.apple_headset_switch]]));
         this.devices.apple_i2c1 = new AppleFifoI2C(this, 0x33300000, 0x13, smp, new Map([[0x0D, compass]]));
         this.devices.apple_i2c2 = new AppleFifoI2C(this, 0x33400000, 0x14, smp, new Map([[0x19, {
             transfer_register: (reg, i) => (reg & 0x80 ? reg + i : reg) & 0x7F,
@@ -880,6 +891,7 @@ A64CPU.prototype.run_machine_core = function()
         this.devices.apple_i2s0?.poll();
         this.devices.apple_i2s1?.poll();
         this.devices.apple_i2s2?.poll();
+        this.devices.apple_i2s3?.poll();
         const devices = this.run_hardware_timers(null, this.clock.now());
         const now = this.clock.now();
         const measure = this.devices.syborg && this.devices.gles;
@@ -973,6 +985,7 @@ A64CPU.prototype.run_hardware_timers = function(acpi, now)
     if(this.devices.apple_a5_smp) return Math.min(display, this.devices.apple_a5_smp.timer(), this.devices.apple_gpio?.timer(now) ?? 100,
         this.devices.apple_accelerometer?.timer(now) ?? 100, this.devices.apple_gyroscope?.timer(now) ?? 100,
         this.devices.apple_compass?.timer(now) ?? 100, this.devices.apple_d1881?.timer(now) ?? 100,
+        this.devices.apple_ae2?.timer(now) ?? 100,
         this.devices.apple_n94_usb_host?.timer(now) ?? 100);
     const sound = this.virtio_sound ? this.virtio_sound.timer(now) : 100;
     const audio = this.devices["goldfish_audio"] ? this.devices["goldfish_audio"].timer(now) : 100;
@@ -1535,6 +1548,9 @@ A64CPU.prototype.set_state = function(state, skip_memory = false)
     device_states.forEach((device_state, i) => { if(device_state && this.devices[DEVICE_ORDER[i]]) this.devices[DEVICE_ORDER[i]].set_state(device_state); });
     if(this.machine_type === "s5l8940" && !device_states[DEVICE_ORDER.indexOf("apple_gyroscope")])
         this.devices.apple_gyroscope.reset();
+    if(this.machine_type === "s5l8940")
+        for(const name of ["apple_i2s0", "apple_i2s1", "apple_i2s2"])
+            if(!device_states[DEVICE_ORDER.indexOf(name)]) this.devices[name].reset();
     if(this.machine_type === "s5l8940" && !this.devices.apple_clcd)
     {
         // Earlier headless N94 snapshots omitted the I2C bus and its endpoints.

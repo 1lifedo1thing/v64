@@ -71,6 +71,12 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
         "ae2", "highland-park", "i2s-switch", "i2s0", "i2s1", "i2s2", "i2s3", "sgx"]);
     if(!ramdisk)
     {
+        for(const name of ["ae2", "i2s-switch", "i2s0", "i2s1", "i2s2", "i2s3"]) absent.delete(name);
+        // UART5 exists, but no HDQ gauge is attached to the virtual board.
+        // Publishing that child makes the original HID provider wait for
+        // serial replies indefinitely. D1881 still supplies battery state.
+        const uart5 = dt_find(io, "/uart5");
+        if(uart5) uart5.children = uart5.children.filter(child => dt_name(child) !== "gas-gauge");
         const usb = required("/arm-io/usb-complex");
         const ehci = required("/arm-io/usb-complex/usb-ehci");
         usb.children = [ehci];

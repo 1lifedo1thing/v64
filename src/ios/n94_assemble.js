@@ -4,7 +4,7 @@ import { restore_keys, restore_boot_files } from "./assemble.js";
 import { select_ipsw_restore, extract_system_partition } from "./ipsw.js";
 import { N94_IOS6_RESTORE } from "./catalog.js";
 import { ios_media_size, SYSTEM_OFFSET, write_ios_media_header } from "./boot_media.js";
-import { prepare_system_volume, rename_system_entry } from "./system_volume.js";
+import { prepare_system_volume } from "./system_volume.js";
 import { check_guest_library, cdhashes } from "./guest_load.js";
 import { n94_trust_kernel } from "./n94_trust.js";
 import { restore_n94_native } from "./n94_restore.js";
@@ -133,10 +133,7 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
     const overlay = system_overlay((at, size) => boot.read(SYSTEM_OFFSET + at, size), profile.system_bytes);
     progress("Preparing iPhone 4s system", 0, 1);
     const prepared = await prepare_system_volume(overlay.read, overlay.write, !!library, undefined, true, library, null, false);
-    // VirtualAudio's HAL property callbacks deadlock the original media
-    // service on this virtual board, repeatedly restarting SpringBoard.
-    await rename_system_entry(prepared.volume, overlay.write,
-        "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin", "VirtualAudio.v86off");
+    // The original HAL uses the AE2 control and I2S devices.
     const trusted = [...prepared.daemons, prepared.lockdown, library].filter(Boolean).flatMap(cdhashes);
     const tree = dt_parse(files.tree), defaults = dt_find(tree, "/defaults");
     if(!defaults) throw new Error("Missing iPhone 4s device defaults");
@@ -147,10 +144,6 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
     const data_files = [
         { path: "/keybags/systembag.kb", bytes: systembag("N94", false), dir_mode: 0o700, mode: 0o600 },
         offline_setup_file(), offline_radio_file(!cellular),
-        { path: "/mobile/Library/Preferences/com.apple.springboard.plist", uid: 501, gid: 501,
-            dir_mode: 0o755, mode: 0o600, bytes: new TextEncoder().encode('<?xml version="1.0"?><plist version="1.0"><dict><key>SBLockSound</key><false/></dict></plist>') },
-        { path: "/mobile/Library/Preferences/com.apple.preferences.sounds.plist", uid: 501, gid: 501,
-            dir_mode: 0o755, mode: 0o600, bytes: new TextEncoder().encode('<?xml version="1.0"?><plist version="1.0"><dict><key>keyboard</key><false/></dict></plist>') },
     ];
     if(library) data_files.push({ path: "/v86/libv86gles.dylib", bytes: library, dir_mode: 0o755, mode: 0o755 });
     if(cellular) data_files.push(cellular_roaming_file(), cellular_apn_file());
