@@ -686,3 +686,17 @@ N94 安装服务现按型号和 build 选择原生助手、内核代码摘要表
 随后由正式向导重新导入原始 13G37，生成 VM `8b796b31-7430-4292-bf83-79be78f68f5d`。静态准备的原生安装器注册 `org.v86.InstallTest` 1.0，持久化提交到 generation 3；没有运行时指令修改。证据为 `s5-ios9-static-native-install-receipt.json`。iOS 9 的图标启动和保存、关机、冷启动回读仍待验收。共用代码另用原始 N90 10B329 完整新建对照 VM，已确认锁屏、滑动解锁、完整 SpringBoard，以及原生安装测试应用并打开计数器；证据在 `build/iphone4s/s6-n90-create-20261128/` 的 `s6-n90-native-springboard-reference.png`、`s5-n90-native-installed-counter-regression.png` 与 `s5-n90-native-install-regression.json`。
 
 以上仅完成 iOS 6 自编应用的保存和冷启动回读，以及 iOS 9 原生安装失败原因的定位与修复验证。《Dungeon Hunter 3》、2D 游戏、完整 S4 合成与交互、双版本 3G 和 S6 性能比较仍须分别验收。替代轮通过后，旧平台策略 VM `87466fda-d6e2-45ae-bb4d-b98799528a74` 的配套盘已清理；保留小型截图、串口与回执，不复制整盘做重复冷启动。
+
+### 2026-11-28：iOS 6 原生 GLES 窗口、H4P 合成与冷启动复测
+
+10B329 的原版 sharegroup 在调用 `loadGLIPlugin:` 前先枚举物理 GPU。N94 没有对应物理插件时，旧 provider 没有机会建立上下文。现为 ES 1/2 非 compute 请求建立代理 sharegroup，保留原版 EAGL 对象、一次性 TLS 初始化和析构；不持有未取得的物理插件枚举引用。GLEngine 在分派表存活期间保持加载。QuartzCore 的延迟交换入口按本镜像 UUID 和可写导入节定位；同一 QuartzCore UUID 在 N90、N94 的缓存布局不同，不能共用缓存绝对位移。原版 COW 已核对两个系统进程使用各自的可写导入页。
+
+应用的原生 `presentRenderbuffer:` 和像素检查曾均成功，但实际面板全黑。读取原版 LCD 寄存器和扫描内存后，确认 H4P 使用 `0x60/0x70` 的源裁剪角与 `0x58` 的目标尺寸，旧模型误用了 N90 的位置。修复原生双层及单层缩放，保留 13G37 线性全屏的隐式行跨度。回归逐像素核对 320×300 图案放大至 640×600、UIKit 透明覆盖、两层独立开关，并复查 H4P 页表和 N90 路径。
+
+VM `da000908-19e1-493f-81a5-2502e8c79cdf` 在原生 S5、释放 CPU 后，以编译的静态模型同盘普通 1.0× 冷启动。ES1 的矩阵、光照、数组、VBO、纹理和已知像素通过，原版窗口显示红、蓝、青图案；ES2 显示橙色三角形并核对中心、角落像素和实际 present 返回值。按钮触发第二帧，背景从蓝变绿；Home 销毁后重开，重新创建上下文并保留该状态。一次资源对照中，上下文从 6 降至 4、颜色缓冲从 85 降至 76。原版触控解锁、两页切换、完整设置页面、Home 返回、熄屏 15 秒后唤醒回锁屏均有画面和输入记录。
+
+同轮原版 Safari 经过蜂窝接口取得 example.org 的 DNS 应答，发出原版 6.1.3 User-Agent 的 GET 并收到 HTTP 200，最终显示正文。Wisp 记录对应 80 端口连接，WLAN 固件运行但未关联。证据在 `build/iphone4s/s5-ios6-create-20261128/`：`s4-ios6-static-cold-es1-unlocked-gated-stable.png`、`s4-ios6-static-cold-es2-unlocked-gated-stable.png`、`s4-ios6-static-es2-second-present.png`、`s4-ios6-static-es2-context-recreated.png`、`s4-ios6-static-settings-settled.png`、`s4-ios6-static-ui-display-off.png`、`s4-ios6-static-ui-display-wake.png`、`s4-ios6-static-safari-after-native-unlock.png`、`s4-ios6-static-cold-network-proof.json` 和 `s4-ios6-static-cold-wisp.json`。早期运行时硬件对照与临时输入时钟实验不作为此轮静态冷启动验收。
+
+13G37 的静态安装盘在后续普通冷启动已再次呈现原版锁屏，但当前解锁后的完整合成与 3G 尚未通过。原生 ASL 还记录 `CoreAnimation: rendering error 502`，继续追踪。日志助手和内核日志开关的临时修改均已恢复，未关闭系统签名页校验。旧 iOS 6 安装参考 `843e56c3-cfe1-4894-8d04-33679ecb94bb`、旧 iOS 9 锁屏参考 `f574617b-c326-4ca6-9707-0cb4c17625b7` 及其四个镜像已在替代盘通过相应复测后删除，保留原有小型证据。S5 游戏、iOS 9 完整交互与联网，以及 S6 三轮性能比较仍未完成。
+
+共用桥以原始 N90 IPSW 重新走正式创建向导，生成 `8f4e4c74-2fff-46ef-b3ff-2c5d3a78a291`。原版锁屏、触控解锁、桌面和原生安装 ES2 11.0 通过，实际画面显示像素检查与呈现 PASS 的橙色三角形。证据为 `build/iphone4s/s6-n90-create-20261128/s6-n90-current-native-es2-regression.png`。该轮首次迁移不计入 S6 普通冷启动比较；后续使用同一当前桥版本的 N90、N94 参考盘测量。

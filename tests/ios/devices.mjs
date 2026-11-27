@@ -364,6 +364,53 @@ h4p.write(0x5090, 1);
 assert.equal(h4p.surface_words(0x3FFFFC, null, 2, 1), null, "The second window has a separate translation table");
 console.log("PASS: H4P scanout reads window-local page tables across a 4 MiB boundary");
 
+// The stock N94 CAEAGLLayer path submits a 320 by 300 surface scaled
+// below a separate full-panel UIKit plane. Its H4P rectangles differ
+// from N90: source corners are at 0x60/0x70 and destination size at 0x58.
+const layeredRAM = new Uint8Array(0x400000), layeredBase = 0x80000000;
+const layeredCPU = {
+    io: { register_mmio() {} }, mem8: layeredRAM,
+    ram_offset(address, length) {
+        const offset = address - layeredBase;
+        return offset >= 0 && offset + length <= layeredRAM.length ? offset : -1;
+    },
+};
+const layeredPanel = new AppleCLCD(layeredCPU, hub, { set_line() {} }, { frame: layeredBase, h4p_window: true });
+const glPixels = new Uint32Array(layeredRAM.buffer, 0x10000, 320 * 300);
+for(let y = 0; y < 300; y++) for(let x = 0; x < 320; x++)
+    glPixels[y * 320 + x] = x < 160 ? 0xFFFF0000 : y < 150 ? 0xFF00FFFF : 0xFF0000FF;
+const uiPixels = new Uint32Array(layeredRAM.buffer, 0x100000, 640 * 960);
+uiPixels.fill(0xFFFFFFFF, 0, 640 * 360);
+for(const [offset, value] of [
+    [0x4040, 0x1000], [0x4044, layeredBase + 0x10000], [0x4048, 0x5002],
+    [0x4050, 320 << 16 | 300], [0x4054, 360], [0x4058, 640 << 16 | 600],
+    [0x4060, 0], [0x4070, 320 << 16 | 300],
+    [0x5040, 0x1000], [0x5044, layeredBase + 0x100000], [0x5048, 0xA002],
+    [0x5050, 640 << 16 | 960], [0x5054, 0], [0x5058, 640 << 16 | 960],
+    [0x5060, 0], [0x5070, 640 << 16 | 960], [0x1038, 0x300],
+]) layeredPanel.write(offset, value);
+layeredPanel.render();
+for(let y = 0; y < 960; y++) for(let x = 0; x < 640; x++)
+{
+    const expected = y < 360 ? 0xFFFFFFFF : x < 320 ? 0xFF0000FF : y < 660 ? 0xFFFFFF00 : 0xFFFF0000;
+    assert.equal(layeredPanel.rgba32[y * 640 + x], expected, `H4P native composed pixel ${x},${y}`);
+}
+layeredPanel.write(0x1038, 0x100);
+layeredPanel.render();
+assert.equal(layeredPanel.rgba32[100 * 640 + 100], 0xFF000000, "a disabled UIKit plane cannot cover the drawable");
+assert.equal(layeredPanel.rgba32[900 * 640 + 500], 0xFFFF0000, "a lone H4P drawable still uses its native scaling");
+layeredPanel.write(0x1038, 0x200);
+layeredPanel.render();
+assert.equal(layeredPanel.rgba32[100 * 640 + 100], 0xFFFFFFFF);
+assert.equal(layeredPanel.rgba32[900 * 640 + 500], 0xFF000000, "a disabled drawable cannot leak into the UIKit plane");
+for(const [offset, value] of [[0x4040, 0x1001], [0x4044, layeredBase + 0x100000], [0x4048, 0],
+    [0x4050, 640 << 16 | 960], [0x4054, 0], [0x4058, 640 << 16 | 960], [0x4060, 0], [0x4070, 0], [0x1038, 0x100]])
+    layeredPanel.write(offset, value);
+layeredPanel.render();
+assert.equal(layeredPanel.rgba32[100 * 640 + 100], 0xFFFFFFFF, "iOS 9's linear full-panel configuration retains implicit stride");
+assert.equal(layeredPanel.rgba32[900 * 640 + 500], 0xFF000000);
+console.log("PASS: native H4P drawable scaling, UIKit alpha composition and independent plane enables");
+
 panel.reset();
 display.write(0x1028, 4, 1);
 const lcd_fifo = value => display.write(0x103C, 4, value);

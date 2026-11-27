@@ -19,6 +19,7 @@ extern void syslog(int, const char *, ...);
 struct image_info { const char *file; void *base; const char *symbol; void *address; };
 extern int dladdr(const void *, struct image_info *);
 extern void *dlsym(void *, const char *);
+extern void *dlopen(const char *, int);
 extern void OSSpinLockLock(volatile int *), OSSpinLockUnlock(volatile int *);
 
 #define N90_ATTRIBS 16
@@ -266,22 +267,34 @@ static fn const gates[18] = { 0, 0, 0, 0, 0, n90_gli_5, (fn)create_context, n90_
 
 static int route_provider(void)
 {
-    if(!slots[0]) return 0;
-    // GLEngine can unload when the final sharegroup is released. Recheck
-    // the current library's exports before each installation.
+    // Native plugin enumeration closes GLEngine when the physical GPU is
+    // absent. Resolve this supported build's engine directly, retaining it
+    // while our dispatch gates refer to its original exports.
+    static void *engine;
+    if(!engine)
+    {
+        engine = dlopen("/System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle/GLEngine", 1);
+        if(!engine) return 0;
+    }
     fn resolved[18];
     for(unsigned i = 1; i < 18; i++)
     {
-        resolved[i] = (fn)dlsym((void *)slots[0], symbols[i-1]);
+        resolved[i] = (fn)dlsym(engine, symbols[i-1]);
         if(!resolved[i]) return 0;
     }
     int ok = 1;
     OSSpinLockLock(&lock);
     for(unsigned i = 1; i < 18; i++)
-        if(slots[i] != resolved[i] && !(gates[i] && slots[i] == gates[i] && original[i] == resolved[i])) ok = 0;
+        if(slots[i] && slots[i] != resolved[i] && !(gates[i] && slots[i] == gates[i] && original[i] == resolved[i])) ok = 0;
     if(ok)
+    {
+        slots[0] = (fn)engine;
         for(unsigned i = 1; i < 18; i++)
-            if(gates[i]) { original[i] = resolved[i]; slots[i] = gates[i]; }
+        {
+            original[i] = resolved[i];
+            slots[i] = gates[i] ? gates[i] : resolved[i];
+        }
+    }
     OSSpinLockUnlock(&lock);
     return ok;
 }
@@ -349,6 +362,8 @@ static void dispose_group(void *obj, void *sel)
 
 #ifdef IOS_OPEN_GLES_13G37
 #include "gli-context-ios9.h"
+#else
+#include "gli-context-ios6.h"
 #endif
 
 int n90_install_contexts(void)
@@ -397,6 +412,7 @@ int n90_install_contexts(void)
 #ifdef IOS_OPEN_GLES_13G37
     if(!install_ios9_provider(cls, dispose, hdr, unslid)) return 0;
 #else
+    if(!install_ios6_provider(cls, hdr, unslid)) return 0;
     original_dispose = (dispose_method)method_setImplementation(dispose, (fn)dispose_group);
     original_load = (load_method)method_setImplementation(load, (fn)load_group);
 #endif

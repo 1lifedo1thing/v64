@@ -321,16 +321,19 @@ export class AppleCLCD
         if(format >>> 8 & 7) return;
         // The two UI windows fetch BGRA rows. The tiled stride spans 16 rows.
         const stride = (reg(0x48) & ~63) >>> (format & 1 ? 2 : 6);
-        const src = reg(0x50), src_end = reg(0x60);
+        const src = reg(this.h4p_window ? 0x60 : 0x50);
+        const src_end = reg(this.h4p_window ? 0x70 : 0x60);
         const sx = src >>> 16 & 0x7FF, sy = src & 0x7FF;
         const sw = src_end ? (src_end >>> 16 & 0x7FF) - sx : width;
         const sh = src_end ? (src_end & 0x7FF) - sy : height;
         if(sw <= 0 || sh <= 0 || stride < sx + sw || stride > 4096) return;
         const unscaled = reg(0x4C) & 1;
-        const dst = unscaled ? 0 : reg(0x54), dst_end = unscaled ? 0 : reg(0x64);
+        const dst = unscaled ? 0 : reg(0x54);
+        const dst_end = unscaled ? 0 : reg(this.h4p_window ? 0x58 : 0x64);
         const dx = dst >>> 16 & 0x7FF, dy = dst & 0x7FF;
-        const dw = dst_end ? (dst_end >>> 16 & 0x7FF) - dx : sw;
-        const dh = dst_end ? (dst_end & 0x7FF) - dy : sh;
+        // H4P stores the destination extent, while N90 stores its end corner.
+        const dw = dst_end ? (dst_end >>> 16 & 0x7FF) - (this.h4p_window ? 0 : dx) : sw;
+        const dh = dst_end ? (dst_end & 0x7FF) - (this.h4p_window ? 0 : dy) : sh;
         const columns = Math.min(dw, width - dx), rows = Math.min(dh, height - dy);
         if(columns <= 0 || rows <= 0) return;
         const address = reg(0x44) + (sy * stride + sx) * 4;
@@ -373,7 +376,7 @@ export class AppleCLCD
         const pixels = this.composited_ui || (this.composited_ui = new Uint32Array(this.shown.length));
         pixels.fill(0);
         if(layers & 0x100) this.draw_ui_layer(pixels, 0, false);
-        this.draw_ui_layer(pixels, 1, !!(layers & 0x100));
+        if(layers & 0x200) this.draw_ui_layer(pixels, 1, !!(layers & 0x100));
         return pixels;
     }
 
@@ -391,7 +394,14 @@ export class AppleCLCD
         // A black boot surface has nothing to animate. Probe it at 10 Hz
         // until pixels appear; real VBL/interrupts stay at 60 Hz. Explicit
         // GPU posts and color changes request a scan immediately.
-        const layers = this.regs[0x1038 >>> 2], overlay = !!(layers & 0x200);
+        const layers = this.regs[0x1038 >>> 2];
+        // H4P also scales a lone UI window. Keep the ordinary full-panel
+        // scan for the linear configuration with implicit stride used by iOS 9.
+        const panel_size = N90_VIDEO.width << 16 | N90_VIDEO.height;
+        const extent = this.h4p_window && this.regs[0x4070 >>> 2];
+        const transformed = extent && (extent !== panel_size || this.regs[0x4060 >>> 2] ||
+            this.regs[0x4054 >>> 2] || this.regs[0x4058 >>> 2] && this.regs[0x4058 >>> 2] !== panel_size);
+        const overlay = !!(layers & 0x200) || !!(layers & 0x100) && !!transformed;
         if(this.overlay !== overlay) { this.overlay = overlay; this.invalidate(); }
         if(this.blank && !this.dirty && now < this.next_blank_scan) return;
         const started = performance.now();

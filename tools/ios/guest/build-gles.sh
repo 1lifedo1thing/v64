@@ -22,7 +22,7 @@ exports:
 ...
 STUB
 }
-stub System /usr/lib/libSystem.B.dylib '_getpid, _getprogname, _syslog, _malloc, _calloc, _free, _memcmp, _memcpy, _memset, _strcmp, _dladdr, _dlsym, _OSSpinLockLock, _OSSpinLockUnlock, _pthread_create, _pthread_detach, _pthread_once, dyld_stub_binder'
+stub System /usr/lib/libSystem.B.dylib '_getpid, _getprogname, _syslog, _malloc, _calloc, _free, _memcmp, _memcpy, _memset, _strcmp, _dladdr, _dlopen, _dlsym, _OSSpinLockLock, _OSSpinLockUnlock, _pthread_create, _pthread_detach, _pthread_once, dyld_stub_binder'
 stub objc /usr/lib/libobjc.A.dylib '_objc_getClass, _sel_registerName, _class_getInstanceMethod, _method_setImplementation, _method_getImplementation, _class_getInstanceVariable, _ivar_getOffset, _objc_msgSend, _objc_msgSendSuper, _class_getSuperclass, _objc_autoreleasePoolPush, _objc_autoreleasePoolPop, _objc_allocateClassPair, _objc_registerClassPair, _class_addMethod'
 stub IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit '_IORegistryEntryFromPath, _IORegistryEntryGetProperty, _IOObjectRelease'
 node "$src/gles-opcodes.mjs" > "$out/gles-opcodes.h"

@@ -12,9 +12,10 @@ export async function native_ui_probe(emulator, frame, artifact, config)
             throw Error("Native UI acceptance requires a running, normal rate-1 clock");
         return d;
     };
-    if(config.initial_state || config.suspended || config.ios?.model !== "iPhone4,1" ||
-        !["10B329", "13G37"].includes(config.ios.build))
-        throw Error("Expected a cold-booted iPhone 4s iOS 6 or iOS 9 VM");
+    const supported = config.ios?.model === "iPhone4,1" && ["10B329", "13G37"].includes(config.ios.build) ||
+        config.ios?.model === "iPhone3,1" && config.ios.build === "10B329";
+    if(config.initial_state || config.suspended || !supported)
+        throw Error("Expected a cold-booted iPhone 4 or iPhone 4s VM");
     await diagnostic();
     const on_serial = byte => { serial += String.fromCharCode(byte); };
     const on_screen = state => { screen_states.push({ host_ms: performance.now(), state }); };

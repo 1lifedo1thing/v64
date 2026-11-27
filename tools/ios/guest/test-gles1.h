@@ -14,9 +14,10 @@ extern void glLightfv(unsigned,unsigned,const float *),glGetLightxv(unsigned,uns
 extern void glCompressedTexImage2D(unsigned,int,unsigned,int,int,int,int,const void *);
 static void draw(void *view)
 {
-    static void *context;static unsigned rb,fb;int width=320,height=300,step=1;
+    int width=320,height=300,step=1;
     if(!context) {
         context=send1(send0(objc_getClass("EAGLContext"),"alloc"),"initWithAPI:",(void *)1);
+        if(!context){context_failure(1);return;}
         send1(objc_getClass("EAGLContext"),"setCurrentContext:",context);
         glGenRenderbuffers(1,&rb);glBindRenderbuffer(0x8d41,rb);
         glGenFramebuffers(1,&fb);glBindFramebuffer(0x8d40,fb);
@@ -26,7 +27,7 @@ static void draw(void *view)
     glBindRenderbuffer(0x8d41,rb);
     signed char storage=((signed char (*)(void *,void *,unsigned,void *))objc_msgSend)(context,
         sel_registerName("renderbufferStorage:fromDrawable:"),0x8d41,send0(view,"layer"));
-    if(!storage)return;
+    if(!storage){CFStringRef text=string("ES1 FAIL: native drawable");send1(label,"setText:",(void *)text);CFRelease(text);return;}
     glBindFramebuffer(0x8d40,fb);
     glGetRenderbufferParameteriv(0x8d41,0x8d42,&width);glGetRenderbufferParameteriv(0x8d41,0x8d43,&height);
     if(glCheckFramebufferStatus(0x8d40)!=0x8cd5)goto failed;
@@ -77,7 +78,11 @@ static void draw(void *view)
     int small[]={0,0,0,1,1},full[]={0,0,2,2};glTexParameteriv(0xde1,0x8b9d,full);
     glColor4ub(255,255,255,255);glDrawTexivOES(small);
     glReadPixels(0,0,1,1,0x1908,0x1401,red);if(red[0]!=255||red[1]||red[2]||glGetError())goto failed;
-    send1(context,"presentRenderbuffer:",(void *)0x8d41);
+    step=7;
+    glFinish();
+    if(!((signed char (*)(void *,void *,unsigned))objc_msgSend)(context,
+        sel_registerName("presentRenderbuffer:"),0x8d41))goto failed;
+    send1(objc_getClass("EAGLContext"),"setCurrentContext:",0);
     CFStringRef text=string("ES1 PASS: matrix, light, arrays, VBO, texture, pixels");send1(label,"setText:",(void *)text);CFRelease(text);
     send1(label,"setNumberOfLines:",(void *)2);syslog(5,"V86 ES1 fixture PASS %dx%d",width,height);return;
 failed:;

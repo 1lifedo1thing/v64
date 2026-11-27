@@ -366,18 +366,35 @@ static void install_swap_layer(void)
     const unsigned *hdr = info.base, *cmd = hdr + 7;
     if(hdr[0] != 0xfeedface || hdr[1] != 12) return;
     const unsigned char uuid[16] = {0xc0,0x86,0xb6,0xe6,0xcd,0x9d,0x34,0x13,0x99,0xbc,0xc3,0x67,0x5c,0x82,0xf1,0xfe};
+    unsigned text = 0, matches = 0;
     for(unsigned i = 0; i < hdr[4]; i++, cmd += cmd[1] / 4)
-        if(cmd[0] == 0x1b && cmd[1] == 24 && !memcmp(cmd + 2, uuid, sizeof(uuid)))
+    {
+        if(cmd[0] == 0x1b && cmd[1] == 24) matches = !memcmp(cmd + 2, uuid, sizeof(uuid));
+        if(cmd[0] == 1 && !strcmp((const char *)(cmd + 2), "__TEXT")) text = cmd[6];
+    }
+    if(!matches || !text) return;
+    // N90 and N94 place this identical QuartzCore UUID differently in
+    // their caches. Find its unique prebound writable import in its own
+    // pointer sections, rather than applying N90's cache-wide displacement.
+    swap_layer_fn *found = 0;
+    cmd = hdr + 7;
+    for(unsigned i = 0; i < hdr[4]; i++, cmd += cmd[1] / 4)
+        if(cmd[0] == 1 && (cmd[11] & 2))
         {
-            // 10B329 QuartzCore's prebound writable lazy symbol pointer.
-            swap_layer_fn *slot = (swap_layer_fn *)((char *)hdr + (0x396fce28u - 0x32cdc000u));
-            if(*slot == original_layer)
+            for(unsigned j = 0; j < cmd[12]; j++)
             {
-                native_swap_layer = original_layer;
-                *slot = swap_layer;
+                const unsigned *sect = cmd + 14 + j * 17;
+                unsigned type = sect[14] & 0xff;
+                if((type != 6 && type != 7) || sect[9] % sizeof(swap_layer_fn)) continue;
+                swap_layer_fn *slots = (swap_layer_fn *)((unsigned)hdr + sect[8] - text);
+                for(unsigned k = 0; k < sect[9] / sizeof(*slots); k++) if(slots[k] == original_layer)
+                {
+                    if(found) return;
+                    found = slots + k;
+                }
             }
-            return;
         }
+    if(found) { native_swap_layer = original_layer; *found = swap_layer; }
 }
 
 static void bind_framebuffer(struct context *ctx, unsigned target, unsigned name)

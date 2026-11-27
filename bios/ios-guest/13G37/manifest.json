@@ -4,15 +4,16 @@
   "build": "13G37",
   "mode": "host-contexts",
   "sources": {
-    "tools/ios/guest/build-gles.sh": "4c3a2bd205efbb3262377538054a24586031b9b219e3b872965e23845af1cf24",
+    "tools/ios/guest/build-gles.sh": "81419e431ab148bd73e84667ff99b035716cb415118f8c50aead17c1108e6e72",
     "tools/ios/guest/eagl.c": "292d560a2110bcd340d0a90287257aa313d7f2bdd0f697f09a7b40494521fefe",
-    "tools/ios/guest/gli-context.c": "a089b2ad41a5ed11692a644af561e717b008c81cb82dd1ac5bb5f3bb31ca3246",
+    "tools/ios/guest/gli-context.c": "c9e5cc3cdddf338b1f93661fd49decf4343a473e51ac28d4ef0c5aa28a50cff6",
+    "tools/ios/guest/gli-context-ios6.h": "abf1aa63cf0dfcea306669fdbdf1b606b4fe11227cbbf43c832c65aea244834d",
     "tools/ios/guest/gli-context-ios9.h": "99025d68129e4ad953eb118917a5c3f5af4505fa6047cd421912465e5e2ddb64",
     "tools/ios/guest/gli-photo.c": "def705590893cbca209f124200513cf4fa4b9be82755a5a2747d628470dbc927",
     "tools/ios/guest/gli-gates.s": "0fef9009ae9d35adcaa5f456d5bdb8526624ca0eefec064b7828d6780d578ffc",
     "tools/ios/guest/gles-transport.h": "2fd6ee9caf41015569b524bba257ba358c513b793039e1a657ead0b01b2ea8ab",
     "tools/ios/guest/gles-driver.h": "8973b472ab733c10759e2e4912a5f280a8cf01be4c99efbcfa8969fbeb590a0d",
-    "tools/ios/guest/gli-surface.h": "4aa19399d6fd4c8c502729bf0c00930220d50ebd8e9c156b0466428df9e11228",
+    "tools/ios/guest/gli-surface.h": "6f4a0c4bb7fce038520e2fa20906b0816498f383ddf996dd6b881370abf9b948",
     "tools/ios/guest/gli-draw.h": "f079a9d3e88fc736fa9c85e331b365cea820f4086cacc41acb8655c965cbb749",
     "tools/ios/guest/gli-texture.h": "8c259303df239bf648848e1703b82cdbef8f2c9e0896a0cae303abde35649fbb",
     "tools/ios/guest/gli-query.h": "caec9ce60982e5019a3026aba3787cd94831ba8a6b19a2ac4f21a56da63efac0",
@@ -27,6 +28,6 @@
     "src/gles/gles_wire.js": "6c54987c71dc9fb849b6180511a37cce6d0ceb77bb9e042adf9cd2c8aec8e2a0"
   },
   "files": {
-    "libv86gles.dylib": "245bd95827f4ff4a2941859504d69580deca8a299734f3fbfc1640ca98ea811c"
+    "libv86gles.dylib": "bd575a40aaba71a511d77e232e87b02fe94df12876798094d5ff1a5f93cdd4ea"
   }
 }
