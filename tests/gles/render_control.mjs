@@ -16,6 +16,7 @@ import fs from "node:fs";
 import { fileURLToPath, pathToFileURL as path_to_file_url } from "node:url";
 import { GLESHost } from "../../src/gles/gles_host.js";
 import { GLESExecutor } from "../../src/gles/page/gles_executor.js";
+import { to_rgba8 } from "../../src/gles/page/gles_textures.js";
 import { CONFIGS, CONFIG_ATTRIBUTES, EGL, choose_configs } from "../../src/gles/gles_caps.js";
 import { encode_command } from "../../src/gles/gles_wire.js";
 import { client, fake_renderer, i32s, ints, settle, text } from "./lib.mjs";
@@ -101,6 +102,38 @@ const DISPLAY = { width: 480, height: 800, dpi: 240 };
         }, read);
     }
     console.log("PASS: native BGRA and RGBA IOSurfaces retain their byte order across upload, snapshot and readback");
+}
+
+// The iOS compositor's LA88 glyphs carry luminance and coverage separately.
+{
+    const renderer = fake_renderer(), host = new GLESHost(DISPLAY, renderer);
+    const { call } = await client(host).connect();
+    const handle = (await call("v86AcquireIOSurface", 29, 3, 2, 0x4C413838)).ret;
+    assert.ok(handle);
+    const la = Uint8Array.of(255, 0, 255, 128, 255, 255, 7, 21, 31, 63, 95, 127);
+    assert.equal((await call("v86UploadIOSurface", handle, 0, new Uint8Array(24))).ret, 0);
+    assert.equal((await call("v86UploadIOSurface", handle, 0, la)).ret, 1);
+    assert.equal((await call("v86IOSurfaceIsCurrent", handle, 0)).ret, 1);
+    await call("rcReadColorBuffer", handle, 0, 0, 3, 2, 0x190A, 0x1401, la.length);
+    host.set_state(host.get_state());
+    assert.equal((await call("v86AcquireIOSurface", 29, 3, 2, 0x4C413838)).ret, handle);
+    assert.notEqual((await call("v86AcquireIOSurface", 29, 3, 2, 0x52474241)).ret, handle);
+    const upload = renderer.records().findLast(record => record.name === "COLOR_BUFFER_UPDATE");
+    assert.equal(upload.format, 0x190A);
+    assert.deepEqual(upload.bytes, la);
+    const rgba = to_rgba8(upload.format, upload.type, 3, 2, 1, upload.bytes);
+    assert.deepEqual([...rgba], [255,255,255,0, 255,255,255,128, 255,255,255,255, 7,7,7,21, 31,31,31,63, 95,95,95,127]);
+    host.shadow.create_context(200, 2, 0);
+    const c = host.shadow.context(200);
+    host.shadow.bind_color_buffer(200, handle, true);
+    assert.equal(c.defaults.get(0x0DE1).images.get(0).format, 0x190A);
+    GLESExecutor.prototype.run.call({
+        rc: { color_buffers: new Map([[handle, {}]]) },
+        color_buffer_texture() { return { texture: {} }; },
+        read_texture(texture, x, y, w, h, flip, complete) { complete(rgba, null); },
+        answer(sink, request, bytes) { assert.deepEqual(bytes, la); },
+    }, { name: "COLOR_BUFFER_READ", color_buffer: handle, x:0, y:0, width:3, height:2, format:0x190A, type:0x1401 });
+    console.log("PASS: LA88 glyph coverage, byte counts, row order, format identity, snapshot and readback");
 }
 
 // ---- configurations

@@ -261,7 +261,7 @@ pub fn poll() {
         if next == first {
             return;
         }
-        let me = crate::isa::current_core();
+        let me = crate::parallel::participant();
         let count = next.wrapping_sub(first);
         let ring = crate::parallel::machine(&raw mut RING_ENTRIES).cast::<[u64; 2]>();
         let mut overflow = count as usize > RING;
@@ -304,13 +304,11 @@ pub fn poll() {
         }
         RING_STATS[2] = RING_STATS[2].wrapping_add(count);
         RING_SEEN = next;
-        crate::parallel::word_store(
-            crate::parallel::machine(&raw mut RING_ACKED)
-                .cast::<u32>()
-                .add(me),
-            next,
-        );
+        // Complete this instance's fast-path invalidation before another
+        // core can resume at the published acknowledgement.
         bump();
+        let acknowledgement = crate::parallel::machine(&raw mut RING_ACKED).cast::<u32>().add(me);
+        crate::parallel::word_store(acknowledgement, next);
     }
 }
 
@@ -322,7 +320,7 @@ pub fn synced() -> bool {
         if pending == 0 || !crate::parallel::active() {
             return true;
         }
-        let me = crate::isa::current_core();
+        let me = crate::parallel::participant();
         let acked = crate::parallel::machine(&raw mut RING_ACKED).cast::<u32>();
         let mut done = true;
         for core in 0..crate::isa::core_count() {
@@ -361,7 +359,7 @@ pub fn ring_synced_now() {
         crate::parallel::word_store(
             crate::parallel::machine(&raw mut RING_ACKED)
                 .cast::<u32>()
-                .add(crate::isa::current_core()),
+                .add(crate::parallel::participant()),
             RING_SEEN,
         );
     }

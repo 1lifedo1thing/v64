@@ -1,12 +1,12 @@
 // An iPhone's IPSW (docs/plan/iphone4-plan.md S0): a zip of the restore
-// firmware. The user brings it and the keys (The Apple Wiki's key page, as
-// the key file below); this decrypts and checks each image and takes out
+// firmware. The user supplies the archive; public decryption parameters for
+// supported builds are bundled. This decrypts and checks each image and takes out
 // what the s5l8930 machine boots: the kernelcache (a Mach-O), the device
 // tree, the restore ramdisk (HFS+) and the root filesystem's system
 // partition (HFSX). The archive is read through read(offset, length), which
 // returns bytes or a promise of them (a file in node, a File's slices).
 //
-// The key file (never in the repository: docs/plan/iphone4-plan.md "法律与分发"):
+// An optional key file can override the bundled parameters:
 //   { "format": "v86-ios-keys", "version": 1, "device": "iPhone3,1", "build": "10B329", ...,
 //     "images": { "<the key page's item>": { "file": "<name in the IPSW>", "iv": "<hex>", "key": "<hex>" } } }
 // RootFileSystem has a 36-byte key and no IV.
@@ -23,6 +23,7 @@ import { dt_parse, dt_property, dt_strings, dt_walk } from "../apple/devicetree.
 import { macho_parse, CPU_TYPE_ARM } from "../apple/macho.js";
 import { IOS_RESTORES, ios_restore_label } from "./catalog.js";
 import { read_restore_tree } from "./boot_media.js";
+import { firmware_keys } from "./firmware_keys.js";
 
 export { read_restore_tree };
 
@@ -47,12 +48,13 @@ function wiki_keys(source, profile)
 
 /**
  * A key file, checked
- * @param {string|Object} source
+ * @param {string|Object|null|undefined} source null/undefined selects the bundled profile
  * @param {typeof IOS_RESTORES[number]} [profile]
  * @return {Object}
  */
 export function keys_parse(source, profile)
 {
+    if(source == null && profile) source = firmware_keys(profile.model, profile.build);
     let keys;
     try { keys = typeof source === "string" ? JSON.parse(source) : source; }
     catch{ throw new Error("The keys file is not valid JSON. Save or paste the full response from JSON → Keys."); }

@@ -547,6 +547,29 @@ test("key files: format, hex lengths, the root filesystem's 36-byte key", () =>
     assert.throws(() => keys_parse({ ...good, images: { Kernelcache: { file: "x", iv: "00", key: "11".repeat(32) } } }), /IV/);
 });
 
+test("bundled public keys select the exact device and build without changing explicit overrides", () =>
+{
+    for(const profile of [N90_RESTORE, N94_IOS6_RESTORE, N94_IOS9_RESTORE])
+    {
+        const keys = keys_parse(undefined, profile);
+        assert.equal(keys.device, profile.model);
+        assert.equal(keys.build, profile.build);
+        assert.deepEqual(Object.keys(keys.images).sort(), ["AppleLogo", "DeviceTree", "Kernelcache", "RestoreRamdisk", "RootFileSystem"]);
+        assert.equal(keys.images.DeviceTree.file, `DeviceTree.${profile.board}.img3`);
+        const original = keys.images.RootFileSystem.key;
+        keys.images.RootFileSystem.key = "00".repeat(36);
+        assert.equal(keys_parse(null, profile).images.RootFileSystem.key, original);
+        assert.throws(() => keys_parse("", profile), /not valid JSON/);
+        assert.throws(() => keys_parse({}, profile), /v86-ios-keys/);
+    }
+    assert.notEqual(keys_parse(null, N90_RESTORE).images.RootFileSystem.key,
+        keys_parse(null, N94_IOS6_RESTORE).images.RootFileSystem.key);
+    assert.notEqual(keys_parse(null, N94_IOS6_RESTORE).images.RootFileSystem.key,
+        keys_parse(null, N94_IOS9_RESTORE).images.RootFileSystem.key);
+    assert.throws(() => keys_parse(null, { model: "iPhone4,1", build: "unknown" }), /No bundled firmware keys/);
+    assert.throws(() => keys_parse(null), /v86-ios-keys/);
+});
+
 test("iPhone 4 keys from The Apple Wiki: row names, IVs and build", () =>
 {
     const file = (filename, key, iv = []) => ({ filename: [filename], key: [key], iv });

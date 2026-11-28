@@ -82,6 +82,10 @@ export const OP_RESET = 15;            // triple fault of the BSP is handled by 
 // the ARM core (P8.2): a device register of the virt machine (src/virt/io.js),
 // IO_ADDR the owner | width << 24, IO_V0/IO_V1 the offset, IO_V2/IO_V3 the value
 export const OP_A64_MMIO_READ = 16, OP_A64_MMIO_WRITE = 17;
+// AArch32 user transport: IO_ADDR r0, IO_V0..2 r1..3, IO_V3 points
+// to physical page bases translated and checked by the calling core.
+export const OP_A32_BACKDOOR = 18;
+export const OP_A32_BACKDOOR_READ_READY = 19;
 
 // commands for parked cores (the machine writes them before RESUME)
 export const COMMAND_NONE = 0;

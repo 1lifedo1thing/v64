@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { DEFAULT_FORM, settings_to_options } from "../../src/browser/vm_options.js";
 import { start_settings } from "../../src/browser/query_compat.js";
-import { FORMAT, VERSION, new_config, new_ios_config, with_defaults, migrate, validate_config, check_config, config_to_options, uefi_vars_template } from "../../src/app/vm_config.js";
+import { FORMAT, VERSION, new_config, new_ios_config, ios_cold_config, with_defaults, migrate, validate_config, check_config, config_to_options, uefi_vars_template } from "../../src/app/vm_config.js";
 import { PRESETS, preset_config } from "../../src/app/guest_presets.js";
 import { N90_RESTORE, N94_IOS6_RESTORE, N94_IOS9_RESTORE } from "../../src/ios/catalog.js";
 import { ios_media_size } from "../../src/ios/boot_media.js";
@@ -528,6 +528,22 @@ test("iPhone 4 enables the ARM32 JIT by default and honors an explicit opt-out",
     assert.equal(validate_config(c)[0].path, "cpu.jit");
 });
 
+test("A5 upgrades to parallel only at cold start, retaining saved RAM configuration digests", () =>
+{
+    const media={kind:"browser",path:"v86/disks/a5.img",size:ios_media_size(N94_IOS6_RESTORE)};
+    const old=new_ios_config("Legacy A5",media,true,N94_IOS6_RESTORE);
+    old.cpu.parallel=false;
+    assert.equal(ios_cold_config(migrate(structuredClone(old))).cpu.parallel,true);
+    const paused=structuredClone(old);paused.suspended={name:"matching-state"};
+    const paused_bytes=JSON.stringify(paused);
+    assert.equal(ios_cold_config(paused),paused);
+    assert.equal(JSON.stringify(migrate(paused)),paused_bytes);
+    const snapshot=structuredClone(old);snapshot.initial_state={kind:"url",url:"state.v86"};
+    assert.equal(ios_cold_config(snapshot),snapshot);
+    assert.equal(migrate(structuredClone(old)).cpu.parallel,false,"reading a configuration never changes the runtime mode");
+    assert.deepEqual(validate_config(migrate(structuredClone(old))),[]);
+});
+
 test("both iPhone 4s builds retain their own media and options when saved and reopened", () =>
 {
     for(const profile of [N94_IOS6_RESTORE, N94_IOS9_RESTORE])
@@ -544,6 +560,10 @@ test("both iPhone 4s builds retain their own media and options when saved and re
         assert.equal(options.machine_type, "s5l8940");
         assert.equal(options.cpu_profile, "cortex-a9");
         assert.equal(options.cpu_cores, 2);
+        assert.equal(reopened.cpu.parallel, true);
+        assert.equal(options.parallel, true);
+        assert.equal(options.experimental_smp_jit, true);
+        assert.equal(options.parallel_wasm_path, "build/v86-arm64-parallel.wasm?v");
         assert.equal(options.apple_build, profile.build);
         assert.equal(options.gles_backdoor, true);
         assert.equal(options.ios.cellular, true);
@@ -562,6 +582,14 @@ test("both iPhone 4s builds retain their own media and options when saved and re
         {
             globalThis.location = new URL("https://v86.test/");
             const wire = encode_worker_options(with_nand);
+            assert.equal(wire.parallel, true);
+            assert.equal(wire.experimental_smp_jit, true);
+            assert.equal(wire.parallel_wasm_path, "https://v86.test/build/v86-arm64-parallel.wasm?v");
+            assert.equal(wire.vcpu_worker_url, "https://v86.test/build/vcpu-worker.js?v");
+            assert.equal(encode_worker_options({...with_nand,cpu_worker_url:"https://v86.test/assets/cpu-worker.js?rev=2"}).vcpu_worker_url,
+                "https://v86.test/assets/vcpu-worker.js?rev=2");
+            assert.equal(encode_worker_options({...with_nand,vcpu_worker_url:"https://v86.test/custom/thread.js?x"}).vcpu_worker_url,
+                "https://v86.test/custom/thread.js?x");
             assert.equal(wire.apple_build, profile.build);
             assert.equal(wire.ios.boot_media.url, "opfs:" + media.path);
             assert.equal(wire.ios.nand.url, "opfs:" + nand.path);

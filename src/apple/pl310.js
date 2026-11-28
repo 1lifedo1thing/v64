@@ -21,16 +21,33 @@ export class ApplePL310
         if(offset === 0) return 0x410000C4;
         if(offset === 4)
         {
-            const aux = this.regs[0x104 >>> 2], way = aux >>> 17 & 7, assoc = aux >>> 16 & 1;
+            const aux = Atomics.load(this.regs, 0x104 >>> 2), way = aux >>> 17 & 7, assoc = aux >>> 16 & 1;
             return 0x1C000000 | assoc << 23 | way << 20 | way << 8 | assoc << 6;
         }
-        return this.regs[offset >>> 2];
+        return Atomics.load(this.regs, offset >>> 2);
     }
 
     write(offset, value)
     {
         if(offset < 0x100 || offset >= 0x700 && offset < 0x800) return;
-        this.regs[offset >>> 2] = offset === 0x100 ? value & 1 : value;
+        Atomics.store(this.regs, offset >>> 2, offset === 0x100 ? value & 1 : value);
+    }
+
+    share_regs()
+    {
+        if(!(this.regs.buffer instanceof SharedArrayBuffer))
+        {
+            const shared = new Uint32Array(new SharedArrayBuffer(this.regs.byteLength));
+            shared.set(this.regs);this.regs = shared;
+        }
+        return this.regs.buffer;
+    }
+
+    static shared_view(buffer)
+    {
+        const view = Object.create(ApplePL310.prototype);
+        view.regs = new Uint32Array(buffer);
+        return view;
     }
 
     get_state() { return [this.regs.slice()]; }

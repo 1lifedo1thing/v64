@@ -104,6 +104,10 @@ pub unsafe fn others_published(pages: &[u32], overflow: bool) {
     let core = current_core();
     if overflow {
         crate::aarch64::jit::pages::tlb_flushed(core);
+        if crate::aarch64::smp::has_iop_context() {
+            crate::aarch64::jit::pages::tlb_flushed(0);
+            crate::aarch64::jit::pages::tlb_flushed(crate::aarch64::smp::IOP_CONTEXT);
+        }
         return;
     }
     let set: std::collections::HashSet<Page> = pages.iter().map(|&p| Page::of_u32(p)).collect();

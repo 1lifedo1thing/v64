@@ -96,10 +96,11 @@ static int import_pixels(struct binding *b)
             unsigned w = IOSurfaceGetWidth(b->surface), h = IOSurfaceGetHeight(b->surface);
             unsigned stride = IOSurfaceGetBytesPerRow(b->surface);
             const unsigned char *base = IOSurfaceGetBaseAddress(b->surface);
-            if(base && w && w <= 0x4000 && h && h <= 0x4000 && stride >= 4 * w &&
-                stride <= ~0u / h && w * h * 4 <= (80u << 20) - 20)
+            unsigned texel = b->format == 0x190a ? 2 : 4;
+            if(base && w && w <= 0x4000 && h && h <= 0x4000 && stride >= texel * w &&
+                stride <= ~0u / h && w * h * texel <= (80u << 20) - 20)
             {
-                unsigned bytes = w * h * 4, size = bytes + 20;
+                unsigned bytes = w * h * texel, size = bytes + 20;
                 unsigned *packet = malloc(size);
                 if(packet)
                 {
@@ -107,7 +108,7 @@ static int import_pixels(struct binding *b)
                     packet[3] = seed; packet[4] = bytes;
                     unsigned char *pixels = (unsigned char *)(packet + 5);
                     for(unsigned y = 0; y < h; y++)
-                        memcpy(pixels + 4 * w * y, base + stride * (b->window ? h - 1 - y : y), 4 * w);
+                        memcpy(pixels + texel * w * y, base + stride * (b->window ? h - 1 - y : y), texel * w);
                     if(gles_send(b->lease, packet, size)) gles_read(b->lease, &ok, 4);
                     free(packet);
                 }
@@ -158,7 +159,16 @@ static int bind_surface(struct context *ctx, unsigned target, void *surface, str
 {
     if(!surface || (target != 0x0de1 && target != 0x8d41)) return 0;
     const unsigned fourcc = IOSurfaceGetPixelFormat(surface);
-    if(fourcc != 0x42475241 && fourcc != 0x52474241) return 0;
+    // Core Animation stores glyph luminance and coverage in LA88 surfaces.
+    // They can be sampled as textures, but are not color renderbuffers.
+    if(fourcc != 0x42475241 && fourcc != 0x52474241 && !(fourcc == 0x4c413838 && target == 0x0de1))
+    {
+#ifdef IOS_OPEN_GLES_13G37
+        if(diagnostic_report(&diagnostic_surfaces))
+            syslog(5, "V86 GLI unsupported IOSurface target=0x%x fourcc=0x%x", target, fourcc);
+#endif
+        return 0;
+    }
     int name = 0;
     if(!integer_value(ctx, target == 0x0de1 ? 0x8069 : 0x8ca7, &name) || !name) return 0;
     struct binding *b = calloc(1, sizeof(*b));
@@ -170,7 +180,7 @@ static int bind_surface(struct context *ctx, unsigned target, void *surface, str
     b->name = name;
     b->target = target;
     b->id = IOSurfaceGetID(surface);
-    b->format = fourcc == 0x52474241 ? 0x1908 : 0x80e1;
+    b->format = fourcc == 0x4c413838 ? 0x190a : fourcc == 0x52474241 ? 0x1908 : 0x80e1;
     b->window = window;
     if(!SEND(b->lease, v86_AcquireIOSurface, b->id, IOSurfaceGetWidth(surface),
             IOSurfaceGetHeight(surface), fourcc) || !gles_read(b->lease, &b->handle, 4) || !b->handle || !import_pixels(b) ||
@@ -192,9 +202,20 @@ static signed char attach_surface(void *object, void *sel, void *surface, unsign
 {
     struct context *ctx = host_context(object);
     if(!ctx) return native_surface(object, sel, surface, target, internal, width, height, format, type, plane, invert);
-    if(!surface || plane || invert || (internal != 0x1908 && internal != 0x8058) ||
-        (format != 0x80e1 && format != 0x1908) || (type != 0x8367 && type != 0x1401) ||
-        width != IOSurfaceGetWidth(surface) || height != IOSurfaceGetHeight(surface)) return 0;
+    int la_surface = surface && IOSurfaceGetPixelFormat(surface) == 0x4c413838;
+    int rgba = !la_surface && (internal == 0x1908 || internal == 0x8058) &&
+        (format == 0x80e1 || format == 0x1908) && (type == 0x8367 || type == 0x1401);
+    int la = la_surface && target == 0x0de1 && internal == 0x190a && format == 0x190a && type == 0x1401;
+    if(!surface || plane || invert || (!rgba && !la) ||
+        width != IOSurfaceGetWidth(surface) || height != IOSurfaceGetHeight(surface))
+    {
+#ifdef IOS_OPEN_GLES_13G37
+        if(diagnostic_report(&diagnostic_surfaces))
+            syslog(5, "V86 GLI unsupported surface request internal=0x%x format=0x%x type=0x%x plane=%u invert=%d size=%ux%u",
+                internal, format, type, plane, invert, width, height);
+#endif
+        return 0;
+    }
     return bind_surface(ctx, target, surface, 0, 0);
 }
 
@@ -253,21 +274,23 @@ static int publish_bytes(struct binding *b)
 {
     unsigned w = IOSurfaceGetWidth(b->surface), h = IOSurfaceGetHeight(b->surface);
     unsigned stride = IOSurfaceGetBytesPerRow(b->surface);
-    if(!w || w > 0x4000 || !h || h > 0x4000 || stride < 4 * w || stride > ~0u / h) return 0;
+    unsigned texel = b->format == 0x190a ? 2 : 4;
+    if(!w || w > 0x4000 || !h || h > 0x4000 || stride < texel * w || stride > ~0u / h) return 0;
     unsigned rows = 1;
     while(rows <= h / 2 && rows * w <= (1u << 17)) rows *= 2;
     // A tight native surface can receive packed rows directly through the
     // transport, including window row reversal on the host. Padded surfaces
     // retain the copy path so their row padding is never overwritten.
-    unsigned char *rgba = stride == w * 4 ? 0 : malloc(rows * w * 4);
-    if(stride != w * 4 && !rgba) return 0;
-    if(IOSurfaceLock(b->surface, 0, 0)) { free(rgba); return 0; }
+    int direct = texel == 4 && stride == w * 4;
+    unsigned char *pixels = direct ? 0 : malloc(rows * w * texel);
+    if(!direct && !pixels) return 0;
+    if(IOSurfaceLock(b->surface, 0, 0)) { free(pixels); return 0; }
     unsigned char *base = IOSurfaceGetBaseAddress(b->surface);
     int ok = base != 0;
     for(unsigned y = 0; ok && y < h; y += rows)
     {
-        unsigned n = rows < h - y ? rows : h - y, bytes = n * w * 4;
-        if(stride == w * 4)
+        unsigned n = rows < h - y ? rows : h - y, bytes = n * w * texel;
+        if(direct)
         {
             unsigned completed = 0, row = b->window ? h - y - n : y;
             ok = SEND(b->lease, v86_ReadIOSurface, b->handle, y, n, !!b->window, bytes) &&
@@ -276,7 +299,7 @@ static int publish_bytes(struct binding *b)
             continue;
         }
         ok = SEND(b->lease, rc_rcReadColorBuffer, b->handle, 0, y, w, n, b->format, 0x1401, bytes) &&
-            gles_read(b->lease, rgba, bytes);
+            gles_read(b->lease, pixels, bytes);
         if(ok)
             for(unsigned j = 0; j < n; j++)
             {
@@ -284,12 +307,12 @@ static int publish_bytes(struct binding *b)
                 // row order; a CAEAGLLayer drawable uses GL window coordinates.
                 unsigned row = y + j;
                 unsigned char *dst = base + (b->window ? h - 1 - row : row) * stride;
-                const unsigned char *src = rgba + j * w * 4;
-                memcpy(dst, src, w * 4);
+                const unsigned char *src = pixels + j * w * texel;
+                memcpy(dst, src, w * texel);
             }
     }
     int unlocked = IOSurfaceUnlock(b->surface, 0, 0) == 0;
-    free(rgba);
+    free(pixels);
     return ok && unlocked;
 }
 
@@ -490,6 +513,10 @@ static void object_names(struct context *ctx, unsigned op, unsigned target, int 
         if(remove)
         {
             if(!SEND(c, op, 1, 4, names[i])) { ctx->driver.ok = 0; return; }
+            unsigned type = op == gles2_glDeleteTextures ? 0x1702 :
+                op == gles2_glDeleteBuffers ? 0x9151 :
+                op == gles2_glDeleteRenderbuffers ? 0x8d41 : 0x8d40;
+            delete_debug_label(ctx, type, names[i]);
             if(target == 0x0de1)
                 for(unsigned unit = 0; unit < ctx->texture_limit; unit++)
                     if(ctx->textures[unit] == names[i]) ctx->textures[unit] = 0;

@@ -281,6 +281,32 @@ const check = (value, message) => { if(!value) throw new Error(message); checks.
         check(near(await which(1), [64, 128, 191, 255]), "RGBA16F from floats");
         check(near(await which(2), [0, 0, 255, 255]), "a 2D array's layer 1");
         check(near(await which(3), [128, 0, 0, 255]), "an unsigned integer texture, fetched");
+        // Combined samplers passed through nested helpers must keep each
+        // image paired with its own sampler, even with reordered arguments.
+        const sampler_parameters = program(`#version 300 es
+            layout(location = 0) in vec2 position;
+            out vec2 uv;
+            void main() { uv = position * 0.5 + 0.5; gl_Position = vec4(position, 0.0, 1.0); }`, `#version 300 es
+            precision highp float;
+            uniform sampler2D sources[2];
+            in vec2 uv;
+            out vec4 o;
+            vec4 read_source(sampler2D source, vec2 at, mat3 transform) {
+                return texture(source, (transform * vec3(at, 1.0)).xy);
+            }
+            vec4 combine(sampler2D first, sampler2D second, vec2 at) {
+                vec4 a = read_source(second, at, mat3(1.0));
+                vec4 b = read_source(first, at, mat3(1.0));
+                return vec4(b.g, a.r, b.b, 1.0);
+            }
+            void main() { o = combine(sources[0], sources[1], uv); }`);
+        gl("glUniform1iv", sampler_parameters.at("sources[0]"), 2, ints([1, 0]));
+        gl("glDrawArrays", 5, 0, 4);
+        const paired = await read_pixels(0, 0, W, W);
+        check(near(pixel(paired, W, 1, 4), [128, 255, 191, 255]) &&
+            near(pixel(paired, W, 6, 4), [128, 0, 191, 255]),
+            "sampler array elements forwarded through nested helpers with reordered arguments: " +
+            pixel(paired, W, 1, 4) + "; " + pixel(paired, W, 6, 4));
         // an integer texture sampled (texture(), not texelFetch) by both stages, its sampler's REPEAT: coordinate -0.6 of
         // four texels is texel -3, wrapped to 1 (20): not the clamped 0 (10), nor a remainder's -3 (out of the image)
         texture(4, 0x0DE1);

@@ -167,6 +167,13 @@ export class AppleMultitouch
     finish()
     {
         const packet = this.packet;
+        // The native driver enters the bootloader again when waking N1.
+        // A new firmware session cannot replay an old contact or sequence.
+        if(packet.length === 2 && packet[0] === 0x19 && packet[1] === 0xC1)
+        {
+            this.reset();
+            return;
+        }
         if(this.running && packet[0] === 0xEB && packet[2] === 1 && this.frame &&
             this.length === this.frame.length + 7)
         {

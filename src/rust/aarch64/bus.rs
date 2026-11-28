@@ -396,6 +396,7 @@ pub unsafe fn sync_worker() {
             b.regions.clear();
             b.regions
                 .extend_from_slice(std::slice::from_raw_parts(pointer, length));
+            b.ram_base = machine.ram_base;
             b.ram_size = machine.ram_size;
             b.generation = machine.generation;
         }
@@ -427,6 +428,8 @@ mod js {
     extern "C" {
         pub fn a64_mmio_read(owner: u32, offset: u64, size: u32) -> u64;
         pub fn a64_mmio_write(owner: u32, offset: u64, size: u32, value: u64);
+        #[cfg(feature = "parallel")]
+        pub fn a64_io_fence();
     }
 }
 // (cargo test: a device that reads its offset and keeps the last write)
@@ -438,6 +441,25 @@ mod js {
     }
     pub unsafe fn a64_mmio_write(owner: u32, offset: u64, size: u32, value: u64) {
         LAST_WRITE = (owner, offset, size, value)
+    }
+    #[cfg(feature = "parallel")]
+    pub unsafe fn a64_io_fence() {}
+}
+
+// Instance-local host transport: only a worker with outstanding posted
+// device writes sets this. Ordinary barriers never need a JS round trip.
+static mut POSTED_IO: u32 = 0;
+
+#[no_mangle]
+pub unsafe fn a64_set_posted_io(pending: bool) { POSTED_IO = pending as u32; }
+
+pub fn posted_io_address() -> u32 { &raw const POSTED_IO as usize as u32 }
+
+#[inline(always)]
+pub fn posted_io_fence() {
+    #[cfg(feature = "parallel")]
+    unsafe {
+        if POSTED_IO != 0 { js::a64_io_fence(); }
     }
 }
 

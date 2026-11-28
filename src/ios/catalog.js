@@ -4,7 +4,7 @@ const A4_A5_IPA = Object.freeze({ slices: Object.freeze([9, 6]), architecture: "
     unsupported_capabilities: Object.freeze(["arm64", "armv7s", "opengles-3", "metal"]) });
 
 // The verified N90 restore and the N94 firmware inputs for iphone4s-plan.md.
-// Users supply the archives and matching keys locally.
+// Users supply the archives locally; public keys are in firmware_keys.js.
 export const N90_RESTORE = {
     model: "iPhone3,1", name: "iPhone 4 (GSM)", board: "n90ap", version: "6.1.3", build: "10B329",
     machine: "s5l8930", cpu: "cortex-a8", cores: 1, processor: "Apple A4 (Cortex-A8)",

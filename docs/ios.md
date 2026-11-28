@@ -11,19 +11,21 @@ results.
 1. Open **New virtual machine…** and choose **iOS (.ipsw)** in **Source**.
    Select **iPhone 4 (GSM) · iOS 6.1.3 (10B329)** from the dropdown, then choose
    or drop your original `iPhone3,1_6.1.3_10B329_Restore.ipsw`.
-2. In **Keys**, follow the link to [The Apple Wiki’s iPhone3,1 (10B329) keys page](https://theapplewiki.com/wiki/Keys:BrightonMaps_10B329_(iPhone3,1)).
-   Click **Keys** in the **JSON** row, save the file, and select it in the wizard.
-   The browser verifies it against your IPSW. You can also paste the full JSON
-   and click **Verify keys**. Existing `v86-ios-keys` files are supported.
+2. The browser checks the archive's size, device, build, board and SHA-1,
+   then verifies its decrypted components using bundled public firmware keys.
+   No keys file or paste step is needed. Sources are recorded in
+   [the firmware key catalog](../src/ios/firmware_keys.js).
 3. Name the machine and review its NAND settings and summary. Finish the
-   import. The browser verifies the package, builds the data
-   volume, and saves a NAND disk in this site's private storage. The keys
-   are discarded. The NAND holds its own boot files; the original system
-   volume is kept separately so data can be reset without the keys.
+   import. The browser builds the data volume and saves a NAND disk in this
+   site's private storage. The NAND holds its own boot files; the original
+   system volume is kept separately for data resets.
 
 For **iPhone 4s**, the iOS 6.1.3 (10B329) and iOS 9.3.6 (13G37) entries
-follow iPhone 4 in the same selector. Both use the IPSW, Keys, Name, NAND
+follow iPhone 4 in the same selector. Both use the Source, Name, NAND
 and Summary steps and create separate boot media and packed PPN NAND.
+Cold starts on iPhone 4s use parallel execution by default, including older
+saved configurations. Resuming saved RAM keeps the execution mode that made
+that state. Cooperative execution is retained for local diagnostic comparisons.
 13G37 uses its own original recovery kernel for System writes and protected
 Data formatting, including a native system keybag. Its first start performs
 migration and device key generation, which can take several minutes.
@@ -32,7 +34,9 @@ the saved VM; lock-screen acceptance currently uses that second cold boot.
 The original preinstalled voice archive is stored as ordinary file data
 with its exact content fingerprint checked, avoiding native decmpfs errors
 encountered during its first migration. Its migration remains enabled.
-N94 data reset and the iOS 9 application installer are not supported yet.
+Both builds support local 32-bit application installation through the console;
+ARM64-only applications are rejected before transfer. N94 data reset is not
+supported yet.
 
 The 13G37 preparation uses fingerprint-checked local Lockdown state wrappers
 and native Setup Assistant preferences for the offline interface. Its native
@@ -233,7 +237,9 @@ full iPhone 4s browser checks are tracked in the [iPhone 4s plan](plan/iphone4s-
 
 ## Local tools and checks
 
-`tools/ios/ipsw.mjs` checks and extracts the supplied firmware.
+`tools/ios/ipsw.mjs` checks and extracts the supplied firmware using the same
+bundled keys. `--keys <file>` or `IPHONE4_KEYS` optionally overrides them
+with The Apple Wiki JSON or a `v86-ios-keys` file.
 `system-volume.mjs` prepares a copy of its HFSX system volume,
 `data-volume.mjs` builds its matching data volume, and
 `nand_build.mjs volumes` writes a raw sparse NAND image. The data volume
@@ -248,8 +254,10 @@ tests in `tests/ios` take the owner's locally prepared firmware and NAND.
 With a graphics-enabled system, `tests/ios/system.mjs` accepts
 `--panel-power` to check two cycles of Lock and Home against the LCD
 pixels.
-The VM manager's `ios_dialog` browser test checks the experimental
-entry, firmware rejection and fixed hardware settings.
+The VM manager's `ios_dialog` browser test checks the iOS entry, firmware
+rejection and fixed hardware settings. The local `ios_firmware` test accepts
+an original IPSW through its file picker and checks automatic verification
+and the four wizard steps without creating a VM or disk.
 
 The model does not emulate the boot ROM, iBoot, Bluetooth or the
 SGX hardware. WLAN has an offline hardware model as described above.

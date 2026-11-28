@@ -84,8 +84,34 @@ try
     data()[0] = 0x00123456;render(1010, "black-panel probing remains bounded");
     render(1100, "new CPU pixels are visible at the next probe");
     const before = comparisons;
-    fast.cpu.parallel = true;render(1200, "parallel cores use the original JS path");assert.equal(comparisons, before);
+    fast.cpu.parallel = true;render(1200, "parallel scanout uses private native staging");assert.ok(comparisons > before);
     fast.cpu.parallel = false;
+    for(const backlight of [2047, 1023])
+    {
+        const racing = make(true);
+        racing.cpu.parallel = true;
+        racing.backlight = backlight;
+        data().fill(0x000000FF);
+        const compare = racing.cpu.wm.exports.a64_video_rgb_changed;
+        let write_after_copy = true;
+        racing.cpu.wm.exports.a64_video_rgb_changed = () => {
+            const changed = compare();
+            // A secondary may change guest RAM after the snapshot was
+            // compared. Presentation and the JS shadow must use that same
+            // snapshot, including in the fractional-backlight fallback.
+            if(write_after_copy) { data()[17] = 0x0000FF00;write_after_copy = false; }
+            return changed;
+        };
+        racing.render(1210);
+        const level = backlight === 2047 ? 255 : 127;
+        assert.equal(data()[17], 0x0000FF00, "the concurrent-write interleaving was exercised");
+        assert.deepEqual([...racing.rgba.subarray(17 * 4, 18 * 4)], [0, 0, level, 255], "present the captured blue pixel");
+        assert.equal(racing.shown[17], 0x000000FF, "the JS comparison shadow records the captured pixel");
+        const frames = racing.performance.frames;
+        racing.render(1220);
+        assert.equal(racing.performance.frames, frames + 1, "the later green pixel remains pending for the next scan");
+        assert.deepEqual([...racing.rgba.subarray(17 * 4, 18 * 4)], [0, level, 0, 255]);
+    }
     assert.ok(comparisons >= 20, "the real comparison API was exercised");
     if(ex.a64_video_convert_bgra)assert.ok(conversions>0,"native pixel conversion was exercised");
     const legacy=make(true,false);legacy.regs[0x4044>>>2]=base;legacy.render(1300);
@@ -153,6 +179,20 @@ try
         }
         console.log(JSON.stringify({ changed_frames:300,milliseconds:updates }));
     }
-    console.log("PASS: native scanout matches JS for pixel changes, DART, backlight, restore, memory growth and parallel fallback");
+    if(cpu.wasm_memory.buffer instanceof SharedArrayBuffer)
+    {
+        ex.parallel_set_active(true);
+        try
+        {
+            assert.ok(ex.a64_video_prepare(words), "the machine owns video staging while AP workers run");
+            const concurrent = make(true);
+            concurrent.cpu.parallel = true;
+            data().fill(0x00445566);
+            concurrent.render(1500);
+            assert.deepEqual([...concurrent.rgba.subarray(0, 4)], [68, 85, 102, 255]);
+        }
+        finally { ex.parallel_set_active(false); }
+    }
+    console.log("PASS: native scanout matches JS for pixels, DART, backlight, restore, memory growth and coherent parallel staging");
 }
 finally { await emulator.destroy(); }

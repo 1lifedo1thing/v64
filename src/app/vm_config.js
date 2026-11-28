@@ -239,7 +239,7 @@ export function new_ios_config(name, media, gles_proxy, profile = N90_RESTORE)
 {
     const c = new_config({ name, guest: "ios" });
     Object.assign(c.machine, { type: profile.machine, acpi: false });
-    Object.assign(c.cpu, { type: "arm32", profile: profile.cpu, cores: profile.cores, parallel: false });
+    Object.assign(c.cpu, { type: "arm32", profile: profile.cpu, cores: profile.cores, parallel: profile.cores > 1 });
     c.memory.mb = 512;
     Object.assign(c.display, { adapter: "none", vram_mb: null, proxy: false });
     c.network = [];
@@ -247,6 +247,14 @@ export function new_ios_config(name, media, gles_proxy, profile = N90_RESTORE)
     c.ios = { ...IOS_DEFAULTS, model: profile.model, build: profile.build, gles_proxy, cellular: ios_creates_nand(profile),
         ...(profile === N90_RESTORE ? { nand: media } : { boot_media: media }) };
     return c;
+}
+
+// Upgrade execution only at a cold-start boundary. A saved RAM state's
+// configuration (including its digest) must retain the mode it was made in.
+export function ios_cold_config(config)
+{
+    if(config.ios?.model !== "iPhone4,1" || config.cpu.parallel || config.suspended || config.initial_state) return config;
+    return { ...config, cpu: { ...config.cpu, parallel: true } };
 }
 
 /** @param {string} name @param {string} [notes] */
@@ -560,7 +568,8 @@ export function validate_config(config)
                 problem("ios.network_relay", "Use a wisp:// or wisps:// relay URL");
             if(![0, 90, 180, 270].includes(ios.orientation)) problem("ios.orientation", "Choose portrait or a right-angle rotation");
         }
-        if(profile && (cpu.type !== "arm32" || cpu.cores !== profile.cores || cpu.parallel || cpu.profile !== profile.cpu || config.memory.mb !== 512))
+        bool(cpu.parallel, "cpu.parallel");
+        if(profile && (cpu.type !== "arm32" || cpu.cores !== profile.cores || profile.cores === 1 && cpu.parallel || cpu.profile !== profile.cpu || config.memory.mb !== 512))
             problem("ios", `${profile.name} uses ${profile.processor} and 512 MiB of memory`);
         bool(cpu.jit, "cpu.jit");
         if(machine.acpi || machine.hpet || machine.smbus || machine.pcie_root_ports || machine.bios || machine.vga_bios ||
@@ -1035,6 +1044,9 @@ export function config_to_options(config, env)
         return {
             machine_type: profile.machine, apple_model: ios.model, apple_build: ios.build, cpu_type: "arm32", cpu_profile: profile.cpu,
             cpu_cores: profile.cores, memory_size: 512 * MB, cpu_worker: true,
+            parallel: cpu.parallel,
+            experimental_smp_jit: cpu.parallel && cpu.jit,
+            parallel_wasm_path: cpu.parallel ? "build/v86-arm64-parallel.wasm" + env.query_append : undefined,
             // Cold boot touches thousands of pages briefly. Wait for more
             // interpreted instructions on a page before compiling it.
             "jit_switches": { "a64_page": cpu.jit ? 1 : 0, "a64_page_hot": 32768, "a64_step_stats": env.debug ? 1 : 0 },

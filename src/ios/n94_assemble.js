@@ -184,8 +184,9 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
         return link_guest_gles(bytes, platform_path);
     }));
     if(cellular) await prepare_n94_firmware(prepared.volume, overlay.write, profile.build);
-    if(cellular && !ios9)
-        prepared.daemons.push(await rewrite_daemon(prepared.volume, overlay.write, N94_COMMCENTER, compress, n94_cellular_commcenter));
+    if(cellular)
+        prepared.daemons.push(await rewrite_daemon(prepared.volume, overlay.write, N94_COMMCENTER, compress,
+            bytes => n94_cellular_commcenter(bytes, profile.build)));
     // iOS 6 uses its original HAL with the AE2 control and I2S devices.
     // Keep the iOS 9 compatibility preparation until its audio is verified.
     if(ios9) await rename_system_entry(prepared.volume, overlay.write,

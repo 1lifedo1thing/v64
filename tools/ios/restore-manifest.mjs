@@ -70,12 +70,11 @@ export async function restore_manifest(ipsw, source)
     let keys;
     try
     {
-        if(!source) throw new Error("Supply the build's local keys JSON with --keys to inspect its payloads");
         keys = keys_parse(source, profile);
     }
     catch(error)
     {
-        issue("Keys", "local input", error);
+        issue("Keys", "firmware parameters", error);
         return manifest;
     }
 

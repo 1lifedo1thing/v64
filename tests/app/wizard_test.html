@@ -14,7 +14,9 @@
                    on through the CPU worker, the Secure Boot firmware's boot manager on the serial console (no bootable device)
      part=dialog   the settings dialog: arm64 makes the machine virt and says so, the choices it offers, ACPI fixed with its
                    reason, a problem shown on its panel and fixed, Add and Remove, Cancel keeps the configuration
-     part=ios_dialog  the visible iPhone source, wrong firmware rejected before keys, and fixed hardware settings
+     part=ios_dialog  the visible iPhone source, wrong firmware rejected before naming, and fixed hardware settings
+     part=ios_firmware  local: select an original IPSW in the file picker (model/build query parameters); automatic verification,
+                        Name/NAND/Summary and Back without a keys upload or allocating a disk
      part=service  (with the runner's service=1) the disk service in Preferences, the wizard's new disk created there
      part=android  an Android image package (build/android-test-package.zip: tests/android/make_package.mjs) dropped on the
                    wizard: Cuttlefish's arm64 device, the Android 16 preset with gfxstream (I8.1), a browser disk made in the
@@ -870,6 +872,34 @@ const parts = {
         log("display: 720×1280, the device's (" + ((Date.now() - booted) / 1000).toFixed(0) + " s)");
         await emulator.destroy();
     },
+    async ios_firmware()
+    {
+        await open_library();
+        $("#new_vm").click();
+        const wizard = await until(() => $("dialog.wizard-dialog[open]"), "the wizard");
+        wizard.querySelector('input[name=source][value=ios]').click();
+        set(wizard.querySelector('select[aria-label="iOS device"]'),
+            (args.get("model") || "iPhone4,1") + "/" + (args.get("build") || "13G37"));
+        log("Select the original IPSW in the firmware file picker");
+        await until(() => button("Next", wizard), "automatic firmware verification", 300000);
+        check(wizard.querySelectorAll(".ios-component-results li").length === 5 &&
+            !wizard.querySelector(".ios-component-results .error"), "all five firmware components verified with bundled keys");
+        check(!wizard.querySelector('input[aria-label="Key file"], textarea[aria-label="iPhone firmware keys"]'), "no key upload");
+        button("Next", wizard).click();
+        check(wizard.querySelector('.wizard-body[aria-label="Name"]'), "verified firmware goes directly to Name");
+        set(wizard.querySelector('input[aria-label="Name"]'), "");
+        check(!button("Next", wizard), "empty iPhone name is rejected at its new step index");
+        set(wizard.querySelector('input[aria-label="Name"]'), "Automatic firmware test");
+        button("Next", wizard).click();
+        check(wizard.querySelector('.wizard-body[aria-label="NAND"]'), "Name goes to NAND");
+        button("Next", wizard).click();
+        check(wizard.querySelector('.wizard-body[aria-label="Summary"]') && button("Finish", wizard), "NAND goes to Summary");
+        for(let i = 0; i < 3; i++) button("Back", wizard).click();
+        check(wizard.querySelector('.wizard-body[aria-label="Source"]') && button("Next", wizard), "Back retains verified firmware");
+        button("Cancel", wizard).click();
+        check(names().length === 0, "verification allocated no VM or disk");
+        log("five components verified automatically; Name/NAND/Summary and Back passed without uploading keys");
+    },
     async ios_dialog()
     {
         await open_library();
@@ -883,7 +913,9 @@ const parts = {
         check(!ios.parentElement.querySelector(".badge"), "the iOS source has no experimental badge");
         ios.click();
         check(d.activeElement === source("ios"), "the selected source keeps keyboard focus");
-        check(steps() === "Source,Keys,Name,NAND,Summary", "the iPhone steps: " + steps());
+        check(steps() === "Source,Name,NAND,Summary", "the iPhone steps: " + steps());
+        check(!wizard.querySelector('input[aria-label="Key file"], textarea[aria-label="iPhone firmware keys"]'),
+            "public firmware keys need no upload or paste controls");
         const device = () => wizard.querySelector('select[aria-label="iOS device"]');
         const firmware = () => wizard.querySelector('input[aria-label="iPhone firmware"]');
         check(device().value === "" && !firmware() && !button("Next", wizard), "the device must be selected before choosing firmware");
@@ -891,16 +923,16 @@ const parts = {
         check(device().options[2].text === "iPhone 4s · iOS 6.1.3 (10B329)", "iPhone 4s iOS 6.1.3 follows iPhone 4 iOS 6.1.3");
         device().focus();
         set(device(), "iPhone4,1/10B329");
-        check(steps() === "Source,Keys,Name,NAND,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_6.1.3_10B329_Restore.ipsw"),
+        check(steps() === "Source,Name,NAND,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_6.1.3_10B329_Restore.ipsw"),
             "iPhone 4s iOS 6 creates a NAND from the original firmware");
         set(device(), "iPhone4,1/13G37");
         check(device().options[3].text === "iPhone 4s · iOS 9.3.6 (13G37)", "iOS 9.3.6 follows iPhone 4s iOS 6.1.3");
-        check(steps() === "Source,Keys,Name,NAND,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_9.3.6_13G37_Restore.ipsw"),
+        check(steps() === "Source,Name,NAND,Summary" && wizard.querySelector(".wizard-body").textContent.includes("iPhone4,1_9.3.6_13G37_Restore.ipsw"),
             "iPhone 4s iOS 9 creates its NAND from the original firmware");
         set(device(), "iPhone3,1/10B329");
         check(d.activeElement === device(), "the iOS dropdown keeps keyboard focus");
         check(wizard.querySelector(".wizard-body").textContent.includes("iPhone3,1_6.1.3_10B329_Restore.ipsw"), "the exact firmware file is listed");
-        check(!button("Next", wizard), "the firmware is required before Keys");
+        check(!button("Next", wizard), "the firmware is verified before naming");
         const transfer = new w.DataTransfer();
         transfer.items.add(new w.File(["not an IPSW"], "wrong.ipsw"));
         const zone = firmware().closest(".drop-zone");
@@ -908,7 +940,7 @@ const parts = {
         check(zone.classList.contains("over"), "the firmware drop zone highlights during a drag");
         zone.dispatchEvent(new w.DragEvent("drop", { dataTransfer: transfer, cancelable: true }));
         await until(() => wizard.querySelector(".wizard-status")?.textContent.includes("Choose the original"), "unsupported IPSW rejected");
-        check(!button("Next", wizard), "unsupported firmware cannot proceed to keys");
+        check(!button("Next", wizard), "unsupported firmware cannot proceed to naming");
         set(device(), "");
         check(!firmware() && !wizard.querySelector(".wizard-status.error"), "clearing the device clears the firmware picker and its error");
         source("later").click();

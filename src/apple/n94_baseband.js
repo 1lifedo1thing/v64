@@ -14,7 +14,7 @@ const QMUX_INTERFACES = [N94_PRIMARY_QMUX, 5, 7, 9, 11];
 const QMUX_ENDPOINTS = [4, 6, 8, 10, 13];
 const QMI_NOTIFICATION_ENDPOINT = 12;
 const DLOAD_ENDPOINT = 1;
-const QMUX_IDLE_INTERVAL = 250;
+const QMUX_IDLE_INTERVAL = 50;
 const CDC_INTERFACE_OUT = 0x21;
 const CDC_INTERFACE_IN = 0xA1;
 const CDC_SEND_COMMAND = 0;
@@ -176,8 +176,8 @@ export class N94Baseband extends USBDevice
 
     qmux_idle_completion(endpoint, pending)
     {
-        // A short USB transfer keeps an idle bulk reader armed without
-        // supplying a QMI message or delaying its next queued response.
+        // Complete idle bulk reads before the native driver's queued reads
+        // expire too. No QMI message is supplied, and a queued response wins.
         const now = this.monotonic_time(), deadline = this.qmux_idle_at.get(endpoint);
         if(pending || deadline === undefined)
         {

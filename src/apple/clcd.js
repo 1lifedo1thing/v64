@@ -407,13 +407,13 @@ export class AppleCLCD
         const started = performance.now();
         const base = this.regs[0x4044 >>> 2];
         // Prepare before taking any Wasm views: allocation can grow memory.
-        // Parallel guests keep the original scan because another core may
-        // write pixels between the comparison and the JS conversion.
+        // Other cores may keep writing guest RAM. Compare, remember and
+        // convert one private copy, never a second view of the live surface.
         const exports = this.cpu.wm?.exports;
-        const pointer = (!this.cpu.parallel && exports?.["a64_video_rgb_changed"] &&
+        const pointer = (exports?.["a64_video_rgb_changed"] &&
             exports["a64_video_prepare"]?.(this.shown.length)) >>> 0;
         const staging = pointer ? new Uint8Array(this.cpu.wasm_memory.buffer, pointer, this.rgba.length) : null;
-        const words = overlay ? this.compose_ui(layers) : this.surface_words(base, staging);
+        let words = overlay ? this.compose_ui(layers) : this.surface_words(base, staging);
         if(!words) return;
         if(staging)
         {
@@ -421,6 +421,7 @@ export class AppleCLCD
             // contiguous physical surface needs one native typed-array copy.
             if(words.buffer !== staging.buffer || words.byteOffset !== staging.byteOffset)
                 staging.set(new Uint8Array(words.buffer, words.byteOffset, words.byteLength));
+            words = new Uint32Array(staging.buffer, staging.byteOffset, this.shown.length);
             const changed = exports["a64_video_rgb_changed"]();
             if(!this.dirty && !changed)
             {

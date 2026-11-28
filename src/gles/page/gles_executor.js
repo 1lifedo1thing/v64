@@ -167,6 +167,7 @@ GLESExecutor.prototype.submit = async function(bytes, sink)
         }
     }
     this.encoder = this.device.createCommandEncoder({ label: "GLES batch" });
+    this.batch_fence = false;
     this.reads = [];
     this.staging = [];
     for(const record of records)
@@ -192,6 +193,7 @@ GLESExecutor.prototype.submit = async function(bytes, sink)
         this.stats["queue_submits"]++;
         this.stats["submit_cpu_ms"] += performance.now() - submit_started;
     }
+    if(this.batch_fence) await this.device.queue.onSubmittedWorkDone();
     this.encoder = null;
     // (what the batch used and dropped goes only now: its commands were recorded with it)
     for(const object of this.staging) object.destroy();
@@ -312,7 +314,7 @@ GLESExecutor.prototype.run = function(record)
         {
             const cb = this.rc.color_buffers.get(record.color_buffer);
             if(!cb || record.type !== GL.UNSIGNED_BYTE ||
-                record.format !== GL.RGBA && record.format !== GL.BGRA_EXT)
+                record.format !== GL.RGBA && record.format !== GL.BGRA_EXT && record.format !== GL.LUMINANCE_ALPHA)
                 return this.answer_failed(record.request);
             const memory = this.color_buffer_texture(record.color_buffer, true);
             return this.read_texture(memory.texture, record.x, record.y, record.width, record.height, false,
@@ -325,6 +327,12 @@ GLESExecutor.prototype.run = function(record)
                         {
                             const r = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = r;
                         }
+                    if(record.format === GL.LUMINANCE_ALPHA)
+                    {
+                        const la = new Uint8Array(rgba.length / 2);
+                        for(let i = 0; i < la.length; i += 2) { la[i] = rgba[i * 2]; la[i + 1] = rgba[i * 2 + 3]; }
+                        rgba = la;
+                    }
                     this.answer(sink, record.request, rgba);
                 });
         }
@@ -434,6 +442,11 @@ GLESExecutor.prototype.command = function(record)
     }
     for(const object of gone) if(object.gpu && object.gpu.destroy && ![...objects.values()].includes(object)) this.staging.push(object.gpu);
     // (GLES 3.x's, and GLES 2.0's of a host with glslang: gles3_executor.js)
+    if(name === "glFinish")
+    {
+        this.batch_fence = true;
+        return undefined;
+    }
     if(c.glslang && this.command3(c, name, args)) return undefined;
     switch(name)
     {

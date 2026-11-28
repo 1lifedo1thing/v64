@@ -221,7 +221,8 @@ const HANDLERS = {
     "v86UploadIOSurface": (rc, conn, [handle, seed, pixels]) =>
     {
         const cb = rc.color_buffers.get(handle);
-        if(!cb || !cb.iosurface || !cb.refs.has(owner_of(conn)) || !pixels || pixels.length !== cb.width * cb.height * 4) return 0;
+        const texel = cb?.iosurface_format === GL.LUMINANCE_ALPHA ? 2 : 4;
+        if(!cb || !cb.iosurface || !cb.refs.has(owner_of(conn)) || !pixels || pixels.length !== cb.width * cb.height * texel) return 0;
         if(cb.cpu_seed !== seed)
         {
             cb.updates++;
@@ -393,6 +394,7 @@ RenderControl.prototype.acquire_iosurface = function(conn, id, width, height, fo
     {
         case 0x42475241: format = GL.BGRA_EXT; break; // 'BGRA'
         case 0x52474241: format = GL.RGBA; break; // 'RGBA'
+        case 0x4c413838: format = GL.LUMINANCE_ALPHA; break; // 'LA88' glyphs
         default: return 0;
     }
     for(const [handle, buffer] of this.color_buffers)
@@ -404,7 +406,7 @@ RenderControl.prototype.acquire_iosurface = function(conn, id, width, height, fo
         this.open_color_buffer(conn, handle);
         return handle;
     }
-    const handle = this.create_color_buffer(conn, width, height, GL.RGBA, 0);
+    const handle = this.create_color_buffer(conn, width, height, format === GL.LUMINANCE_ALPHA ? format : GL.RGBA, 0);
     if(handle)
     {
         const buffer = this.color_buffers.get(handle);

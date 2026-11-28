@@ -292,15 +292,24 @@ let bulk_time = 100;
 const bulk_modem = new N94Baseband(bus, false, Date.now, () => bulk_time);
 bulk_modem.dload.set_state([null, false, null, ["13G37", 3, 2, 0, 0, null]]);
 assert.equal(bulk_modem.data_in(8, 512), USB_NAK);
-bulk_time += 100;
+bulk_time += 20;
 const bulk_state = bulk_modem.get_state();
 bulk_modem.reset();
 bulk_time += 2000;
 bulk_modem.set_state(bulk_state);
 assert.equal(bulk_modem.data_in(8, 512), USB_NAK);
-bulk_time += 150;
+bulk_time += 30;
 assert.deepEqual(bulk_modem.data_in(8, 512), new Uint8Array(0));
 assert.equal(bulk_modem.data_in(8, 512), USB_NAK);
+// Drain four native queued idle reads within their one-second timeout
+// budget, without fabricating a QMI response or starving actual replies.
+for(let i = 0; i < 4; i++)
+{
+    bulk_time += 50;
+    assert.deepEqual(bulk_modem.data_in(8, 512), new Uint8Array(0));
+}
+bulk_modem.enqueue(8, Uint8Array.of(1, 2, 3));
+assert.deepEqual(bulk_modem.data_in(8, 512), Uint8Array.of(1, 2, 3));
 assert.equal(bulk_modem.data_in(7, 512), USB_NAK, "raw IP endpoints retain normal idle behavior");
 console.log("PASS: N94 idle bulk QMUX completes without data after its snapshot-preserved interval");
 

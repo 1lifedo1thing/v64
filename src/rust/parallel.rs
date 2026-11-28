@@ -92,6 +92,11 @@ pub fn active() -> bool {
 #[inline(always)]
 pub fn is_worker() -> bool { cfg!(feature = "parallel") && unsafe { INSTANCE_BASE } != 0 }
 
+/// Runtime ownership is per host instance. The machine also runs an
+/// independent IOP context between AP0 slices; it is not another worker.
+#[inline(always)]
+pub fn participant() -> usize { if machine_instance() { 0 } else { crate::isa::current_core() } }
+
 // Machine-wide words of the parallel runtime (accessed through machine()):
 // the wake-up sequence each core waits on while halted, and where each core's
 // yield flag is (the instance-private cpu::core_yield of its worker).
@@ -196,7 +201,7 @@ impl SpinLock {
         #[cfg(feature = "parallel")]
         {
             let word = unsafe { &*(&raw const self.0 as *const AtomicU32) };
-            let owner = crate::isa::current_core() as u32 + 1;
+            let owner = participant() as u32 + 1;
             while word
                 .compare_exchange_weak(0, owner, SeqCst, SeqCst)
                 .is_err()
@@ -244,7 +249,7 @@ impl SpinLock {
 /// locks nor wait for it to acknowledge code publications. The machine then
 /// stops (src/parallel/machine.js).
 #[no_mangle]
-pub unsafe fn parallel_fail() { release_core(crate::isa::current_core()) }
+pub unsafe fn parallel_fail() { release_core(participant()) }
 
 /// The machine found a core's worker failed or gone (the same as
 /// parallel_fail, in case the worker could not run it)
@@ -757,7 +762,7 @@ pub mod code {
     static mut INVALIDATE_SEEN: u32 = 0;
     static mut CLAIMED: Vec<u32> = Vec::new(); // publication sequence per page, 0: none
 
-    unsafe fn me() -> usize { crate::isa::current_core() }
+    unsafe fn me() -> usize { super::participant() }
     /// For generated code that leaves for poll() when other cores published
     /// or invalidated code (x64 page functions chaining): the machine's
     /// PUBLISH_NEXT, this instance's PUBLISH_SEEN, the machine's

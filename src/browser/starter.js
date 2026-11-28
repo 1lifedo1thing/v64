@@ -379,6 +379,8 @@ export function V86(options)
         // the ARM core: device registers of the virt machine (src/virt/io.js)
         "a64_mmio_read": (owner, offset, width) => cpu.io.mmio_read(owner, offset, width),
         "a64_mmio_write": (owner, offset, width, value) => { cpu.io.mmio_write(owner, offset, width, value); },
+        // Primary device accesses are already synchronous on this thread.
+        "a64_io_fence": () => {},
         // the arm32 GLES backdoor's calls (src/arm/backdoor_a32.js): r0 to r3, the answer for r0
         "a32_backdoor": (r0, r1, r2, r3) => cpu.backdoor_call(r0, r1, r2, r3),
         // extended RAM pages (src/extended_memory.js)

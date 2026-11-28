@@ -40,6 +40,10 @@ try
     reset();
     assert.equal(reg(7, 1), 0, "secondary is held before the PMGR sequence");
     assert.equal(smp.read_aic(4), 0x200C0, "AIC reports the two APs, the IOP and 192 lines");
+    cpu.io_core = 1;
+    assert.equal(smp.read_aic(0x2000), 1, "a worker's local AIC register belongs to the requesting core");
+    cpu.io_core = -1;
+    assert.equal(smp.read_aic(0x2000), 0, "local execution still selects the current core");
     smp.write_aic(0x300C, 4);
     smp.write_aic(0x4180, 8);
     smp.write_aic(0x4000, 8);

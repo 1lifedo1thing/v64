@@ -121,6 +121,7 @@ export async function run_vcpu(init, post, handle)
         "dbg_trace_from_wasm": () => {},
         "jit_clear_func": index => cpu.jit_clear_func(index),
         "parallel_notify": address => { Atomics.notify(new Int32Array(memory.buffer), address >>> 2); },
+        "a64_io_fence": () => {},
         // the machine's extended RAM store (src/extended_memory.js)
         "extended_load": (page, pointer) => { extended.load(page, memory, pointer); },
         "extended_store": (page, pointer) => { extended.store(page, memory, pointer); },

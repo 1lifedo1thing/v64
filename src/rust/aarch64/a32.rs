@@ -1138,6 +1138,7 @@ pub fn clear_exclusive() -> Result<Flow, Exception> {
 
 /// DMB, DSB, ISB (`dsb`: waits for the other cores' maintenance, as A64's)
 pub fn barrier(dsb: bool) -> Result<Flow, Exception> {
+    crate::aarch64::bus::posted_io_fence();
     crate::parallel::full_fence();
     if dsb && !crate::aarch64::tlb::synced() {
         return Ok(Flow::Retry);

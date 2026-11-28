@@ -54,6 +54,7 @@ struct group {
     struct group *next;
     struct binding *bindings;
     struct buffer_mapping *mapped_buffers;
+    struct debug_label *labels;
     unsigned connection, handle, api;
     unsigned surface_textures;
 };
@@ -62,6 +63,17 @@ static struct group *groups;
 static volatile int lock;
 static long group_offset, context_offset;
 static fn original[18], *slots;
+#ifdef IOS_OPEN_GLES_13G37
+static unsigned diagnostic_errors, diagnostic_surfaces, diagnostic_missing_count, diagnostic_missing[8];
+static int diagnostic_report(unsigned *count)
+{
+    OSSpinLockLock(&lock);
+    int report = *count < 8;
+    if(report) (*count)++;
+    OSSpinLockUnlock(&lock);
+    return report;
+}
+#endif
 typedef void (*load_method)(void *, void *, const unsigned *, signed char);
 typedef void (*dispose_method)(void *, void *);
 static load_method original_load;
@@ -97,23 +109,42 @@ static void close_handle(unsigned connection, unsigned handle)
 static unsigned invalid_operation(struct context *ctx)
 {
     if(!ctx->error) ctx->error = 0x502;
+#ifdef IOS_OPEN_GLES_13G37
+    unsigned caller = (unsigned)__builtin_return_address(0), i;
+    int report = 0;
+    OSSpinLockLock(&lock);
+    for(i = 0; i < diagnostic_missing_count && diagnostic_missing[i] != caller; i++) {}
+    if(i == diagnostic_missing_count && i < 8)
+    { diagnostic_missing[diagnostic_missing_count++] = caller; report = 1; }
+    OSSpinLockUnlock(&lock);
+    if(report) syslog(5, "V86 GLI unsupported native entry api=%u caller=%p", ctx->api, (void *)caller);
+#endif
     return 0;
 }
 
 static void release_buffer_mapping(struct group *, unsigned);
+static void delete_debug_label(struct context *, unsigned, unsigned);
 #include "gli-surface.h"
 #include "gli-draw.h"
 #include "gli-texture.h"
 #include "gli-query.h"
 #include "gli-uniform.h"
 #include "gli-fixed.h"
+#include "gli-debug.h"
 
 static unsigned get_error(struct context *ctx)
 {
     unsigned error = ctx->error;
+#ifdef IOS_OPEN_GLES_13G37
+    const int transport_ok = ctx->driver.ok;
+#endif
     ctx->error = 0;
     if(!ctx->driver.ok) { ctx->driver.ok = 1; if(!error) error = 0x502; }
     if(!error && (!SEND(ctx->driver.connection, gles2_glGetError) || !gles_read(ctx->driver.connection, &error, 4))) return 0x502;
+#ifdef IOS_OPEN_GLES_13G37
+    if(error && diagnostic_report(&diagnostic_errors))
+        syslog(5, "V86 GLI error api=%u code=0x%x transport=%d framebuffer=%u", ctx->api, error, transport_ok, ctx->framebuffer);
+#endif
     return error;
 }
 
@@ -151,9 +182,15 @@ static void delete_object(struct context *ctx, unsigned name)
 {
     if(!name) return;
     if(driver_glIsShader(&ctx->driver, name))
+    {
         ctx->driver.ok &= SEND(ctx->driver.connection, gles2_glDeleteShader, name);
+        if(!driver_glIsShader(&ctx->driver, name)) delete_debug_label(ctx, 0x8b48, name);
+    }
     else if(driver_glIsProgram(&ctx->driver, name))
+    {
         ctx->driver.ok &= SEND(ctx->driver.connection, gles2_glDeleteProgram, name);
+        if(!driver_glIsProgram(&ctx->driver, name)) delete_debug_label(ctx, 0x8b40, name);
+    }
     else if(!ctx->error) ctx->error = 0x501;
 }
 
@@ -197,6 +234,7 @@ static int create_host_context(void **out, struct group *g, driver_word *primary
     install_texture_functions(primary);
     install_query_functions(primary);
     install_uniform_functions(primary);
+    install_debug_functions(primary);
     if(ctx->api == 1) { install_fixed_scalar_functions(primary); install_fixed_functions(primary); }
     primary[N90_glDeleteShader - 5] = (driver_word)delete_object;
     primary[N90_glGetError - 5] = (driver_word)get_error;
@@ -225,6 +263,7 @@ static int destroy_context(struct context *ctx)
     struct context **p = &contexts;
     while(*p && *p != ctx) p = &(*p)->next;
     if(*p) *p = ctx->next;
+    free_debug_labels(ctx->group, ctx);
     OSSpinLockUnlock(&lock);
     close_handle(ctx->driver.connection, ctx->handle);
     for(int i = 0; i < 5; i++) free(ctx->strings[i]);
@@ -349,6 +388,7 @@ static void dispose_group_state(unsigned *state, unsigned shared_offset)
             release_binding(b);
         }
         while(g->mapped_buffers) release_buffer_mapping(g, g->mapped_buffers->name);
+        free_debug_labels(g, 0);
         close_handle(g->connection, g->handle);
         free(g);
     }

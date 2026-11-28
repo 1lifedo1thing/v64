@@ -2,7 +2,7 @@
 
 下一条 iOS 主线选 iPhone 4s（`iPhone4,1`，N94AP）。目标是在浏览器中从持久磁盘冷启动 iOS 9，到达可触控的 SpringBoard，安装本地 32 位应用，并在完全关机后读回应用存档。先在同一块 A5 虚拟板上启动 iOS 6.1.3，用它定位从 A4 换到 A5 带来的问题。同期可独立推进 [iPhone 5s 的 ARM64 启动验证](iphone5s-plan.md)。
 
-截至 2026-11-23，N94 的 S0–S3 已验收，13G37 可以从持久 NAND 冷启动并读回数据卷文件。现有桌面、IPA 安装和游戏存档验收来自 iPhone 4（N90）上的 iOS 6.1.3。[现有 iOS 使用说明](../ios.md) · [iPhone 4 验收记录](iphone4-plan.md)
+截至 2026-11-29，N94 的 S0–S5 已按记录范围验收：13G37 原生解锁、ES1/ES2、Dock 白字、公共应用自动 3G 联网，以及两版系统的 parallel 安装与角色／关卡入口检查点冷启动读回均通过；关卡内战斗星标不计为持久化通过。S6 已完成最终构建的两版系统 parallel/cooperative、N90 回归、系统／游戏／内存矩阵和三轮正式冷启动。用户接受 iOS 6 的 71.76 秒中位数；iOS 9 本次中位数为 200.40 秒，旧组为 209.72 秒，但波动较大，桌面手势窗口仍仅 3.49 fps，尚未证明 FPS 改善。发布使用 parallel，cooperative 只作诊断对照。三个支持固件的公开 keys 已内置，向导取消上传步骤。下文保留历史诊断过程，最终数据见末尾验收记录。[现有 iOS 使用说明](../ios.md) · [iPhone 4 验收记录](iphone4-plan.md)
 
 ## 固件与机器配置
 
@@ -30,7 +30,7 @@ N90 和 N94 的 6.1.3 共用 build 号。导入器须同时匹配产品型号、
 | 10B329 | 101 | ARM32，Darwin 13.0.0 | HFSX，1,279,774,720 | `f2ede6b206f336de82cc38619692e762` |
 | 13G37 | 102 | ARM32，Darwin 15.6.0 | HFSX，2,113,421,312 | `7ce3ef00504a3af8ad9935aaa4ce9221` |
 
-用 `node tools/ios/ipsw.mjs manifest <ipsw> --keys <json>` 在本机生成含组件路径及 SHA-256 的清单。用 `node tools/ios/ipsw.mjs prepare <ipsw> <boot-media.img> --keys <json>` 保存供 N94 使用的引导素材和原始系统卷。N94 虚拟机按型号与 build 保存这份介质，控制台会显示 A5 的引导能力尚在开发。N90 继续使用既有 NAND 格式。
+用 `node tools/ios/ipsw.mjs manifest <ipsw>` 在本机生成含组件路径及 SHA-256 的清单。用 `node tools/ios/ipsw.mjs prepare <ipsw> <boot-media.img>` 保存供 N94 使用的引导素材和原始系统卷。N94 虚拟机按型号与 build 保存这份介质，控制台会显示 A5 的引导能力尚在开发。N90 继续使用既有 NAND 格式。
 
 ### VM 管理器与控制台 UI
 
@@ -346,7 +346,7 @@ iOS 9 安装助手现通过原有错误回调返回最内层原生错误的域�
 
 在同一宿主、浏览器版本、发布构建和 1.0× 客体时钟下做三轮冷启动。分别记录从上电到首次响应触控的桌面耗时、触摸到画面变化的延迟，以及固定游戏场景 60 秒内的实际呈现帧率和帧时间 P95。首次导入单独计时。协作双核作为基线，在相同盘种子和动作下比较并行 Worker 的正确性、速度与内存占用。首轮实测后按场景确定性能预算。[冷启动测量方法](../perf/ios-cold-boot-performance.md) · [游戏帧率采样方法](../perf/ios-infinity-blade-performance.md)
 
-2026-11-27 补充性能目标：iPhone 4s iOS 6.1.3 从上电到可触控桌面的耗时不得高于同条件 iPhone 4 iOS 6.1.3；尽可能提高 4s iOS 6 的系统帧率，单独测量 SpringBoard 滑动。另尽可能优化 4s iOS 9 的启动速度。分别报告首次迁移与迁移后普通冷启动，保留优化前后的测量配置和数据，不以加速客体时钟替代性能优化。
+2026-11-27 补充性能目标原要求 iPhone 4s iOS 6.1.3 的可触控桌面耗时不高于同期 iPhone 4。2026-11-29 用户明确接受最终三轮中位数 71.76 秒与 70.03 秒，iPhone 4s + iOS 6 启动目标据此通过。接下来尽可能优化 iOS 9 启动时间与桌面滑动 FPS，然后提交代码。分别报告首次迁移与迁移后普通冷启动，保留优化前后的配置和数据，不以加速客体时钟替代性能优化；cooperative 保留为对照，发布仍使用 parallel。
 
 交付记录包括 13G37 的导入、双核、用户空间、桌面、应用和冷启动存档结果，并单列性能实测值。共用层改动运行现有 `make ios-tests`，另用本地 N90 固件复查桌面和安装。保存构建标识、输入摘要、测试动作和失败阶段，使两台机器的结果可以分别复现。
 
@@ -706,3 +706,206 @@ VM `da000908-19e1-493f-81a5-2502e8c79cdf` 在原生 S5、释放 CPU 后，以编
 正式控制台在同一 10B329 持久盘原生安装本地《Dungeon Hunter 3》1.4.0，注册回执的 bundle 为 `com.gameloft.DungeonHunter3`。从原版桌面图标启动后显示 Gameloft 标志，随后原生崩溃报告给出 `EXC_BAD_INSTRUCTION (SIGILL)`，指令为 `0xe1040095`（SWP）。客体 `SCTLR=0xc53c7d`，SW 位已经开启；模拟器的同步指令解码仍仅允许 A8。现按 Cortex-A9 的 SW 位处理 SWP/SWPB，关闭时继续产生 UNDEF。解释器、JIT、条件执行、大小端、字节交换、未对齐和只读页异常回归通过。重新冷启动后的原版 DH3 已越过该异常，进入标题、开场剧情及有动画的 3D 职业选择；游戏进度保存和冷启动回读仍须继续验收。
 
 新增 UIKit ARMv7 小游戏 `V86TilesTest`：依次点击绿色格子得分，用原版 NSUserDefaults 保存分数和下一个目标。通过真实安装器注册后触控得到 3 分，使用原版电源菜单滑动关机，正式控制台观察到 S5 并关闭 CPU Worker。释放内存后从同一 NAND 普通 1.0× 冷启动，前台仍显示 `Green tiles: 3 saved`，绿色目标也一致。证据在 `build/iphone4s/s5-ios6-create-20261128/` 的 `s5-tiles-native-score-three-saved.png`、`s5-tiles-native-shutdown.json` 和 `s5-tiles-cold-native-score-readback.png`。原生文件写入程序及这项 2D 存档检查已通过；不能据此替代 DH3、iOS 9 或 S6 的验收。
+
+### 2026-11-28：iOS 9 原生对象完成等待
+
+原版 Core Animation 的下一处未接通入口定位到 `glFinishObjectAPPLE`。客体桥现为纹理对象（含默认对象 0）执行完整上下文完成等待：先发布 IOSurface，再发送原生 `glFinish`，最后等待宿主确认。实际 WebGPU 队列完成后才回复；渲染器丢失会结束等待并报告传输失败。对象标签另保存于共享组，帧缓冲标签保留上下文归属，删除和析构时释放。两版原版 OpenGLES Thumb 入口的标签、栈参数、对象校验及完成应答检查通过；`make ios-tests app-check` 和 `make gles-tests` 通过。GPU 等待不计入提交 CPU 耗时。
+
+同一隔离 13G37 测试盘更新自有签名库前，备份并核对两个引导提交区的全部 32 MiB。原版恢复内核经原生 HFS 核对旧库、写入及读回新库，卸载系统卷并到达原生关机停驻点，之后将引导 generation 7 提交为 8。库 SHA-256 为 `7b13c7fcbe904cf060fe7eea36b5b14f5ca79895a773dd958a81d134e7f28482`。未新建整盘副本；核验二进制回滚备份后删除四份重复编码分块，释放 44,739,712 字节。证据为 `build/iphone4s/s5-ios9-create-20261128/s4-ios9-own-library-finish-update-status.json`、`s4-ios9-own-library-finish-update-serial.txt` 和 `s4-ios9-finish-backup-cleanup.json`。
+
+更新后的同盘普通 1.0× 冷启动已加载系统钥匙包；真实 WebGPU 完成 10 个批次和 11 次绘制，无拒绝、未知命令或渲染错误。此时 SpringBoard 等待 `lockdown_copy_value`，lockdownd 仍在原生 `ccrsa_generate_key` 路径，尚未验收到可操作锁屏。该中间结果不能替代 iOS 9 解锁、原生 GLES 应用像素或 Safari 3G；S5 游戏与 S6 性能仍须在这些前置验收通过后继续。
+
+同轮继续运行后，原生 Home 唤醒和滑动已进入 SpringBoard。GLES2 探针显示 `ES2 PASS: pixels and present` 与橙色三角形，触控第二帧将背景由蓝变绿；随后重开也再次建立上下文。原生设置完整显示蜂窝数据开启、漫游开启、Wi-Fi 未连接。对应画面为 `s4-ios9-finish-native-unlock-settled.png`、`s4-ios9-finish-native-es2-unlocked.png`、`s4-ios9-finish-native-es2-second-present.png`、`s4-ios9-finish-native-es2-context-recreated.png` 和 `s4-ios9-finish-cellular-settings-settled.png`。主屏应用标签仍有缺字。
+
+ES1 探针在第 5 步失败：13G37 的四个 `glDrawTex*OES` 入口把大于 `0xfff` 的 TLS 槽偏移先装入寄存器，再以寄存器寻址。旧生成器将它们误列为非 TLS 入口。生成器现识别 MOVW、Thumb 修改立即数及寄存器偏移加载；实际原版 Thumb 入口检查覆盖四种向量和四种标量形式，两版均与独立协议编码器逐包一致。补齐既有测试夹具的缓冲映射结构后，原生 ES1 数组与 VBO 检查也通过。新库经同一原生更新流程将 generation 10 提交到 11，SHA-256 为 `d91d457f33664dfbbc73f058e6be76101431287d3c51427bab2e5294880babcd`。此前正常系统已通过原版电源菜单滑动关机，观察到 S5、运行停止和 `standbyok 1`；第二轮更新也原生卸载并关机。未增加整盘镜像，另清理 44,739,712 字节重复备份分块。新库的完整系统 ES1 像素复测仍在进行。
+
+原版 Safari 已经由屏幕键盘正确输入 `example.org`，另用自有前台程序的原生 NSURL 打开同一 HTTP 地址，两次均提示未连接互联网。实际观察为基带在线、无数据客户端、IP 收发为零、没有 WDS Start Network、DNS 或 Wisp 连接。限定 ASL 日志还记录 QMUX 接口 3、5、7 的 `0xe00002d6` 读超时和基带重新初始化。日志读取仅临时改动自有助手并逐字节恢复，未修改原版 CommCenter 或系统签名校验。证据为 `s4-ios9-finish-safari-example-result-corrected.png`、`s4-ios9-finish-network-observation.json`、`s4-ios9-finish-cellular-native-asl.txt` 和 `n94-nine-cellular-log-restored.json`。iOS 9 的 3G 验收仍未通过，S5、S6 和代码提交继续等待这些前置项。
+
+更新 `glDrawTex*OES` 分派后的普通冷启动已再次触控解锁。原生 ES1 探针完整显示 `ES1 PASS: matrix, light, arrays, VBO, texture, pixels`，面板的左侧红色、右上青色、右下蓝色区域正确；该检查包含原生 `presentRenderbuffer:` 成功后才显示的通过标记。证据为 `s4-ios9-drawtex-native-es1-final.png` 和 `s4-ios9-drawtex-native-es1-diagnostics.json`，未以两路传输模拟后端代替实际 WebGPU。
+
+同一冷启动的 ES2 回归也显示 `ES2 PASS: pixels and present`，触控后再次呈现第二帧，见 `s4-ios9-drawtex-native-es2-regression.png`、`s4-ios9-drawtex-native-es2-second-present.png` 和 `s4-ios9-drawtex-es2-regression-observation.json`。替代盘的两种原生 GLES 探针通过后，删除旧安装参考 VM `8b796b31-7430-4292-bf83-79be78f68f5d` 及其配套 boot、NAND，释放 5,204,749,312 字节；删除前取得机器锁并核对型号、build、磁盘路径及其他配置引用。证据为 `s4-ios9-cleanup-retired-installer-reference.json`。当前测试继续复用同一套磁盘。
+
+原生前台 CoreTelephony 诊断对普通 PDP 0 返回 CTError 0/0 并持有断言，但仍无 WDS Start Network。只读宿主 JIT 观测保留原执行函数和返回值，捕获到 CommCenter 将接口的 `kActivation` 可用性设为 false，而 `kDataPlan` 和 `kThrottling` 为 true；没有伪造激活票据或设备身份。仅限接口 0、来源 `kActivation` 的内存策略原型正在隔离盘验证，尚未计为正式冷启动或 3G 验收通过。
+
+该限定策略已接入 13G37 介质准备。修改前核对原版 CommCenter 完整 SHA-256，包装器只调整普通接口 0 的激活来源，其他接口、数据开关、漫游及限流来源继续执行原版聚合；660 组真实 Thumb 用例覆盖三个加载偏移并核对原生栈帧。`make ios-tests app-check` 通过。原版恢复内核在同一 NAND 上逐字节核对原始 CommCenter、写入并读回新文件，原生卸载和关机后把 generation 15 提交到 16；新文件 SHA-256 为 `f9cba370510264a377aea13e8b1646514d30dacfaec6d2fc00d3736fd2d2f3c8`，现进行普通冷启动联网复测。证据为 `s4-ios9-ordinary-policy-native-update-status.json` 和 `s4-ios9-ordinary-policy-native-update-serial.txt`。
+
+此前长期内存诊断会话的电源菜单未稳定显示，结束时明确记录诊断强停；恢复内核记录 FTL 采用未清理的 spans，随后完成原生文件更新、卸载和关机。这次诊断强停不计为 S5 或 S6 的正常关机。更新前新保留并核验了 generation 15 的 32 MiB 引导提交区；核验后删除 44,739,712 字节重复编码分块，并清理被替代的旧 32 MiB 提交区备份，没有复制新的整盘镜像。
+
+原版 CoreImage 的另一条片段着色器因采样器函数参数报 `SPIR-V: InvalidId(47)`。组合采样器转换现同时拆分函数签名、形参和调用实参，并保留数组元素与嵌套转发的纹理/采样器配对。原生失败样本重放通过；新增自编着色器语料的 4 个阶段均通过 SPIR-V、Naga 与 WGSL 校验。真实 WebGPU 像素检查验证了参数换序后两种不同纹理的通道值，`gles3_executor_browser_test.html` 的 109 项检查及 `make test-glbridge` 的 315 项测试通过。当前原生会话只热更新宿主转换器进行诊断；正式普通冷启动复测仍须使用构建后的静态资产，不能以这次热更新代替 S6。
+
+原生 `_CTServerConnectionSetPacketContextActiveByServiceType` 请求确实进入普通 Internet 激活，原调用输入掩码为 0，收集连接后的掩码为 1。新增包装只在后者恰为 1 时采用本地普通数据策略，其他掩码继续调用原生谓词；48 组实际 Thumb 用例同时验证两种掩码不同、栈对齐、异常状态写入及 SP/LR 保留。没有修改全局激活状态、激活票据或设备身份。隔离运行时原型已得到 WDS StartNetwork 成功应答。
+
+原生 libBasebandUSB 观察确认空 USB 读可以成功完成，但原有 250 毫秒间隔仍使排队的读请求超时并重置基带。间隔改为 50 毫秒，真实 QMI 应答优先，不注入空闲 QMI 消息，CDC 和 raw-IP 的空闲行为保持原样。设备用例覆盖排队空读、应答优先及快照剩余时间。正常 rate=1、默认 JIT 设置下，运行时原型的原生 NSURL 探针完成 example.org DNS、HTTP 200、577 字节解压正文及 Example 内容检查，WLAN 无线电开启且未关联；证据为 `s4-ios9-native-http200-prototype.png` 和 `s4-ios9-native-http200-runtime-prototype.json`。Safari 本轮尚未看到正文。该结果仍是运行时诊断，须在同盘写入签名后的静态策略并普通冷启动复测后再推进 S5/S6。
+
+本轮 `make ios-tests app-check` 和 `make gles-tests` 完成通过（本地没有 dEQP APK，未运行其语料）。着色器语料测试原先强制退出，触发本机 Node 25 的 Maglev 后台编译/退出清理死锁；保留原失败状态码并改用自然退出后完整测试结束，已清理两个退出等待中的旧测试进程。未增加整盘镜像。
+
+用户补充将 Dock 标签黑色矩形列为 S5 的前置修复。逐绘制阶段 GPU 回读确认主字形纹理无图像，采样落入不完整纹理的黑色不透明值；原生 backboardd 的拒绝记录和 IOSurface 元数据进一步确认字形采用 `LA88`（亮度/覆盖率双字节，含行填充），现有桥仅接通 RGBA/BGRA。客体导入和发布现按两字节处理，宿主保留 LA 格式、核对有效负载并展开亮度和 alpha，原生回读还原两通道；LA 不作为颜色渲染缓冲。协议回归、两版原生 GL 标签入口、`make gles-tests`、`make ios-tests app-check` 和静态资产重建通过。真实 GPU 的 208 项检查通过，包含 LA88 上传、回读及字形纹理零/半/全覆盖率采样；主屏视觉结果须等写入新库后的普通冷启动，尚未计为修复验收。
+
+更新前通过 UUID 与指令字节核对的自有空闲安装助手调用 XNU 原生 `reboot(RB_HALT)`，约数分钟后观测到 `standbyok 1`、S5 和 CPU 停止。这是维护关机，未计为 S5 触控关机通过。保留并读回 generation 22 的完整 32 MiB 引导区（SHA-256 `8e38d82caf3b839433d7b7dfe4fb0f02dcd1def718956ff08026e67f1b9485d9`）后，删除过期 generation 15 备份、重复编码分块和未使用的旧诊断元数据，共释放 78,294,487 字节。未增加整盘 NAND 镜像。
+
+LA88 与普通 Internet 静态更新已核对两份旧文件、写入并读回新文件，原生卸载系统卷并再次得到 `standbyok 1` 后提交 generation 22→23；新 GL 库 SHA-256 为 `85d711fc41b5397317f41358fe22cf6699bafd6d36d6ea73e4eae76ecf401008`，CommCenter 为 `f43adaeb203d77d00ec93b7d9c68168cf41cb81ed34886f795471572ccfeb306`。第一次维护助手漏带既有 `com.apple.private.security.disk-device-access` entitlement，打开系统盘前被拒绝，尚未写入更新文件便终止；重试记录 FTL 收纳未清理 spans，随后原生验证、卸载和关机完成。这次普通冷启动已确认 HFS `FILESYSTEM CLEAN`，以静态资产、默认 JIT、normal rate=1 继续前置复测。
+
+同轮原生主屏已实际显示 Phone、Safari、Mail、Music 及其他应用的白色标签，黑色矩形消失，见 `s4-ios9-la88-dock-native-final.png`。ES2 显示 `ES2 PASS: pixels and present` 和橙色三角形，真实触控后蓝底变绿，见 `s4-ios9-la88-native-es2-request-state.png`、`s4-ios9-la88-native-es2-second-present.png`。图形使用静态 generation 23 库与构建资产，normal rate=1、默认 JIT，无图形错误。唤醒阶段曾只在设备模型中对原生 `0x19C1` 触控固件重载命令试验清空旧报告/序号，未改客体图形代码，现已恢复；该输入原型没有提交，也不计为完整静态输入验收。仍须完成原模型下的解锁/交互复核、ES1 和原生 3G 正文，之后再推进 S5/S6。
+
+恢复原设备输入实现后，ES1 原生探针显示 `ES1 PASS: matrix, light, arrays, VBO, texture, pixels`，左红、右上青、右下蓝的实际面板像素正确，见 `s4-ios9-la88-native-es1.png`。随后进入同盘静态 3G 复测；此时基带在线但尚无数据客户端，WLAN 固件运行、无线电开启且未关联，未将状态栏 3G 图标当作联网通过。
+
+同盘静态普通 Internet 请求已建立数据客户端，原生 NSURL 显示 HTTP 200、577 字节和 Example 正文。原版 Safari 随后显示 example.org 正文。首个 NSURL 结果可能复用了原生缓存，因此未仅凭该标记声称新的 HTTP 事务；现通过 Safari 原生重新载入补齐新事务证据。WLAN 固件运行但未关联，未把后台其他域名流量算作 example.org 通过。
+
+原版 Safari 的初次请求和原生重新载入均取得新 HTTP 200，抓到 iOS 9.3.6 / Mobile/13G37 Safari User-Agent；重新载入带 `Cache-Control: max-age=0`，同一流收到 200 与压缩正文，独立的 /s.js 条件请求为 304。实际 DNS、GET 与应答见 `s4-ios9-la88-static-safari-network.json`，正文见 `s4-ios9-la88-static-safari-3g-body.png`。基带在线、有活动数据客户端及真实收发，WLAN 运行但未关联。此项已用静态普通 Internet 策略和 50 毫秒空 USB 读完成；未以运行时策略覆盖或缓存显示代替本次新事务。
+
+原生触控固件重载 `0x19C1` 的诊断已落实为设备模型重置，避免跨固件会话回放旧接触与序号；N1F55、N1F56 的排队旧帧、重用序号、加载门槛和快照用例通过，`make ios-tests app-check` 与应用重建通过。输入探针的拖动结束另留 100 毫秒采样间隔，避免最后移动与抬起在同一 Worker 周期使用相同时间戳。真实按键唤醒、触控解锁后再按 Home 已返回完整原生主屏，标签保持正常，见 `s4-ios9-la88-separated-release-desktop.png`。正在用原生电源菜单关机并准备无运行时设备替换的最后普通冷启动；本次触控候选的热验证不会代替该最终静态确认。
+
+最终静态构建重新启动 generation 23 的同一持久 NAND 后，通过原生 Home 与滑动解锁进入完整主屏，Dock 和其他图标均显示白色文字，见 `s4-ios9-final-static-desktop.png`；此轮没有运行时客体或设备原型替换，normal rate=1。此前测试浏览器和本地监听服务曾同时中断，未将该中断后的重启计入 S6 普通冷启动轮次。S5 指定游戏的实际本地文件为 `~/Downloads/Dungeon Hunter 3 1.4.0.ipa`，本轮重新检查确认 ARMv7、最低 iOS 4.3、bundle `com.gameloft.DungeonHunter3`、版本 1.4.0、大小 457,291,723 字节，SHA-256 `ce85dd81bc2ede28377f089e37c83b5566f6e6843ceda81da672bbb5d16b4ba0`；没有以历史候选包替代此检查。
+
+最终静态输入复测同时确认 ES1 的矩阵、光照、数组、VBO、纹理与像素检查 PASS，ES2 的像素与呈现检查 PASS，见 `s4-ios9-final-static-app-ready.png`、`s4-ios9-final-static-es2-next.png`。原生 NSURL 显示 HTTP 200、577 字节及正文内容通过，Safari 实际显示 example.org 段落正文，见 `s4-ios9-final-static-cellular-http.png`、`s4-ios9-final-static-safari-late.png`；被动观察确认 WLAN 未关联、蜂窝数据连接及实际收发。新一轮 Safari 重载未捕获到 example.org 的新请求，故本轮 NSURL 和 Safari 画面不单独充当去缓存的网络证据，沿用同一静态 GL/CommCenter 版本此前保存的真实 Safari GET→200 观察。至此，原生解锁、LA88 标签、ES1/ES2 和静态 3G 的 S5 前置项通过，开始在正式 VM 控制台继续安装与持久化验收。
+
+最终静态输入轮通过原版电源菜单，唤醒后确认滑块实际显示，再触控滑动并观测原生 userspace teardown、`standbyok 1`、S5 及 CPU 停止；正式 VM 控制台随后从同一 OPFS NAND 冷启动。先前一次在屏幕已休眠时发出的关机手势没有进入菜单，未计为关机通过。另核对并清理 13 个已退役、无打开句柄的本地生成诊断镜像，释放 31,106,433,024 字节，保留其日志、当前三台测试 VM 的持久盘及 generation 22 回滚区；清单为 `cleanup-retired-generated-diagnostic-images.json`。
+
+S5 的 iOS 9 正式控制台安装自编 `org.v86.InstallTest` 1.0 成功，原生验证回执和引导代次 24→25 均完成，见 `s5-ios9-console-counter-install.json`。从第二页主屏图标启动，实际界面先读到 0 次，连续真实触控后显示 3 次，见 `s5-ios9-console-counter-motion-tap.png`，将以 3 次作为冷启动回读目标。ARM64 专用测试包在检查阶段被拒绝，原因为 `application requires arm64, which iPhone 4s does not support`，未显示安装按钮，见 `s5-ios9-console-arm64-rejection.json`。这些结果仍未替代冷启动回读和 3D 游戏操作。
+
+iOS 9 正式控制台原生安装 `org.v86.TilesTest` 1.0，提交代次 26→27；从主屏图标启动后，真实触控三个绿色目标，界面显示 `Green tiles: 3 saved` 且下一个目标为第 6 格，见 `s5-ios9-console-tiles-three-saved.png`，冷启动回读仍待执行。iOS 6 旧库更新前保存 32 MiB generation 19 引导区，SHA-256 `021b6fd0af5b96220735f1147ca07cc1b4af75ed29471d04df26dae729ecf3d1`，分块核验后删除重复分块。维护助手早期缺磁盘 entitlement，后续又因未触及不对齐接收缓冲的最后一页而提前失败；未达到旧文件比较，也未提交新代次。补齐末页后，原生读出的旧库 97,872 字节与引导区逐字节一致，完成新库写入、读回、卸载和原生停驻后提交 generation 19→20，SHA-256 为 `ce307f4a0ae22aec72b712caf517ecdd8350c468c7dccd249fb0a299e99787a8`。最初失败诊断曾在原生关机前结束，下一轮原版 FTL 记录收纳 58 spans；未将这次诊断轮算作 S6 普通冷启动。最后正常更新后的同盘冷启动正在复核。
+
+随后清理另外 8 个退役的迁移、effaceable、PPN 和旧 N90 参考镜像，删除前再次确认无打开句柄，释放 16,997,150,720 字节，见 `cleanup-retired-pre-current-reference-images.json`。当前三台 VM 的持久盘、固件输入、常用回归种子和日志继续保留。
+
+iOS 9 正式控制台已从用户原包准备、传输并原生安装 DH3 1.4.0。最终归档为 468,386,957 字节；原生注册与版本校验成功，完成 generation 28→29，见 `s5-ios9-console-dh3-install.json`。宿主 IPA 临时目录复核为空，准备归档已自动清理。原生 installd 的等待采样停在 BOM 文件写入，最终正常返回；未用标题或安装成功代替可操作场景与存档验收。iOS 6 新库冷启动的主屏及原生 ES2 像素回归通过，见 `s5-ios6-current-console-desktop.png`、`s5-ios6-current-native-es2-touch.png`。另外清理没有 VM 引用的旧修复前 OPFS NAND `7fdc3432-cdae-4e2a-837b-c731dc70da61`（4,246,440,960 字节），当前修复盘及引导盘均保留，审计为 `cleanup-retired-pre-repair-ios6-nand.json`。
+
+游戏加载期间的原生 1 分钟自动锁屏会暂停前台场景；已通过 iOS 6 原版 Settings → General → Auto-Lock 将测试机设为 Never，实际勾选见 `s5-ios6-native-autolock-never.png`，后续 S6 各机型统一这一条件。当前 iOS 6 DH3 从主屏图标回到有动画的 3D 职业选择，真实触控选定 Warlord 并确认性别后进入角色命名，见 `s5-ios6-current-dh3-class-confirmed.png` 和 `s5-ios6-current-dh3-gender-confirmed.png`。仍须进入可操作关卡、保存并冷启动回读。
+
+iOS 9 原版 Auto-Lock 也已实际勾选 Never，见 `s5-ios9-native-autolock-never.png`。iOS 6 DH3 通过原生屏幕键盘输入角色名 `Test` 并确认，开始新角色关卡加载，见 `s5-ios6-current-dh3-name-test.png`、`s5-ios6-current-dh3-character-created.png`。该角色为男性 Warlord，后续以名称、职业及关卡进度核对真正冷启动的存档回读。
+
+iOS 6 DH3 新角色进入原生 `Tower of the Final Watch` 关卡，已实际拖动虚拟摇杆移动、按住攻击击败敌人并切换武器，教学提示随操作推进。画面中的角色为 `Test`、男性 Warlord，等级 1，暂停时星标计数显示 766（含义尚未独立核对）、金币 500、宝石 10、钥匙 9，见 `s5-ios6-current-dh3-playable-entry.png`、`s5-ios6-current-dh3-joystick-moved.png`、`s5-ios6-current-dh3-native-combat.png`、`s5-ios6-current-dh3-pause-menu.png`。输入参数另存 `s5-ios6-current-dh3-action-parameters.json`；这些动作发生在正常 rate=1 时钟下，但本轮与另一个 VM 的安装/游戏启动重叠，不作为 S6 FPS 数据。教程阶段 Main Menu 为禁用状态，现通过原生 Home 离开并关机，实际冷启动回读来确认游戏是否已自动保存该进度；尚未计为持久化通过。
+
+iOS 6 游戏操作后从原生 Home 回主屏，使用电源菜单滑动关机；原版 launchd 完成 userspace teardown 并调用 `reboot(RB_HALT)`，正式控制台显示 Powered off 并关闭 CPU Worker。随后实际关闭旧浏览器页面，新建页面重开同一 VM `da000908-19e1-493f-81a5-2502e8c79cdf`；新 Worker 从同一 generation 20 引导盘和 NAND 冷启动，无内存快照。证据为 `s5-ios6-current-dh3-native-save-shutdown.json` 与对应串口。冷启动回读结果仍待确认，未把原生关机本身当作游戏自动存档通过。
+
+iOS 9 同一原包的男性 Warlord `Test` 也已进入原生 3D 关卡，完成摇杆移动和按住攻击，界面星标计数达到 511 并推进到切换武器教学，见 `s5-ios9-current-dh3-playable-entry.png`、`s5-ios9-current-dh3-joystick-moved.png`、`s5-ios9-current-dh3-native-combat.png`。逐事件输入和当时正常 rate=1 诊断保存在 `s5-ios9-current-dh3-native-input.json`。iOS 6 的新页面冷启动已重新解锁并实际到达主屏，再点主屏 DH3 图标启动，当前仍是游戏标题加载；此前探针所命名的 desktop/role-observation 截图仅是采样位置，曾分别停在锁屏、Spotlight 和标题，均未据此标记桌面或存档通过。真正主屏为 `s5-ios6-game-cold-main-screen.png`，存档回读仍待实际游戏画面确认。
+
+S5 冷启动回读已完成：iOS 9 的计数器显示 3 次，Tiles 显示 `3 saved` 且下一目标仍为第 6 格；两版 DH3 均从原生关机后关闭的页面重新打开同一持久盘，直接恢复男性 Warlord `Test` 和 `Tower of the Final Watch` 关卡入口，无需重新创建角色，金币 500、宝石 10、钥匙 9。实际画面见 `s5-ios9-cold-counter-readback.png`、`s5-ios9-cold-tiles-readback.png` 和两版 `s5-ios*-game-cold-after-title-touch.png`。据此通过应用内容与角色/关卡入口检查点持久化；关卡内星标计数 766→0，早期称其为 XP 缺少独立依据，不计为战斗计数保存成功。S5 范围与这一限制单列于 `s5-native-persistence-acceptance.json`。随后进入 S6，性能窗口将单机运行、正常 rate=1，并与先前双 VM 并行诊断数据分开。
+
+S6 的 iOS 6 已完成三轮正式控制台普通冷启动与原生关机：首次桌面触控响应分别为 87,022、83,460、86,912 ms，触摸到首次像素变化为 118、104、351 ms；三个桌面参考图均实际核对。原测试页末尾把 13G37 的 `System Keybag loaded` 日志硬用于 10B329，完成后误报失败，现按 build 选取实际 FIPS 用户态标记；原三轮时序、截图、触控和关机数据未变，补充验证为 `s6-ios6-cold/corrected-userspace-marker-validation.json`。独立 60.002 s DH3 教程等待场景的全屏面板为 11.966 fps，帧时间 P95 为 101.5 ms；DH3 持续退役 IOSurface，存活 drawable 的计数不能相减为累计游戏帧数，因此只报告该全屏场景的实际面板更新，未声称战斗或 60 fps 达标。另清理无打开句柄的旧 WLAN 原型浏览器副本 2,295,525,376 分配字节；新 N90 对照正用当前发布图形库从用户原始 IPSW 创建，首次导入单列。
+
+2026-11-28 用户明确要求 iPhone 4s 发布配置使用 parallel，协作双核只作为性能对照基线；4s + iOS 6 应在同条件下争取优于 iPhone 4 的启动与系统运行速度，不能仅凭两核数量判定性能通过。副核心传输新增调用核心自身的 EL0 地址/权限检查及共享物理页转发，保留空读 AGAIN、错误连接与不消耗失败响应的行为；A5 本地 AIC 选择实际发起 MMIO 的核心。自编 ARM/Thumb、解释器/JIT 四组真实副核心检查已通过跨页、未映射/只读目标、空读与本地核心编号；`make app-check app ios-tests` 通过。新建 A5 配置默认 parallel，正式控制台在冷启动边界将旧配置升级为 parallel，读取配置和恢复 RAM 时保留原模式及配置摘要。完整原生 parallel 冷启动、GLES、输入、游戏与存档验收仍在进行，尚未提交。
+
+
+parallel 原生冷启动补充：修正副核心总线的高位 RAM 基址，并让机器线程继续运行独立 IOP；运行时锁、代码发布和 TLB 确认按宿主实例归属，IOP 上下文不再被误认为第 7 个宿主 Worker。新增真实 ARM/Thumb、解释器/JIT 四组跨页 EL0 传输、高位 RAM、IOP 自修改代码、深度休眠与显式 PMGR 停驻回归。A5 的 24 MHz 只读计数器使用共同机器时钟，parallel 运行时不再由单个线程丢弃其他核心已观察到的宿主时间；显式暂停仍排除暂停区间。`make app-check app ios-tests a64-parallel-tests` 通过。
+
+共享时钟版本的正式 iOS 6 parallel 三轮首次桌面触控为 71,457、70,464、74,624 ms，触控延迟 321、333、158 ms，三轮均原生关机，无回退、无 panic、无丢弃宿主时间。当前库的 N90 对照为 69,290、67,225、75,415 ms，三轮均原生关机；中位数 69,290 ms，仍优于 N94 的 71,457 ms，故尚未通过 4s 启动不慢于 4 的目标。记录在 `s6-ios6-parallel-clock-final/cold-acceptance.json`、`s6-n90-cold-current/cold-acceptance.json` 与 `s6-current-cold-comparison.json`，不以历史 N90 数据或两核数量代替此对照。随后 41.185 秒的独立诊断观察中，AP1 请求包括 AIC 事件读取 27,441 次、L2 `0x7f0` 写入 23,814 次及大量纯 PMGR 寄存器读取；GLES 空读仅 280 次。IOP 嵌套时间 1.874 秒，机器片段包含时间 29.521 秒，两者不相加。现将 L2 的既有一致内存语义和 PMGR 只读视图共享给副核心，PMGR 写入副作用仍由主线程执行；此优化后的正式性能仍待重测。
+
+13G37 parallel 首次冷启动真实解锁并响应桌面触控，耗时 238,291 ms；Dock 四项白色文字正常，见 `s6-ios9-parallel-final/desktop-0.png`。第二轮也在 303,761 ms 响应桌面，但关机脚本在电话界面仍加载时过早发出手势，未看到原生关机菜单而最终超时，不能算作完整三轮验收。此副本及额外 CPU 诊断均标为不计性能验收。快照中原生安装助手 PID 77 仍存活，同时有重复启动的助手；仍需核对与 lockdown bootstrap 重启的关系，未将它直接判为副核心传输崩溃。关机测试现先回到实际匹配的主屏，再核对 iOS 6 红色按钮或 iOS 9 白圈红色电源符号，确认原生菜单呈现后才滑动。后续仍须完成新版本的 iOS 9 原生 GLES、公共 NSURL 的 HTTPS 与无线开关、应用回读和独立帧率窗口，尚未提交代码。
+
+13G37 parallel 原生图形复测：ES1 矩阵、光照、数组、VBO、纹理及已知像素检查通过；ES2 显示橙色三角形，实际触控按钮后背景由绿变蓝。Dock 的 Phone、Safari、Mail、Music 均为正常白色文字，证据在 `s6-ios9-parallel-native/parallel-native-desktop-settled.png`、`parallel-native-es1-pixels.png`、`parallel-native-es2-first-pixels.png` 和 `parallel-native-es2-touch-pixels.png`。副核心另新增宿主改写已由 AP1 编译的代码、复位并重新执行的 ARM/Thumb、解释器/JIT 四组回归，均通过。
+
+联网验收边界更正：此前使用私有 CT PDP 断言的 HTTP 成功不足以证明普通应用可自动联网。新 ARMv7 公共 NSURL 探针 6.2 通过正式原生安装器安装，但未设置私有 PDP 断言时返回 `-1009`，Safari 同样未连接。蜂窝数据开关确认开启后，双 AP 原生日志显示普通接口已发布可用，CommCenter 的连接判定仍认为数据未附着；飞行模式恢复后现有注册通知可解析出 `kWCDMA`，仍未完成数据连接。证据在 `s6-ios9-parallel-native/native-both-aps-data-really-on.json`、`native-qmi-airplane-cycle.json` 和 `native-registration-replay-log.json`。该项仍未通过，不能据此前 HTTP 结果放行新的 S5/S6。诊断观察器均已恢复；一小时测试运行器到期关闭浏览器的轮次不计原生关机或性能通过，当前另用同盘恢复轮继续定位。已删除关闭且无打开句柄的旧 `s6-ios9-parallel-final/chrome` 副本，保留外部小型证据、原始干净盘和回滚数据，清理记录为 `s6-ios9-parallel-final/retired-profile-cleanup.json`。
+
+公共网络探针 6.3 另确认可达性标志为 0、PDP IPv4 地址数为 0，普通 NSURL HTTP 仍返回 `-1009`。原生返回值观察在两个 AP 上记录到 48 次 `DataConnectionInternet` 选择覆盖，均将上下文写成 `-2`。原始 13G37 虚表中，`0x9CCF00` 只属于该连接类；新增本地普通 Internet 策略让它拒绝这个负数覆盖，后续上下文选择与可用性检查继续由原生代码完成。实际诊断已观察到原生选择 PDP 0，但同轮 CommCenter 退出，未计为联网通过。临时观察器的映射失效时拒绝恢复写入，整轮内存已销毁；后续崩溃报告检查使用 RAM 写入覆盖层，源盘写入为 0，未找到该时段的 CommCenter 报告，退出原因仍未确定。
+
+新增 15 组实际 Thumb 执行检查覆盖三个加载偏移、返回状态、全部通用寄存器、SP、LR 和原生输出参数；与既有 876 组蜂窝策略检查及 `make app-check app` 均通过。新的静态 CommCenter SHA-256 为 `12a61eabd44103c07f5200a7cc0e3d9dc7b16238e483452c201a6467a01ada3d`。隔离测试盘已完成原生文件比较、fsync 与卸载，但恢复环境关机回调报 `Halt/Restart Timed Out`。随后独立原生回读核对完整新文件，在再次同步和卸载后由宿主停止维护 VM，提交并验证 generation 38 的配套启动信任；回执明确为 `nativeHalt: false`，此维护停机不计 S5。原始干净盘不变；更新前 generation 37 的 32 MiB 启动银行已保存回滚，SHA-256 为 `9a5e2ea7b3f0d262abb24f3db9a5ddab8efb0029c61490510202cf8a1822d6ad`。新的静态冷启动、自动公共 HTTP/HTTPS 与数据开关恢复仍待验收，S5/S6 与提交继续等待。
+
+generation 38 静态 parallel 冷启动已完成用户要求的前置复测：原生触控解锁到桌面，Dock 四项白字正常；ES1 矩阵、光照、数组、VBO、纹理与像素通过，ES2 像素和 present 通过，实际按钮将蓝色背景改为绿色。公共 NSURL 探针 6.3 未调用自定义私有 PDP 断言，读到 WWAN 可达和 `pdp_ip0` 的 `192.168.86.100` 地址；HTTP 返回 200、577 字节，HTTPS 返回 200、68 字节，正文检查均通过，Safari HTTPS 实际显示 `Success`。同轮有 example.org/www.apple.com 的 DNS、HTTP GET/200、TLS SNI 与双向加密流量和 Wisp WebSocket 证据，WLAN 未关联。关闭蜂窝数据、开启飞行模式时各自请求返回 `-1009` 且收发计数不增长；重新启用数据后 HTTP 恢复 200，退出飞行模式后 HTTP、HTTPS 均恢复 200。手动熄屏 15 秒、Home 唤醒回锁屏及再次触控解锁恢复应用也通过，时钟保持正常 rate=1、无宿主时间丢弃。原生 CommCenter/SpringBoard/backboardd 在公共网络复测后仍为 PID 25/48/63。证据汇总为 `s6-ios9-native-context-cold/static-prerequisite-acceptance.json`；该轮没有修改客体指令，QMI 观察包装已恢复。`make app-check app ios-tests` 通过。接着复查 parallel 的 S5 保存及原生关机冷启动回读，并完成 S6；此轮诊断未计为性能样本，尚未提交。
+
+parallel S5 的 iOS 9 写入轮：正式控制台在传输前拒绝 ARM64-only 包；原始 ARMv7 `V86InstallTest` 1.0 经原生安装器完成更新，generation 38→40。点主屏图标后保留原计数 3，再实际保存为 4；既有 Tiles 从图标打开后读到 3 分，触控保存为 4 分，下一目标为第 15 格。既有 DH3 1.4.0 从图标恢复 `Test` 与 `Tower of the Final Watch`，实际移动和攻击可见，金币 500、宝石 10、钥匙 9。此次关卡内星标为 25，未将其计为已持久化进度。首次关机滑动在 x=600 停住，触控释放已被客体读取；将可见滑块补滑到 x=639 后，原版 launchd 完成 userspace teardown，记录 `standbyok 1`，控制台显示 Powered off 并自动销毁 CPU，无 panic、无宿主强停。证据为 `s5-parallel-counter-native-install.json`、`s5-parallel-counter-four-saved.png`、`s5-parallel-tiles-four-saved.png`、`s5-parallel-dh3-native-combat.png`、`s5-parallel-native-shutdown-right-edge-result.json`。现已关闭原页面，从同一 generation 40 持久盘冷启动；4/4、角色检查点与同盘第二次交互的回读仍待实际画面确认。
+
+parallel S5 的 iOS 9 同盘冷启动回读完成：原生主屏图标启动后，Counter 为 4，Tiles 为 `4 saved`、下一目标第 15 格；DH3 实际恢复男性 Warlord `Test`、`Tower of the Final Watch` 入口和 500/10/9 货币。关卡内星标 25→0，仍明确不计作战斗进度持久化通过。证据汇总为 `s5-ios9-parallel-cold-readback/s5-parallel-persistence-acceptance.json`。收尾再次观察原版电源菜单并滑动，原生 launchd 完成 17,742 ms userspace teardown、`standbyok 1`、S5 与 CPU 销毁；该次没有宿主强停，见 `s5-parallel-readback-native-off-final.json`。iOS 9 前置与上述范围的 parallel S5 通过，继续 iOS 6 parallel S5 及独立 S6 性能验收，尚未提交。
+
+parallel S5 的 iOS 6 写入轮已通过正式原生安装器安装 ARMv7 `V86InstallTest` 1.0，generation 20→22；从图标打开后 0→1 并保存。Tiles 从图标读取旧 3 分并保存到 4 分，下一目标第 15 格。DH3 从图标进入 `Test` 的同一关卡，实际摇杆移动和攻击动画可见；随后原版电源菜单滑动完成原生 userspace shutdown 与 CPU 销毁，无宿主强停。证据在 `s5-ios6-parallel-native/`，此轮不是 S6 性能样本；现重新从同盘普通冷启动进行读回。
+
+iOS 6 parallel 从同一 generation 22 持久盘、新 Chrome 页面冷启动后，实际主屏图标启动读回 Counter 1、Tiles `4 saved` 与第 15 格目标，DH3 恢复 `Test` 男性 Warlord、同一 `Tower of the Final Watch` 入口及 500/10/9 货币。关卡内星标 255→0，不计作战斗计数持久化通过。证据为 `s5-ios6-parallel-cold-readback/s5-parallel-persistence-acceptance.json` 及该目录实际截图；上述范围的两版 parallel S5 通过，继续 S6。
+
+公共数据策略完成后的 iOS 6 parallel 正式三轮为 80,255、74,445、75,526 ms，中位数 75,526 ms；触控延迟 127、297、401 ms，三轮均原生关机，normal rate=1、无回退及宿主时间丢弃，实际三张桌面已核对，见 `s6-ios6-parallel-context-cold/cold-acceptance.json`。新 N90 对照首轮 73,626 ms，但后续 4 秒电源长按未出现滑块，整组三轮不计通过；原生 Home 唤醒、6.5 秒长按后实际显示红色滑块并完成原生关机，无宿主强停，失败及收尾证据保留在 `s6-n90-context-cold/`。正式控制台现采用实测长按时长（iOS 6 为 6.5 秒、iOS 9 为 5 秒），测试关机前另要求唤醒状态下的稳定主屏。此变更位于计时窗口之后，不改变上电到首次响应的采样逻辑。仍须完成 N90/iOS 9 三轮及工作模式帧率、内存对照，尚未通过 S6 或提交。
+
+修正原生关机长按后的 N90 正式三轮为 70,447、73,837、70,235 ms，中位数 70,447 ms；三轮均实际桌面、触控响应及原生关机通过，normal rate=1、无宿主时间丢弃，见 `s6-n90-native-hold-cold/cold-acceptance.json`。对照同 CPU/图形资产的 N94 中位数 75,526 ms，仍慢 5,079 ms（7.21%），`s6-context-cold-comparison.json` 明确性能目标未通过。随后在相同 generation 22 盘种子、parallel 和正常时钟下做单独 JIT 阈值诊断：32768 对照的图标桌面匹配为 80,165 ms，SpringBoard 滑动 22.906 fps、P95 66.355 ms、Chrome 各进程 RSS 合计约 1142.8 MiB；该桌面匹配不是正式首次触控响应，不混入三轮中位数。RSS 含共享页，非私有内存或峰值。对照已原生关机，现测 8192 候选，发布阈值尚未变更。
+
+相同 generation 22 种子的 parallel JIT 阈值 8192 诊断取得桌面匹配 87,462 ms、SpringBoard 16.051 fps、P95 117.125 ms、Chrome 进程 RSS 合计约 1199.5 MiB，本次未显示收益，因此不调整发布阈值。额外截图发生在第一个实测窗口前约 2.3 秒的预热阶段；滑动期间曾观察到 Spotlight，相关帧率仅作为这组相同动作的 SpringBoard 诊断，不升级为严格页面 1/2 场景验收。后续单独检查 50 微秒 TLB 宿主等待的调度成本，保留原生 TLBI/DSB 确认协议，不改客体指令或时钟。
+
+现有 parallel 的独立 DH3 场景已实测 60,003 ms、573 次面板更新、9.550 fps、P95 133.695 ms；窗口前后均为 `Test`、Tower 入口、500/10/9 和星标 0，期间无宿主输入，normal rate=1、无回退或丢弃时间。副核心有 442,166 次设备请求、18,072 次 TLB 宿主等待。窗口后的 20 秒线程采样没有暂停调试器，不计入该 FPS；主线程的高频音频 `poll` 消息发送和 JS 显示扫描占用明显。随后原生关机完成，证据在 `s6-ios6-parallel-game-qualified/`。此为优化前基线，尚未计为 S6 性能通过。
+
+按线程采样修正两处开销：I2S 仍逐次轮询推进原生 DMA 和 IRQ，但宿主 PCM 合并为最多 128 帧的消息；停止、变更采样率、DMA 尾部和旧/新快照的未发送样本均有回归。512 次单帧轮询在旧实现发送 512 包，新实现发送 4 包，完整立体声样本逐个核对一致。parallel 的 CLCD 现在先复制一份私有像素，再由同一副本完成比较、JS 影子和转换；只有机器实例可使用原生 SIMD 暂存，副核心仍拒绝操作它。回归在比较后改写原始像素，确认当前显示保留蓝色副本、下一次扫描再显示绿色，覆盖满亮度与缩放亮度；普通与共享 Wasm 均通过。独立显示微基准 600 次不变扫描约为 JS 417–450 ms、原生 123–124 ms，300 次变化约为暂存 JS 254–256 ms、原生 149–169 ms；这是局部基准，不代替原生系统性能验收。`make app-check app` 已通过，完整 iOS/并行回归与新版本原生性能仍待完成。
+
+显示/PCM 候选的完整回归通过：`make app-check app`、`make ios-tests a64-parallel-tests`，另以共享 Wasm 明确启用 parallel 主实例核对原生显示暂存。新 N94 三轮实际响应 81,079、78,689、71,457 ms，中位数 78,689 ms；同版本 N90 为 72,457、77,676、69,187 ms，中位数 72,457 ms，两组三轮均实际桌面、触控与原生关机通过，normal rate=1、无时间丢弃。当前仍慢 6,232 ms，性能目标未通过，见 `s6-staged-pcm-cold-comparison.json`。这些局部改动没有证明普通冷启动收益，继续核对新版本固定游戏窗口和设备访问开销，尚未提交。
+
+
+显示/PCM 候选的固定游戏对照补齐：同一关闭后的 generation 22 种子，parallel 窗口为 60,004 ms、704 次实际面板更新、11.733 fps、P95 116.705 ms；cooperative 有效窗口为 60,002 ms、715 次更新、11.916 fps、P95 100.920 ms。两版实际图像均为 Test、Tower 入口、500/10/9、星标 0，normal rate=1。cooperative 首个窗口因提前发出宿主 RSS 查询而排除，保留原始记录，以独立完整 60 秒复测计入；RSS 为浏览器各进程之和，含共享页，不是私有内存或峰值。该单窗口对照没有证明 parallel 优势，见 `s6-staged-pcm-game-mode-comparison.json`。同轮新扫描输出的原生 ES1、ES2 像素与点击变色、白色 Dock 标签通过，随后两种模式均原生正常关机，已清理不再使用的 cooperative COW 镜像并保留证据。
+
+窗口后的只读设备统计显示 CLCD 命令 FIFO 存在大量逐字跨线程请求。新增 64 字有界宿主 FIFO，所有原始命令仍依次由设备线程解析，后续寄存器访问、原生内存屏障及暂停/快照前均排空。实例局部的待处理标志使无设备写入的屏障无需 JS 调用，A64 JIT 屏障在存在待处理写入时转入原生屏障处理。FIFO 的回绕、满队列、退出与 flush 用例，以及 ARM/Thumb 解释器/JIT 的延迟设备 DMB 发布顺序测试均通过；`make app-check app ios-tests a64-parallel-tests` 通过，日志为 `/private/tmp/n94-clcd-fifo-full-regression.log`。新候选的普通三轮冷启动仍在验收，环境为 `s6-clcd-fifo-environment.json`，尚未通过 S6 或提交。
+
+
+CLCD FIFO 候选的三轮为 71,445、71,397、77,140 ms，中位数 71,445 ms；同期 N90 为 70,089、72,278、65,091 ms，中位数 70,089 ms，仍慢 1,357 ms，目标未通过。三轮实际桌面和正常原生关机均通过，见 `s6-clcd-fifo-cold-comparison.json`。随后独立、排除性能验收的启动 CPU 采样中，副核心的短宿主 `parallel_wait` 占 20 秒样本中的 1,262 ms；第二段 `Profiler.enable` 超时，保留失败记录，该诊断轮仍完成原生关机。现撤回之前实验性的短 ACK 休眠及其通知/计数通路，恢复原有有界自旋确认，保留 TLB 实际失效先于 ACK 发布的顺序修复。`make app-check app ios-tests a64-parallel-tests` 再次通过，三种 JIT 随机种子均零差异；新正式对照继续，环境与回归记录为 `s6-fifo-native-ack-environment.json`、`s6-fifo-native-ack-full-regression.log`，尚未通过 S6 或提交。
+
+
+恢复原有有界自旋后的正式三轮：N94 为 74,605、71,340、74,038 ms，中位数 74,038 ms；N90 为 69,251、70,437、75,297 ms，中位数 70,437 ms，仍慢 3,602 ms。均实际桌面、normal rate=1 和原生关机通过，见 `s6-fifo-native-ack-cold-comparison.json`；没有证明短等待策略是启动瓶颈。随后将有界队列推广到 A5 的原始 MMIO 写入，完整保留 owner/宽度、64 位地址和值，并在读、屏障及停驻前排空，PL310 的原有共享路径保留。真实 Worker 包含 64 位字段、回绕/反压及 ARM/Thumb 解释器/JIT 的延迟 DMB 顺序回归，`make app-check app ios-tests` 通过，Wasm 与此前通过 a64-parallel-tests 的构建相同，见 `s6-mmio-fifo-environment.json` 与回归日志。此候选的 N94 三轮为 75,519、69,511、73,489 ms，中位数 73,489 ms；同期 N90 前两轮已低于此中位数，尚未通过目标，第三轮继续完成。下一候选检查 A5 的额外 16,384 指令返回上限，保留每 4,096 指令安全点和 AP1 的主动 kick，使 A5 可在请求之间使用普通 50,000 指令机器预算，另以持续忙碌 AP0 回归 I/O、IOP 和停驻；尚待构建验收，未提交。
+
+
+MMIO 队列候选的同期 N90 三轮完成 70,052、72,168、70,204 ms，中位数 70,204 ms；N94 中位数 73,489 ms，慢 3,286 ms，见 `s6-mmio-fifo-cold-comparison.json`，仍未过启动目标。A5 主核机器预算候选保留原 4,096 指令维护安全点及 AP1 请求的主动 kick，将两次请求之间的上限恢复为普通 50,000 指令，减少设备和独立 IOP 的重复轮询。新增持续忙碌 AP0 下的真实 AP1 设备、DMB、IOP 和暂停回归，`make app-check app ios-tests a64-parallel-tests` 通过，三组随机种子零差异，见 `s6-a5-machine-budget-environment.json`、`s6-a5-machine-budget-full-regression.log`。该候选首轮桌面触控为 68,526 ms，完整三轮与同期对照仍待完成，未据单轮放行 S6 或提交。
+
+
+A5 机器预算候选最终同期结果：N94 68,526、70,332、69,531 ms，中位数 69,531 ms；N90 76,897、69,164、68,251 ms，中位数 69,164 ms，仍慢 368 ms，未按“接近”放行。三轮均实际桌面与原生关机，证据为 `s6-a5-machine-budget-cold-comparison.json`。下一候选仅让单页 GLES 小回复直接走已核对权限的实际读，避免成功时的重复跨线程预查询；大缓冲继续先查可用性，空读与缓冲故障的优先级不变。ARM/Thumb 解释器/JIT 的小读故障与空 80 MiB 读回归、`make app-check app ios-tests` 通过，Wasm 仍为通过 a64-parallel-tests 的同一预算版本，见 `s6-a5-short-read-environment.json` 与回归日志。新三轮及同期对照继续，首轮 70,443 ms，未凭单轮或微小差距计为通过，仍未提交。
+
+
+### 2026-11-28：公开固件 keys 内置
+
+按用户要求，N90 10B329、N94 10B329 与 N94 13G37 的公开解密参数内置在 `src/ios/firmware_keys.js`，文件注明各自 The Apple Wiki 来源。新建向导缩为 Source → Name → NAND → Summary：Source 先检查 IPSW 的大小、机型、board、build 与 SHA-1，再自动逐项验证解密结果，全部通过后才可进入 Name；不再上传或粘贴 keys。CLI 默认同样匹配内置参数，`--keys` / `IPHONE4_KEYS` 保留为显式覆盖。IPSW 和生成的镜像仍只留在用户本地。
+
+验证：三份真实 IPSW 均通过默认 CLI 的 5/5 组件解密与内容检查，三个 `ios_firmware` 浏览器流程均通过自动验证、Name/NAND/Summary、空名称阻止和 Back；`ios_dialog` 错误固件拒绝、17/17 工具单测与 `make app-check app ios-tests` 通过。验证未创建新 VM 或 NAND，证据保存在 `bundled-keys-acceptance/`。
+
+
+S6 小读候选的第二轮在桌面缩放动画期间重复解锁，进入原生图标编辑状态，触控采样未稳定，整组失败且未接受性能数据。该失败清理路径曾在原生关机前关闭浏览器；随后原版 fsck 检出 Data 卷目录损坏，故保留日志并隔离旧副本，不再从它启动。现从关闭且无打开句柄的 canonical generation 20 COW 重建测试副本，原盘不变；原生文件系统检查为 clean。冷启动和帧率脚本现要求两次实际锁屏控件匹配才发解锁手势，并在失败后先尝试原生关机。新副本的正式 Counter 安装完成 generation 20→22，实际触控保存 0→1；Tiles 从 3 保存为 4、下一目标 15。DH3 与正常关机冷启动回读尚待完成，损坏的旧测试副本将在替代副本验证后删除。
+
+重建副本的 S5 冷启动读回已视觉核对：Counter 为 1，Tiles 为 4 且下一目标 15，DH3 恢复 `Test` / `Tower of the Final Watch`、金币 500、宝石 10、钥匙 9；移动与攻击效果在写入轮实际观察到，未声称击败敌人或保存战斗星标。原生 fsck 为 `FILESYSTEM CLEAN`，时钟 normal rate=1、无丢弃，parallel 无回退；证据为 `s5-ios6-clean-revalidation/` 与 `s5-ios6-clean-cold-readback/`，读回轮的正常关机正在完成。
+
+替代副本的 S5 写入与独立 Chrome 冷启动读回两轮均正常关机，完整验收为 `s5-ios6-clean-cold-readback/readback-acceptance.json`。确认关闭且无打开句柄后已删除损坏旧副本的 `chrome/`，日志、干净种子和回滚输入继续保留；删除前分配块合计 9,440,350,208 字节（非 APFS 物理释放量），清理回执为 `s6-ios6-post-jiggle-corrupt/retired-profile-cleanup.json`。随后开始 `native-lock-final` 同期三轮冷启动对照，生产构建哈希固定，单机运行。
+
+`native-lock-final` 同期冷启动的 N94 为 78,486 / 68,707 / 73,215 ms，中位数 73,215 ms；N90 为 76,054 / 72,883 / 70,879 ms，中位数 72,883 ms，N94 仍慢 332 ms，六轮均原生关机，未放行 iOS 9 或计为性能通过，汇总为 `s6-native-lock-final-cold-comparison.json`。下一候选仅将 parallel A5 的机器执行预算从 50,000 扩为 100,000 条指令，仍每 4,096 条进入维护安全点并响应跨核 kick，cooperative 与 N90 预算不变；不修改客体时钟或指令。回归和新同期测量继续。
+
+100,000 条预算候选的 `make app-check app ios-tests a64-parallel-tests` 全部通过，含 busy AP0 的 ARM/Thumb 解释器/JIT backdoor、MMIO 排队与 DMB 顺序检查，2/4/8 核同步测试 TLBI 2,000 轮 stale=0，三个 fuzz 种子无差异；原始日志为 `s6-a5-machine-100k-regression.log`。构建与脚本摘要冻结在 `s6-a5-machine-100k-environment.json`，正在重跑普通冷启动。
+
+100,000 条候选同期 N94 为 73,344 / 74,126 / 67,524 ms，中位数 73,344 ms；N90 为 73,918 / 72,232 / 68,249 ms，中位数 72,232 ms，仍慢 1,112 ms。六轮均原生关机；由于未显示收益，执行预算已回到经过前序完整验证的 50,000 条，未将该候选保留为优化。系统/游戏矩阵被性能门槛阻止，没有新建 cooperative 副本。下一候选在 FIFO 上合并 pending 批次的通知，并用消费后重新检查 WRITE + CAS 关闭竞争窗口；每个 MMIO 包、顺序、屏障与有界消费均保留。增加真实 Worker、仅靠通知推进的 4,096 包检查和消费时并发发布检查，已通过；完整回归继续。
+
+通知合并候选同期 N94 为 74,346 / 74,099 / 73,395 ms，中位数 74,099 ms；N90 为 77,115 / 73,413 / 65,191 ms，中位数 73,413 ms，仍慢 686 ms，六轮均正常关机，未放行后续矩阵；数据为 `s6-coalesced-wake-cold-comparison.json`。新增竞争测试和 `make app-check app ios-tests a64-parallel-tests` 全通过，保留有界 FIFO 的逐包执行和通知合并，尚未声称启动收益。下一候选只恢复 N94 独立 IOP 的常规 4,096 条量子，N90 的正常 1,024 条与等待宿主读盘时的 32 条限制不变；检验 NAND 工作是否受先前分配限制，保持时钟 normal rate=1。完整回归正在进行。
+
+IOP 常规预算候选的 `make app-check app ios-tests a64-parallel-tests` 通过，包含实际 A5 Worker 与独立 IOP 运行、顺序屏障和时钟检查，三组 fuzz 均无差异。构建和源码摘要冻结于 `s6-a5-iop-quantum-environment.json`，单机同期冷启动对照继续。公开 keys 的显式 CLI 覆盖也用真实 N94 10B329 IPSW 复测为 5/5，保留原 CLI 对其他匹配归档的显式参数能力。
+
+冷启动脚本与已通过 S5 的 `native-ui-probe` 手势存在采样差异：原脚本是 350 ms Down + 12 次 90 ms 移动，多个样本需二次滑动；探针采用 150 ms Down、约 16 ms 移动、100 ms 末端保持。现统一为探针的手势节奏，解锁移动 1,100 ms、关机移动 2,100 ms；每次解锁尝试分别保存控件截图和起止信息，避免覆盖第一次证据。此项单列为测量协议修正，未计为客体性能优化。原协议的四组实际 HTML 已随各自结果归档为 `measured-harness.html`。当前 N90 仍按已载入的旧协议完成三轮和原生关机，停止的只是等待中的 iOS 9 控制器，没有停止客体；下一完整对照使用新协议和固定构建。
+
+旧手势协议的 IOP 候选同期结果已达到数值门槛：N94 中位数 73,268 ms，N90 中位数 73,925 ms，N94 快 656 ms，六轮均正常关机；数据为 `s6-a5-iop-quantum-cold-comparison.json`。因统一输入节奏，未把该旧协议组作为最终交付结果，也未启动其 iOS 9 控制器；后续 `native-gesture` 组在同一客体构建上采用与原生探针一致的手势，独立验收，不把测量协议变化算作客体加速。
+
+统一原生手势后，N94 三轮 73,794 / 71,583 / 71,763 ms，中位数 71,763 ms；N90 三轮 70,030 / 67,892 / 71,767 ms，中位数 70,030 ms，N94 仍慢 1,733 ms。六个实际桌面截图均核对为白色 Dock、无编辑模式，正常 rate=1、无宿主时间丢弃，六轮原生关机；结果为 `s6-native-gesture-cold-comparison.json`。该启动预算仍未通过，未提交。后续逐台完成独立的 iOS 9 三轮与系统/游戏/内存数据，再据完整数据定位启动瓶颈；这不放宽最终提交要求。只替换等待中的预算控制器，没有停止客体。
+
+2026-11-29 用户明确接受 iPhone 4s iOS 6 中位数 71.76 秒、iPhone 4 70.03 秒这组结果，iOS 6 启动目标据此验收通过，不再要求继续压低到 N90 以下。接下来的重点是尽可能优化 iOS 9 启动与桌面滑动 FPS，随后提交。当前 13G37 三轮为 204,709 / 228,642 / 209,725 ms，中位数 209,725 ms，均原生关机、正常 rate=1 且无丢弃，三个实际白字桌面已核对。启动期主核 JIT 达到 160 MiB 预算，前两轮有 767 / 868 次淘汰，主核编译累计约 2.7 / 2.9 秒。采用同一关闭盘种子的 160 / 256 MiB 有界缓存对照，保持 32,768 热度阈值、同一手势和时钟，逐项报告启动、28 次实际翻页（8 次预热、20 次计量）、P95 和 RSS；该诊断尚未修改发布默认值。
+
+2026-11-29 的缓存对照保留了原始失败：160 MiB 在统一慢速协议下完成 28/28 原生页面终点，桌面匹配 207,981.595 ms，首次完整翻页 214,341.555 ms；8 次预热后的 20 个手势窗口共 35,217.745 ms、146 次真实 CLCD 更新，为 4.146 fps，帧间隔 P95 316.935 ms。每个计量窗口为 150 ms 初始接触、1,500 ms 移动和 100 ms 末端保持；4 秒最低终点等待、两次页面匹配和手势间停留在窗口之外。因此该数值仅称“手势窗口面板更新率”，不能当作完整动画段的呈现率。窗口后 Chrome 各进程 RSS 合计 1,435.5 MiB，含共享页，非私有内存或峰值。该轮实际第一页、第二页和结束主屏均核对，正常 rate=1、无暂停/丢弃并原生关机，COW 已清理。较大的 256 MiB 虽消除该次诊断的 JIT 淘汰，但单轮桌面为 215,102.505 ms，预热第 6 次手势没有返回第一页，未取得合格 FPS，不保留该候选。证据为 `s6-ios9-cache160-trial/reviewed.json`、`s6-ios9-cache256-trial/candidate-rejection.json`；失败候选也已原生关机后清理镜像。
+
+失败候选的独立 CPU 诊断不计性能样本。20.11 秒采样中 `postMessage` 自身约 1.07 秒，主要来自 CPU 下一轮调度，包含必要投递和随后因 generation 过期而失效的唤醒；不能把这 1.07 秒全部视为可消除开销。新的宿主调度候选只作用于 dedicated Worker 内的 A5 parallel：合并已经排队的即时唤醒；每次宿主任务最多执行 64 个普通 `run_cores` 片段，并在片段边界检查 1 ms 预算。每个片段仍调用 IOP/设备维护，遇到非零休眠、原生断电、停止请求或 vCPU 错误即退出，不调整客体时钟。cooperative、N90 和 Node 调度保持原路径。`cpu_worker_scheduler_test.html` 的 15 项实际 Worker 检查及 `make app-check app ios-tests` 通过，构建冻结于 `s6-a5-host-batch-environment.json`；原生性能和模式矩阵仍须以该构建完成后才能提交。
+
+后续排除轮进一步区分了输入与图形性能：原生 HID 管理器的最后 frame number、毫秒转秒时间戳和 liftoff 均与模拟设备一致；手工追加一次零接触扫描没有让先前忽略的手势执行。附加空扫描诊断 16 次、撤回后原模型 16 次均成功，故不据此增加硬件行为。自动化探针改用与正式控制台/冷启动相同的 `touch` 接触通道；新增测试用真实 `AppleMultitouch` 核对 down/move/up、固定接触身份和宿主鼠标移动/释放不会改写脚本手指，已接入 `ios-tests` 并通过。最终翻页协议在计量前检查 Dock 静稳，并记录最多三次原生页面校准尝试；正式 8 次预热加 20 次计量仍逐次校验，不在计量中重试。原先图标内部路径和冷输入失败轮均排除，保留完整原始日志，正常关机后从关闭的共同种子重建副本。不同路径或校准协议的 FPS 不直接相减声称收益。
+
+### 2026-11-29：最终发布构建的原生矩阵
+
+最终构建完成 N94 两版系统的 parallel/cooperative 和 N90 共五项原生检查。两种 A5 模式分别从关闭的共同盘种子启动，逐台测量；发布默认 parallel，cooperative 为诊断对照。所有计量窗口均为 normal、rate=1、无暂停、无宿主时间丢弃，parallel 无回退或 vCPU failure。下表的桌面耗时是各矩阵单轮的首次桌面匹配，不能替代正式控制台三轮的“首次触控响应”中位数。
+
+| 机器与系统 | 模式 | 单轮桌面匹配（秒） | 桌面手势窗口更新率（fps） | 桌面帧间隔 P95（ms） | DH3 60 秒更新率（fps） | 游戏帧间隔 P95（ms） | Chrome RSS 合计：系统／游戏入口／游戏结束（MiB） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| N94 iOS 6.1.3 | parallel | 72.310 | 22.369 | 65.690 | 12.016 | 115.910 | 1644.94／1780.72／1609.80 |
+| N94 iOS 6.1.3 | cooperative | 84.964 | 26.689 | 50.335 | 11.966 | 101.290 | 2015.50／1607.61／1415.94 |
+| N94 iOS 9.3.6 | parallel | 189.538 | 3.486 | 333.105 | 12.265 | 116.795 | 1877.81／2218.05／2030.19 |
+| N94 iOS 9.3.6 | cooperative | 327.021 | 4.053 | 315.800 | 11.799 | 166.005 | 1704.84／1697.02／1591.81 |
+| N90 iOS 6.1.3 | 单核 | 66.521 | 27.335 | 35.535 | 未测量 | 未测量 | 2225.31／—／— |
+
+每项桌面均逐次核对 8 次预热和 20 次计量的全部 28 个原生页面终点。输入沿图标行间 y=575，使用正式触控接触通道；iOS 6/N90 移动 800 ms，iOS 9 移动 1500 ms，另有 150 ms 初始接触与 100 ms 末端保持。终点等待、像素匹配和手势间停留均不计入手势窗口，故这些值是该窗口的实际 CLCD 更新率，不是仅动画段的 FPS；不同系统动作时长不同，也不据此作跨系统性能结论。iOS 9 parallel 的 3.486 fps 仍明显偏低，当前结果没有证明桌面 FPS 改善。游戏均为实际 `Test` 男性 Warlord、`Tower of the Final Watch` 入口、V-stick 教程、500 金币／10 宝石／9 钥匙／0 星标场景；每项至少 60 秒无宿主输入，起止画面均核对。单轮游戏差异不构成 parallel 优势的统计结论。
+
+RSS 在计量窗口外采集，为 Chrome 各进程 RSS 相加，包含共享页，不能当作私有内存或峰值。原生 ES1 的 matrix/light/arrays/VBO/texture/pixels、ES2 呈现和触控变色在四项 N94 中均通过；两项 iOS 9 的公共 v6.3 应用均读到 WWAN、`pdp_ip0` 已启用，并通过 HTTP 200／577 字节和 HTTPS 200／68 字节的预期内容，收发计数随请求增加。N90 读回 Counter=1，ES2 实际触控由绿变蓝。所有结束主屏的 Dock 标签均为白字，无图标编辑状态。
+
+五项均在原生滑动关机后销毁 VM，两个 cooperative 临时 COW 副本确认无打开句柄后删除，原始种子保留。控制器收尾曾把 N90 的 cooperative 标记误归入临时副本清理；保护断言在删除前阻止了该分支，N90 原盘保留。修正清理条件后独立核对全部验收、关机、源码摘要和清理回执，未改写原始错误日志，也没有重跑或替换计量窗口。证据为本机 `build/iphone4s/s6-final-{ios6-parallel,ios6-cooperative,ios9-parallel,ios9-cooperative,n90-system}/accepted.json` 及 `s6-final-matrix-acceptance.json`。
+
+### 最终 iOS 9 正式控制台三轮冷启动
+
+在与旧 `native-gesture` 组相同的正式控制台、原生解锁与首次桌面触控响应协议下，最终发布构建取得以下结果。均从持久盘冷启动，不恢复 RAM，每轮之间原生关机。
+
+| 构建组 | 第一轮（秒） | 第二轮（秒） | 第三轮（秒） | 中位数（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| 宿主调度优化前 | 204.709 | 228.642 | 209.725 | 209.725 |
+| 最终发布构建 | 258.691 | 200.398 | 174.215 | 200.398 |
+
+本次中位数减少 9.327 秒（4.447%），但最终组第一轮较慢，样本跨度较大；这仅描述两组各三轮的观察值，不证明稳定的提升幅度。三个实际桌面均逐张核对白色 Dock、无黑色标签矩形、无图标编辑状态；全部采样为 normal rate=1、无暂停／宿主时间丢弃、parallel 无回退或错误，三轮均经过原生 PMU 断电后关闭 NAND，最终浏览器盘无打开句柄。未以旧路径 FPS 与最终路径相减声称桌面优化收益。
+
+最终保留 160 MiB JIT 缓存、32,768 热度阈值、A5 主核 50,000 条预算与 IOP 常规 4,096 条量子；没有保留未显示收益的 256 MiB 缓存和 100,000 条主核预算。保留的改动包括有界 MMIO FIFO 与通知合并、A5 Worker 即时唤醒合并及有界宿主片段、统一跨核时钟、并行显示私有 staging 和 128 帧 PCM 合包，均保持每个设备请求、屏障、DMA 与中断的原有完成条件。
+
+验证包括 `make app-check app ios-tests`、`a64-parallel-tests`、GLES 回归、15 项真实 Worker 调度检查，以及三份真实 IPSW 的 5/5 解密和浏览器四步向导。原生最终矩阵在这些源码与构建摘要固定后完成；最后只补充文档与验收记录。证据为本机 `s6-ios9-production-final-cold/{profile.json,visual-desktop-review.json,three-native-cold-cycles-controller.json}` 与 `s6-final-acceptance.json`，均位于 `build/iphone4s/`；原始固件、canonical 盘和当前可复测盘保留，已结束的 cooperative、缓存诊断及损坏旧测试副本按各自原生关机／无句柄回执清理。

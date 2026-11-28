@@ -121,6 +121,7 @@ export function A64CPU(bus, wm, stop_idling)
 
     /** cores in vCPU workers: P8.2 */
     this.parallel = null;
+    this.parallel_clock_started = false;
     this.parallel_fallback = "";
     // extended RAM (configure_extended_memory)
     this.extended_pages = 0;
@@ -886,9 +887,10 @@ A64CPU.prototype.run_machine_core = function()
     try
     {
         const iop = this.devices.apple_iop;
-        // A runnable IOP gets a turn every AP slice. Shorter normal-clock
-        // turns keep its timer polling from dominating the application core.
-        const iop_busy = iop?.run(this.clock.mode === "normal" ? 1024 : 4096);
+        // A runnable IOP gets a turn every AP slice. Keep N90's short normal
+        // turns; the independent A5 flash processor gets its ordinary quantum.
+        // AppleIOP.run already bounds polling while a host read is pending.
+        const iop_busy = iop?.run(this.clock.mode === "normal" && !iop.a5 ? 1024 : 4096);
         this.devices.apple_amc?.poll();
         this.devices.apple_i2s0?.poll();
         this.devices.apple_i2s1?.poll();
@@ -925,6 +927,8 @@ A64CPU.prototype.run_machine_core = function()
 A64CPU.prototype.start_parallel = async function(options)
 {
     dbg_assert(this.cores > 1);
+    this.clock.shared_host_time = true;
+    this.parallel_clock_started = false;
     this.parallel = new ParallelMachine(this, options);
     await this.parallel.start();
 };
@@ -935,6 +939,13 @@ A64CPU.prototype.run_parallel = function()
     const machine = this.parallel, exports = this.wm.exports;
     // (a failed vCPU stops the machine: v86.prototype.do_tick)
     if(machine.check_failure()) return 0;
+    if(!this.parallel_clock_started)
+    {
+        // Worker construction can take place while the machine is paused.
+        // Rebase its shared epoch after the first actual run resumes time.
+        machine.sync_clock();
+        this.parallel_clock_started = true;
+    }
     machine.service();
     if(machine.pending_reset)
     {
@@ -1695,7 +1706,8 @@ A64CPU.prototype.get_diagnostics = function(include_steps = false)
         "active_core": exports["a64_current_core"](),
         "parallel": this.parallel ? Object.assign(this.parallel.status(), { "machine_core": {
             "tlbi_posted": exports["a64_tlb_ring_stat"](0), "dsb_waits": exports["a64_tlb_ring_stat"](1),
-            "tlbi_taken": exports["a64_tlb_ring_stat"](2), "kicked": exports["a64_kicked"]() } }) : null,
+            "tlbi_taken": exports["a64_tlb_ring_stat"](2),
+            "kicked": exports["a64_kicked"]() } }) : null,
         "execution": { "mode": this.parallel ? "parallel" : "cooperative", "fallback": this.parallel_fallback || null },
         "cores": cores,
         "pc": this.read_pc(),

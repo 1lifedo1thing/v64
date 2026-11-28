@@ -78,7 +78,18 @@ v86.prototype.do_tick = function()
     }
 
     this.idle = false;
-    const t = this.cpu.clock.to_host_ms(this.cpu.run_cores());
+    const batched = this.tick_channel && this.cpu.parallel && this.cpu.devices.apple_a5_smp;
+    const deadline = batched ? performance.now() + 1 : 0;
+    let t = this.cpu.clock.to_host_ms(this.cpu.run_cores());
+    // An AP1 kick can end a machine slice after very little work. Serve a
+    // bounded group before posting another host task, polling the IOP and
+    // devices on every ordinary run_cores call. Never batch across a sleep,
+    // shutdown or failure; check the 1 ms host budget at slice boundaries.
+    for(let turns = 1; batched && t === 0 && turns < 64 && performance.now() < deadline &&
+        !this.stopping && !this.cpu.parallel.failure && !this.cpu.powered_off(); turns++)
+    {
+        t = this.cpu.clock.to_host_ms(this.cpu.run_cores());
+    }
 
     const failure = this.cpu.parallel?.failure;
     if(failure)
@@ -189,11 +200,43 @@ else if(typeof window === "undefined" && typeof MessageChannel !== "undefined")
     // input/GPU replies without a second worker and without timer clamping.
     v86.prototype.register_yield = function()
     {
+        this.tick_message_pending = false;
+        /** @type {?number} */
+        this.tick_message_tick = null;
         this.tick_channel = new globalThis.MessageChannel();
-        this.tick_channel.port1.onmessage = e => this.yield_callback(e.data);
+        this.tick_channel.port1.onmessage = e => {
+            if(e.data !== null) { this.yield_callback(e.data); return; }
+            this.tick_message_pending = false;
+            const tick = this.tick_message_tick;
+            this.tick_message_tick = null;
+            if(tick !== null) this.yield_callback(tick);
+        };
     };
     v86.prototype.yield = function(t, tick)
     {
+        if(this.cpu.parallel && this.cpu.devices.apple_a5_smp)
+        {
+            // AP1 may wake an already queued immediate turn repeatedly.
+            // Keep one task and its newest generation; still yield to input
+            // and GPU replies after every actual machine turn.
+            clearTimeout(this.tick_timeout);
+            if(t < 1)
+            {
+                this.tick_message_tick = tick;
+                if(!this.tick_message_pending)
+                {
+                    this.tick_message_pending = true;
+                    this.tick_channel.port2.postMessage(null);
+                }
+            }
+            else
+            {
+                // A later deadline invalidates an earlier queued message.
+                this.tick_message_tick = null;
+                this.tick_timeout = setTimeout(() => this.yield_callback(tick), t);
+            }
+            return;
+        }
         if(t < 1) this.tick_channel.port2.postMessage(tick);
         else this.tick_timeout = setTimeout(() => this.yield_callback(tick), t);
     };

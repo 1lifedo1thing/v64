@@ -73,7 +73,7 @@ fn live() -> *mut u8 { (crate::state_block::state_base() as usize + STATE_START)
 
 pub fn has_iop_context() -> bool {
     (cpu::cortex_a8() && core_count() == 1 || cpu::cortex_a9() && core_count() == 2)
-        && !crate::parallel::active()
+        && !crate::parallel::is_worker()
 }
 
 #[inline(always)]
@@ -118,8 +118,13 @@ pub fn field<T>(core: usize, pointer: *mut T) -> *mut T {
         pointer
     }
     else {
-        // (the other cores' state is in other instances with cores in workers)
-        debug_assert!(!crate::parallel::active());
+        // AP workers use fixed 4 KiB state slots (parallel/relocate.js).
+        // AP0 and the IOP still time-share the machine instance's live block.
+        if crate::parallel::active() && core < core_count()
+            && !(current_core() == IOP_CONTEXT && core == unsafe { IOP_RETURN_CORE })
+        {
+            return (core * 4096 + pointer as usize - crate::state_block::state_base() as usize) as *mut T;
+        }
         let offset = pointer as usize - crate::state_block::state_base() as usize - STATE_START;
         debug_assert!(offset + core::mem::size_of::<T>() <= STATE_BYTES);
         unsafe { saved(core).add(offset).cast::<T>() }
@@ -467,8 +472,9 @@ pub fn a32_release_secondary(core: u32, entry: u32, context: u32) -> bool {
 pub fn a32_power_off_secondary(core: u32) {
     let core = core as usize;
     if cpu::cortex_a9() && core != 0 && core < core_count() {
-        unsafe { *field(core, waiting) = 3 };
+        unsafe { crate::parallel::word_store(field(core, waiting), 3) };
         psci::set_power(core, psci::OFF);
+        unsafe { crate::parallel::kick(core) };
     }
 }
 
@@ -476,7 +482,7 @@ pub fn a32_wake_secondary(core: usize) {
     // PMGR deep idle leaves the secondary powered off with a WFI marker.
     // A routed interrupt restarts it at the reset alias; a parked core waits
     // for a new explicit PMGR release.
-    if core != 0 && psci::power(core) == psci::OFF && unsafe { *field(core, waiting) == 1 } {
+    if core != 0 && psci::power(core) == psci::OFF && unsafe { crate::parallel::word_load(field(core, waiting)) == 1 } {
         psci::queue_start(core, 0, 0);
     }
 }
@@ -725,8 +731,13 @@ pub fn a64_run_slice(_now: f64) -> f64 {
                 return 0.0;
             }
         }
-        // (with cores in workers the machine's loop serves their requests between slices)
-        if !ran || executed >= SLICE || crate::parallel::active() && executed >= 4 * QUANTUM {
+        // Worker requests already kick AP0 out of its run, and each QUANTUM
+        // polls maintenance. Let A5 use the ordinary machine budget between
+        // kicks: its independent IOP and devices otherwise get polled three
+        // times as often for the same application-core work.
+        if !ran || executed >= SLICE
+            || crate::parallel::active() && !cpu::cortex_a9() && executed >= 4 * QUANTUM
+        {
             break;
         }
     }

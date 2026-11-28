@@ -135,6 +135,33 @@ assert.equal(touch.get_state()[11][0].length, 80);
 touch.reset(); assert.equal(touch.frames.length, 0); assert.equal(touch.contacts.size, 0);
 console.log("PASS: N1 down/move/up frames, two contacts, clipping, CRC, retry, queued IRQs and partial-frame snapshots");
 
+// A wake reload starts a fresh firmware session, without a former contact
+// or cached response even when the driver reuses sequence one.
+for(const family of [0x55,0x56])
+{
+    const device = new AppleMultitouch(undefined, undefined, undefined, family);
+    transact(packet,device); transact([0x1F,1],device);
+    device.set_contacts([[2,160,240]],180);
+    transact(frame_request(1),device); transact(frame_request(1,59),device);
+    device.set_contacts([[2,320,480]],190);
+    assert.ok(device.last_frame && device.frames.length);
+    transact([0x19,0xC1],device);
+    assert.equal(device.running,false); assert.equal(device.loaded,false);
+    assert.equal(device.frames.length,0); assert.equal(device.contacts.size,0);
+    assert.equal(device.last_frame,null); assert.equal(device.last_sequence,0);
+    device.click([true,false,false]);
+    assert.equal(device.frames.length,0,"bootloader input cannot become stale firmware input");
+    const saved = device.get_state(); device.reset(); device.set_state(saved);
+    transact([0x1F,1],device);
+    assert.equal(device.running,false,"wake still requires a valid firmware upload");
+    transact(packet,device); transact([0x1F,1],device);
+    device.set_contacts([[2,320,480]],200);
+    const reply = transact(frame_request(1,59),device);
+    assert.equal(reply[5+25],3,"a reused sequence begins a new contact after reload");
+    assert.equal(device.frames.length,0);
+}
+console.log("PASS: N1F55/N1F56 wake reload resets old contacts, queued frames and replay state");
+
 const enabled = [];
 const input = new AppleMultitouch(() => {}, ready => enabled.push(ready), () => 123456);
 input.loaded = true;

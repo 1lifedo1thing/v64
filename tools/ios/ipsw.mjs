@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-// An iPhone IPSW's images, decrypted with the user's key file
-// (docs/plan/iphone4-plan.md S0; src/ios/ipsw.js). The key file comes from
-// --keys or IPHONE4_KEYS (build/ios/keys/, never committed).
+// An iPhone IPSW's images, decrypted with bundled public firmware keys.
+// --keys or IPHONE4_KEYS can optionally supply an override.
 //
 //   node tools/ios/ipsw.mjs info <ipsw>
 //   node tools/ios/ipsw.mjs manifest <ipsw> [--keys <file>]
-//   node tools/ios/ipsw.mjs prepare <ipsw> <boot-media.img> --keys <file>
+//   node tools/ios/ipsw.mjs prepare <ipsw> <boot-media.img> [--keys <file>]
 //   node tools/ios/ipsw.mjs sha1 <ipsw>
 //   node tools/ios/ipsw.mjs check <ipsw> [--keys <file>]
 //   node tools/ios/ipsw.mjs extract <ipsw> <dir> [--keys <file>] [--no-rootfs]
@@ -65,9 +64,11 @@ if(command === "info")
     process.exit(0);
 }
 
-if(!keys_file) throw new Error("no key file: --keys <file> or IPHONE4_KEYS");
-const key_source = fs.readFileSync(keys_file, "utf8");
-const keys = keys_parse(key_source);
+const key_source = keys_file ? fs.readFileSync(keys_file, "utf8") : undefined;
+// Built-ins require an exact supported restore; an explicit key file keeps
+// the CLI's existing ability to inspect other matching firmware archives.
+const selected = keys_file ? undefined : select_ipsw_restore(ipsw).profile;
+const keys = keys_parse(key_source, selected);
 if(keys.build !== ipsw.build || !ipsw.product_types.includes(keys.device))
 {
     throw new Error(`the key file is for ${keys.device} ${keys.build}, the IPSW is ${ipsw.product_types.join(", ")} ${ipsw.build}`);

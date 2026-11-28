@@ -181,8 +181,8 @@ CORE_FILES=cjs.js const.js io.js machine_clock.js machine_options.js main.js lib
 	   virtio_devices.js \
 	   bus.js log.js cpu.js \
 	   elf.js kernel.js extended_memory.js \
-	   parallel/relocate.js parallel/control.js parallel/machine.js \
-	   ios/boot_media.js ios/catalog.js \
+	   parallel/relocate.js parallel/control.js parallel/posted_fifo.js parallel/machine.js \
+	   ios/boot_media.js ios/catalog.js ios/firmware_keys.js \
 	   ios/crypto.js ios/lzss.js ios/nand_boot.js ios/sparse_nand.js ios/guest_load.js ios/install_target.js ios/n94_trust.js ios/install_trust.js ios/install_protocol.js ios/install_service.js ios/runtime_trust.js ios/install_api.js apple/a5_smp.js apple/ae2.js apple/n94_boot.js apple/pl310.js apple/amc.js apple/amc_codec.js apple/audio_decode.js apple/audio.js apple/boot.js apple/n90_compat.js apple/bootlogo.js apple/cdma.js apple/uid.js apple/clcd.js apple/dart.js apple/devicetree.js apple/dwi.js apple/h2fmi.js apple/i2c.js apple/iop.js apple/macho.js apple/multitouch.js apple/nand.js apple/nand_geometry.js apple/ppn_geometry.js apple/s5l8930.js apple/sensors.js apple/spi.js apple/timer.js apple/uart.js apple/vic.js \
 	   apple/bcm_wlan.js apple/n90_sdio.js apple/n94_wlan.js apple/cellular_ipv4.js apple/cellular_sim.js apple/n90_baseband.js apple/n90_mux.js apple/n94_usb_host.js \
 	   apple/n94_baseband.js apple/n94_dload.js apple/n94_sahara.js apple/n94_qmi.js usb/usb.js usb/usb_device.js usb/ehci.js \
@@ -986,7 +986,7 @@ node_modules/.bin/esbuild node_modules/.bin/tsc: package.json package-lock.json
 	touch node_modules/.bin/esbuild node_modules/.bin/tsc
 
 .PHONY: app app-check
-app: build/v86_app.js build/android-import-worker.js build/ios-import-worker.js build/ios-install-worker.js build/symbian-import-worker.js build/libv86.mjs build/cpu-worker.js build/vcpu-worker.js ios-install-assets ios-graphics-assets ios-graphics-assets-n94
+app: build/v86_app.js build/android-import-worker.js build/ios-import-worker.js build/ios-install-worker.js build/symbian-import-worker.js build/libv86.mjs build/cpu-worker.js build/vcpu-worker.js build/v86-arm64-parallel.wasm ios-install-assets ios-graphics-assets ios-graphics-assets-n94
 
 build/v86_app.js: $(APP_FILES) node_modules/.bin/esbuild
 	mkdir -p build
@@ -1098,6 +1098,7 @@ app-tests: app-shared-tests app-check app build/v86.wasm build/v86-debug.wasm bu
 	node tests/android/make_package.mjs
 	for part in freedos linux arm64 dialog uefi secure_boot android android_gsi android_emulator ios_dialog; do node tests/app/browser_runner.mjs tests/app/wizard_test.html part=$$part || exit 1; done
 	node tests/app/browser_runner.mjs tests/ios/worker_panel_test.html
+	node tests/app/browser_runner.mjs tests/app/cpu_worker_scheduler_test.html isolated=1
 	node tests/ios/make-install-fixture.mjs
 	node tests/app/browser_runner.mjs tests/app/ios_install_test.html
 	node tests/app/browser_runner.mjs tests/app/wizard_test.html part=service service=1
@@ -2190,8 +2191,12 @@ sse-fault-tests: build/libv86.mjs build/jit-capacity.bin build/v86.wasm build/v8
 ios-a5-smp-test: build/v86-arm64.wasm
 	node tests/ios/a5-smp.mjs
 
-ios-tests:
+ios-tests: build/v86-arm64.wasm build/v86-arm64-parallel.wasm
+	node tests/parallel/posted-fifo.mjs
+	node tests/ios/native-ui-probe.mjs
 	node tests/ios/scanout.mjs
+	node tests/ios/a5-smp.mjs
+	node tests/ios/parallel-backdoor.mjs
 	node tests/ios/guest-texture.mjs
 	node --test tests/ios/graphics-assets.mjs
 	node --test tests/ios/ipa.mjs
@@ -2252,6 +2257,7 @@ gles-tests: build/v86-gles.js build/glslang.wasm
 	node tests/gles/shadow3.mjs
 	node tests/gles/shadow31.mjs
 	node tests/gles/batch.mjs
+	node tests/gles/finish.mjs
 	node tests/gles/snapshot.mjs
 	node tests/gles/shader_corpus.mjs
 	node tests/symbian/syborg_graphics.mjs

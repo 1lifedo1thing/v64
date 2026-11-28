@@ -248,6 +248,34 @@ const check = (value, message) => { if(!value) throw new Error(message); checks.
         check(bgra.every((v, i) => v === bytes[(i & ~3) + [2, 1, 0, 3][i & 3]]), "BGRA color-buffer reads preserve every pixel and alpha");
         check(await read_color_buffer(50, 4, 4, 0x1908, 0x8363) === null, "unsupported color-buffer packing fails explicitly");
         check((await read_color_buffer(50, 4, 4)).every((v, i) => v === bytes[i]), "BGRA packing leaves GPU storage unchanged");
+
+        // Native font coverage is not an opaque black fallback texture.
+        const glyph = Uint8Array.of(255,0, 255,128, 255,255, 17,33, 63,95, 127,191);
+        record(GLES.COLOR_BUFFER_CREATE, 51, 3, 2, 0x190A);
+        writer.command(GLES.COLOR_BUFFER_UPDATE, [51,0,0,3,2,0x190A,0x1401,glyph.length], glyph);
+        const glyphRgba = await read_color_buffer(51,3,2);
+        check(glyphRgba.every((v,i) => v === glyph[(i >> 2)*2 + ((i & 3) === 3 ? 1 : 0)]),
+            "LA88 IOSurface upload preserves luminance, transparent holes and partial coverage");
+        check((await read_color_buffer(51,3,2,0x190A)).every((v,i)=>v===glyph[i]),
+            "LA88 native readback preserves both channels and odd-width row order");
+        gl("glUseProgram", program);
+        gl("glUniform1f",1,1);
+        gl("glBindTexture",0x0DE1,23);
+        record(GLES.COLOR_BUFFER_BIND,1,51,1);
+        gl("glTexParameteri",0x0DE1,0x2801,0x2600);
+        gl("glTexParameteri",0x0DE1,0x2800,0x2600);
+        gl("glTexParameteri",0x0DE1,0x2802,0x812F);
+        gl("glTexParameteri",0x0DE1,0x2803,0x812F);
+        gl("glDrawArrays",6,0,4);
+        const glyphDraw = await read_pixels(0,0,W,W);
+        check(near(pixel(glyphDraw,W,0,0),[255,255,255,0]) &&
+            near(pixel(glyphDraw,W,4,0),[255,255,255,128]) &&
+            near(pixel(glyphDraw,W,7,0),[255,255,255,255]),
+            "an IOSurface glyph texture samples white with zero, partial and full coverage");
+        gl("glDeleteTextures",1,new Uint8Array(new Uint32Array([23]).buffer));
+        gl("glBindTexture",0x0DE1,20);
+        gl("glUniform1f",1,0);
+        record(GLES.COLOR_BUFFER_DESTROY,51);
         for(const flip of [0, 1])
         {
             const id = request++;

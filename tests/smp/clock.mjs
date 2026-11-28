@@ -93,6 +93,21 @@ test("normal clock is monotonic, does not advance on equal reads and bounds host
     });
 });
 
+test("parallel time retains intervals observed by another running worker, but excludes a machine pause", () => {
+    let host = 0;
+    const clock = new MachineClock({ now: () => host, max_host_delta_ms: 1000 });
+    clock.shared_host_time = true;
+    host = 5000;
+    assert.equal(clock.now(), 5000);
+    assert.equal(clock.get_diagnostics().discarded_host_ms, 0);
+    clock.pause();
+    host += 9000;
+    assert.equal(clock.now(), 5000);
+    clock.resume();
+    host += 3000;
+    assert.equal(clock.now(), 8000);
+});
+
 test("pause freezes monotonic time and RTC epoch, resume excludes paused host time", () => {
     let host = 0;
     const clock = new MachineClock({ now: () => host, wall_epoch_ms: 10000 });

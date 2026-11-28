@@ -4,7 +4,9 @@
 //! variable of an `OpTypeSampledImage` (or an array of them) becomes a
 //! variable of the image, and a new one of the sampler, bound at the same
 //! set with the binding `SAMPLER_BINDING + binding`; each load of it loads
-//! both and makes the sampled image of them.
+//! both and makes the sampled image of them. Function parameters and their
+//! call arguments carry both pointers too, including array elements and
+//! parameters forwarded to another helper.
 
 use alloc::vec::Vec;
 use alloc::collections::BTreeMap;
@@ -18,7 +20,10 @@ const OP_TYPE_SAMPLED_IMAGE: u32 = 27;
 const OP_TYPE_ARRAY: u32 = 28;
 const OP_TYPE_RUNTIME_ARRAY: u32 = 29;
 const OP_TYPE_POINTER: u32 = 32;
+const OP_TYPE_FUNCTION: u32 = 33;
 const OP_FUNCTION: u32 = 54;
+const OP_FUNCTION_PARAMETER: u32 = 55;
+const OP_FUNCTION_CALL: u32 = 57;
 const OP_VARIABLE: u32 = 59;
 const OP_LOAD: u32 = 61;
 const OP_ACCESS_CHAIN: u32 = 65;
@@ -103,7 +108,7 @@ pub fn split(words: &[u32]) -> Vec<u32> {
             }
         }
     }
-    if variables.is_empty() {
+    if variables.is_empty() && !instructions.iter().any(|i| op(i) == OP_FUNCTION_PARAMETER && pointers.contains_key(&i[1])) {
         return words.to_vec();
     }
 
@@ -123,8 +128,8 @@ pub fn split(words: &[u32]) -> Vec<u32> {
     // per image type: a pointer to it; per array: arrays of images and samplers, pointers to them
     let mut pointer_to_image = BTreeMap::new();
     let mut array_types = BTreeMap::new(); // (image, length) -> (pointer to image array, pointer to sampler array)
-    let mut new_variables = BTreeMap::new(); // combined variable -> (new type, sampler variable, sampler variable's type)
-    for (&variable, &pointee) in &variables {
+    let mut pointer_types = BTreeMap::new(); // combined pointer type -> (image pointer, sampler pointer)
+    for (&pointer, &pointee) in &pointers {
         let (image, length) = match pointee {
             Pointee::One { image } => (image, None),
             Pointee::Array { image, length } => (image, Some(length)),
@@ -135,7 +140,7 @@ pub fn split(words: &[u32]) -> Vec<u32> {
             id
         });
         match length {
-            None => { new_variables.insert(variable, (image_pointer, fresh(), pointer_to_sampler)); }
+            None => { pointer_types.insert(pointer, (image_pointer, pointer_to_sampler)); }
             Some(length) => {
                 let key = (image, length.unwrap_or(0));
                 let (image_array_pointer, sampler_array_pointer) = *array_types.entry(key).or_insert_with(|| {
@@ -155,8 +160,31 @@ pub fn split(words: &[u32]) -> Vec<u32> {
                     types.push(instruction(OP_TYPE_POINTER, &[b, UNIFORM_CONSTANT, sampler_array]));
                     (a, b)
                 });
-                new_variables.insert(variable, (image_array_pointer, fresh(), sampler_array_pointer));
+                pointer_types.insert(pointer, (image_array_pointer, sampler_array_pointer));
             }
+        }
+    }
+    let mut new_variables = BTreeMap::new(); // combined variable -> (new type, sampler variable, sampler variable's type)
+    let mut parameters = BTreeMap::new(); // combined parameter -> the same pair, local to its function
+    let mut function_types = BTreeMap::new();
+    for i in &instructions {
+        match op(i) {
+            OP_VARIABLE | OP_FUNCTION_PARAMETER => {
+                if let Some(&(image_pointer, sampler_pointer)) = pointer_types.get(&i[1]) {
+                    let pair = (image_pointer, fresh(), sampler_pointer);
+                    if op(i) == OP_VARIABLE && i[3] == UNIFORM_CONSTANT { new_variables.insert(i[2], pair); }
+                    else if op(i) == OP_FUNCTION_PARAMETER { parameters.insert(i[2], pair); }
+                }
+            }
+            OP_TYPE_FUNCTION if i[3..].iter().any(|t| pointer_types.contains_key(t)) => {
+                let mut operands = i[1..3].to_vec();
+                for ty in &i[3..] {
+                    if let Some(&(image, sampler)) = pointer_types.get(ty) { operands.extend([image, sampler]); }
+                    else { operands.push(*ty); }
+                }
+                function_types.insert(i[1], instruction(OP_TYPE_FUNCTION, &operands));
+            }
+            _ => {}
         }
     }
     // decorations of the samplers: the variable's set, its binding + SAMPLER_BINDING
@@ -191,6 +219,8 @@ pub fn split(words: &[u32]) -> Vec<u32> {
         }
         if !typed && o == OP_FUNCTION {
             for t in &types { out.extend_from_slice(t); }
+            // Signatures must follow the new pointer types they refer to.
+            for t in function_types.values() { out.extend_from_slice(t); }
             for (&variable, &(image_type, sampler_variable, sampler_type)) in &new_variables {
                 out.extend(instruction(OP_VARIABLE, &[image_type, variable, UNIFORM_CONSTANT]));
                 out.extend(instruction(OP_VARIABLE, &[sampler_type, sampler_variable, UNIFORM_CONSTANT]));
@@ -213,12 +243,27 @@ pub fn split(words: &[u32]) -> Vec<u32> {
             }
             // (made again before the first function)
             OP_VARIABLE if new_variables.contains_key(&i[2]) => {}
-            OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN if new_variables.contains_key(&i[3]) => {
-                let (_, sampler_variable, _) = new_variables[&i[3]];
-                let image = match variables[&i[3]] { Pointee::Array { image, .. } | Pointee::One { image } => image };
+            OP_TYPE_FUNCTION if function_types.contains_key(&i[1]) => {}
+            OP_FUNCTION_PARAMETER if parameters.contains_key(&i[2]) => {
+                let (image_pointer, sampler_parameter, sampler_pointer) = parameters[&i[2]];
+                out.extend(instruction(OP_FUNCTION_PARAMETER, &[image_pointer, i[2]]));
+                out.extend(instruction(OP_FUNCTION_PARAMETER, &[sampler_pointer, sampler_parameter]));
+            }
+            OP_FUNCTION_CALL => {
+                let mut operands = i[1..4].to_vec();
+                for argument in &i[4..] {
+                    operands.push(*argument);
+                    if let Some(&(_, twin, _)) = new_variables.get(argument).or_else(|| parameters.get(argument)) { operands.push(twin); }
+                    else if let Some(&twin) = chains.get(argument) { operands.push(twin); }
+                }
+                out.extend(instruction(o, &operands));
+            }
+            OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN if new_variables.contains_key(&i[3]) || parameters.contains_key(&i[3]) => {
+                let (_, sampler_variable, _) = *new_variables.get(&i[3]).or_else(|| parameters.get(&i[3])).unwrap();
+                let image_pointer = pointer_types[&i[1]].0;
                 let twin = fresh();
                 let mut operands = i[1..].to_vec();
-                operands[0] = pointer_to_image[&image];
+                operands[0] = image_pointer;
                 out.extend(instruction(o, &operands));
                 operands[0] = pointer_to_sampler;
                 operands[1] = twin;
@@ -226,9 +271,9 @@ pub fn split(words: &[u32]) -> Vec<u32> {
                 out.extend(instruction(o, &operands));
                 chains.insert(i[2], twin);
             }
-            OP_LOAD if sampled.contains_key(&i[1]) && (new_variables.contains_key(&i[3]) || chains.contains_key(&i[3])) => {
+            OP_LOAD if sampled.contains_key(&i[1]) && (new_variables.contains_key(&i[3]) || parameters.contains_key(&i[3]) || chains.contains_key(&i[3])) => {
                 let image = sampled[&i[1]];
-                let sampler_pointer = match new_variables.get(&i[3]) { Some(&(_, v, _)) => v, None => chains[&i[3]] };
+                let sampler_pointer = match new_variables.get(&i[3]).or_else(|| parameters.get(&i[3])) { Some(&(_, v, _)) => v, None => chains[&i[3]] };
                 let (loaded_image, loaded_sampler) = (fresh(), fresh());
                 out.extend(instruction(OP_LOAD, &[image, loaded_image, i[3]]));
                 out.extend(instruction(OP_LOAD, &[sampler, loaded_sampler, sampler_pointer]));

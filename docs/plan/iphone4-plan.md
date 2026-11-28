@@ -378,7 +378,7 @@ SGX 的内核驱动保持加载，但没有硬件：它的 MMIO 读回“空闲�
 开机时由 v86 从磁盘中读出内核与设备树。固件目录位于 `src/ios/catalog.js`，导入由 `src/app/ios_import.js` 和 `src/app/ios_import_worker.js` 处理。
 
 **入口。** 新建向导的 **Source** 页在 Android 镜像包下方直接显示 **iPhone 4 (GSM) · iOS 6.1.3 (.ipsw)**，
-并标注 **Experimental**。选中后由用户提供固件与密钥，浏览器在本地处理。
+并标注 **Experimental**。选中后由用户提供固件，浏览器用内置的公开固件 keys 在本地处理。
 
 **新建向导**（选择 iPhone 来源后进入专用流程）：
 
@@ -386,15 +386,10 @@ SGX 的内核驱动保持加载，但没有硬件：它的 MMIO 读回“空闲�
    把自己的 IPSW 拖进向导或选择文件，页面在本地读取和验证。
    - 读出 `BuildManifest.plist`/`Restore.plist`，检查机型与版本和所选的一致；
    - 与目录中的哈希比对。
-2. **Keys。** 从向导打开 The Apple Wiki 对应版本的页面，点击 **JSON** 一行的 **Keys**，保存并选择该文件即可自动验证。
-   也可粘贴完整 JSON 后点击验证。原有 `v86-ios-keys` 格式仍可使用，见“复核结论”的“固件与密钥”。
-   - 页面立即试解密逐项验证：内核缓存解开后应是 `complzss` 头，设备树能解析，恢复 ramdisk 在 0x400 处是 HFS+
-     卷头，根文件系统有 `encrcdsa` 头、解出的末尾是 UDIF 的 `koly` 尾；
-   - 哪一项不对就标在哪一项上；
-   - 密钥不保存：组装完成后不再需要。
-3. **Name。** 设置机器名称和备注。
-4. **NAND。** 使用浏览器内的 16 GB 稀疏镜像，可以选择本地图形适配器。
-5. **Summary。** 确认固定硬件（A4、512 MiB、iPhone 4 的显示与按键）。点击 **Finish** 后在 worker 中组装，支持查看进度和取消。
+   - 按机型与 build 自动使用 `src/ios/firmware_keys.js` 的公开参数，试解密并逐项检查内核缓存、设备树、恢复 ramdisk、根文件系统和启动图片；失败项直接显示在 Source 页。
+2. **Name。** 设置机器名称和备注，无需上传或粘贴 keys JSON。
+3. **NAND。** 使用浏览器内的 16 GB 稀疏镜像，可以选择本地图形适配器。
+4. **Summary。** 确认固定硬件（A4、512 MiB、iPhone 4 的显示与按键）。点击 **Finish** 后在 worker 中组装，支持查看进度和取消。
 
 **设置对话框**（`s5l8930` 机器只显示这些项）：
 
@@ -620,8 +615,8 @@ CI 只跑 eslint、构建与 `make ci-tests`：不依赖苹果文件的 `make io
 （不是法律意见。）
 
 - iOS 受苹果版权保护，许可协议只允许在苹果的设备上使用。v86 的仓库与网站不包含、不托管、不链接下载任何
-  苹果的文件：IPSW、解密后的内核与文件系统、生成的 NAND 镜像、补丁后的二进制文件、固件密钥都不进仓库。
-  计划与文档只记密钥页面的出处，不记密钥的值；开发者本机的密钥文件放在 git 忽略的 `build/ios/keys/`。
+  苹果的固件文件：IPSW、解密后的内核与文件系统、生成的 NAND 镜像、补丁后的固件二进制文件都不进仓库。
+  按用户 2026-11-28 的要求，支持版本的公开固件解密参数随源码内置于 `src/ios/firmware_keys.js`，并注明 The Apple Wiki 来源；不再要求新用户上传 keys JSON。
 - 工具只处理用户自己提供的文件，在本机完成。页面上的 VM 管理器同样只在本地处理，不上传。
 - 激活与代码签名的补丁只为在模拟器中离线运行，补丁说明以互操作与研究为目的记录；不提供绕过真机激活锁的
   功能。
@@ -871,7 +866,7 @@ CPU 创建的 BGRA 表面也能作为 GL 输入。客体在 IOSurface 的只读�
     `42f09fdc2e35426cc402ee683efb3b5e62dfe46a`）v1 不用：板子与密钥页面都不同。
   - 密钥：The Apple Wiki 的 [Keys:BrightonMaps 10B329 (iPhone3,1)](https://theapplewiki.com/wiki/Keys:BrightonMaps_10B329_(iPhone3,1))，
     共 18 项：根文件系统（只有 key）、更新与恢复 ramdisk、内核缓存、设备树、iBSS/iBEC/iBoot/LLB、9 张启动图片。
-    本计划与仓库不记密钥的值；所有者的副本是 `build/ios/keys/iPhone3,1_10B329.json`（`build/` 被 git 忽略），
+    原始本地副本是 `build/ios/keys/iPhone3,1_10B329.json`（`build/` 被 git 忽略），
     工具与客体测试从 `IPHONE4_KEYS` 读它的路径。
   - 用到的项：内核缓存与设备树（S1）、恢复 ramdisk（S3）、根文件系统（S4），可选 AppleLogo（启动画面）。直接
     引导内核，不用 iBSS/iBEC/iBoot/LLB；不跑恢复流程，不用更新 ramdisk。
@@ -884,7 +879,7 @@ CPU 创建的 BGRA 表面也能作为 GL 输入。客体在 IOSurface 的只读�
       `disk image (Apple_HFSX : 5)`，区分大小写的 HFS+，1212 MiB；
     - iBSS/iBEC/iBoot/LLB 是 `iBoot-1537.9.55`；启动图片是 `iBootIm`。
 
-`v86-ios-keys` 的格式（向导也可直接载入 The Apple Wiki 的 JSON；下例的密钥值是占位）：
+`v86-ios-keys` 的可选 CLI 覆盖格式（也支持 The Apple Wiki JSON；向导自动使用内置参数，下例的密钥值是占位）：
 
 ```json
 {

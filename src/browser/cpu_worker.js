@@ -45,6 +45,11 @@ export function encode_worker_options(o, plugins = [], adapter_renderer = false)
     // (the defaults of src/browser/starter.js: an NE2000 and an SB16 on the PC machines)
     const machine = check_machine_options(o);
     const arm = is_arm(machine.cpu_type);
+    const cpu_worker = new URL(o["cpu_worker_url"] || "build/cpu-worker.js",
+        (typeof document === "undefined" ? location.href : document.baseURI) || location.href);
+    const vcpu_worker = o["vcpu_worker_url"] ? new URL(o["vcpu_worker_url"], location.href) :
+        o["parallel"] ? new URL("vcpu-worker.js", cpu_worker) : null;
+    if(vcpu_worker && !o["vcpu_worker_url"]) vcpu_worker.search = cpu_worker.search;
     const net_type = o.net_device?.type || (["s5l8930", "s5l8940", SYBORG_MACHINE].includes(machine.machine_type) ? "none" : arm ? "virtio" : "ne2k");
     const audio_device = arm ? o["audio_device"] : o["audio_device"] || "sb16";
     return {
@@ -58,7 +63,7 @@ export function encode_worker_options(o, plugins = [], adapter_renderer = false)
         // (cores in vCPU workers, which this worker starts: absolute URLs)
         "parallel": o["parallel"],
         "parallel_wasm_path": o["parallel_wasm_path"] && new URL(o["parallel_wasm_path"], location.href).href,
-        "vcpu_worker_url": o["vcpu_worker_url"] && new URL(o["vcpu_worker_url"], location.href).href,
+        "vcpu_worker_url": vcpu_worker?.href,
         "memory_size": o.memory_size,
         // The worker loads the display adapter's plugin itself, from an absolute URL
         "graphics_adapter": o["graphics_adapter"], "vram_size": o["vram_size"],

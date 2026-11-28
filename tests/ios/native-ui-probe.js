@@ -5,7 +5,7 @@ export async function native_ui_probe(emulator, frame, artifact, config)
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const events = [], captures = [], screen_states = [];
     const started = performance.now();
-    let serial = "", held = false, busy = false;
+    let serial = "", held = false, busy = false, point = [0, 0];
     const diagnostic = async () => {
         const d = await emulator.get_diagnostics(false);
         if(d.clock.mode !== "normal" || d.clock.rate !== 1 || d.clock.paused)
@@ -28,9 +28,13 @@ export async function native_ui_probe(emulator, frame, artifact, config)
     const position = (x, y) => {
         if(!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 639 || y < 0 || y > 959)
             throw Error("Touch must be inside the 640 by 960 native panel");
-        send("mouse-absolute", [x, y, 640, 960]);
+        point = [x, y];
+        if(held) contact();
     };
-    const release = () => { if(held) { send("mouse-click", [false, false, false, false]); held = false; } };
+    // Use the same contact path as the production touch UI and cold-boot
+    // probe. Browser mouse movement must not alter a scripted held finger.
+    const contact = () => send("touch", { touches: held ? [[1, ...point]] : [], width: 640, height: 960 });
+    const release = () => { if(held) { held = false; contact(); } };
     const exclusive = operation => async (...args) => {
         if(busy) throw Error("A native input action is already running");
         busy = true;
@@ -48,13 +52,13 @@ export async function native_ui_probe(emulator, frame, artifact, config)
         }),
         tap: exclusive(async (x, y, duration = 150) => {
             if(!Number.isFinite(duration) || duration < 50 || duration > 1000) throw Error("Invalid tap duration");
-            position(x, y); held = true; send("mouse-click", [true, false, false, false]);
+            position(x, y); held = true; contact();
             await sleep(duration); release();
         }),
         drag: exclusive(async (from_x, from_y, to_x, to_y, duration = 600) => {
             if(!Number.isFinite(duration) || duration < 100 || duration > 10000) throw Error("Invalid drag duration");
-            position(to_x, to_y); position(from_x, from_y);
-            held = true; send("mouse-click", [true, false, false, false]);
+            position(from_x, from_y);
+            held = true; contact();
             // Let the native driver and its HID consumer observe the initial
             // contact before movement, as in ui-performance.html.
             await sleep(150);
@@ -66,6 +70,9 @@ export async function native_ui_probe(emulator, frame, artifact, config)
                 if(t === 1) break;
                 await sleep(16);
             }
+            // Let the device sample the final motion before the release;
+            // both messages in one Worker turn can share a firmware timestamp.
+            await sleep(100);
             release();
         }),
         async capture(name)
@@ -78,7 +85,9 @@ export async function native_ui_probe(emulator, frame, artifact, config)
                 if(performance.now() >= end) throw Error("Native panel repaint timed out");
                 await sleep(10);
             }
-            await new Promise(resolve => frame.contentWindow.requestAnimationFrame(resolve));
+            // The forced worker frame is already available on the screen
+            // adapter. A hidden test tab may never run requestAnimationFrame;
+            // its DOM paint is unrelated to these guest framebuffer pixels.
             const image = emulator.screen_make_screenshot(); await image.decode();
             const canvas = frame.contentDocument.createElement("canvas");
             canvas.width = image.width; canvas.height = image.height;

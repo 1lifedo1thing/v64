@@ -102,6 +102,28 @@ async function setup(renderer)
     console.log("PASS: backpressure");
 }
 
+// Native IOSurface object finishes wait for their own submitted fence, even
+// below the ordinary frame backpressure limit, and report renderer loss.
+{
+    const renderer = fake_renderer({ manual: true });
+    const { host, conn } = await setup(renderer);
+    conn.send("gles2:glClear", 0x4000);
+    conn.send("gles2:glFinish");
+    let completed = false;
+    const finish = conn.call("v86Finish").then(r => { completed = true; return r; });
+    await settle();
+    assert.equal(completed, false, "native finish waits below MAX_IN_FLIGHT");
+    renderer.run();
+    assert.equal((await finish).ret, 1);
+    conn.send("gles2:glClear", 0x4000);
+    conn.send("gles2:glFinish");
+    const lost = conn.call("v86Finish");
+    await settle();
+    host.receive({ type: "lost", reason: "native finish test" });
+    assert.equal((await lost).ret, 0, "lost renderer is never reported complete");
+    console.log("PASS: native finish completion and renderer loss");
+}
+
 // ---- reads
 
 {

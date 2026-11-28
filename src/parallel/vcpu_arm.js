@@ -19,6 +19,9 @@ import { relocate } from "./relocate.js";
 import { ExtendedStore } from "../extended_memory.js";
 import * as C from "./control.js";
 import { set_jit_switches } from "../jit_switches.js";
+import { BACKDOOR, BACKDOOR_ERROR, BACKDOOR_NOT_HANDLED } from "../arm/backdoor_a32.js";
+import { ApplePL310 } from "../apple/pl310.js";
+import { PostedFIFO } from "./posted_fifo.js";
 
 /**
  * @param {Object} init from ParallelMachine.start
@@ -38,12 +41,22 @@ export async function run_vcpu_arm(init, post, handle)
     const extended = init.extended ? new ExtendedStore(init.extended["pages"], init.extended["chunks"], init.extended["touched"]) : null;
     const host_now = () => performance.timeOrigin + performance.now();
     const now = () => host_now() - clock_offset[0];
+    const a5 = init["a5_counters"];
+    const pmgr = a5?.["pmgr_regs"] ? new Uint32Array(a5["pmgr_regs"]) : null;
+    const pl310 = a5?.["pl310_regs"] ? ApplePL310.shared_view(a5["pl310_regs"]) : null;
+    const mmio_fifo = a5?.["mmio_fifo"] ? new PostedFIFO(a5["mmio_fifo"]) : null;
+    const shutdown = () => !!Atomics.load(ctrl, C.SHUTDOWN);
+    const wake_machine = () => {
+        Atomics.add(ctrl, C.DOORBELL, 1);
+        Atomics.notify(ctrl, C.DOORBELL);
+        exports["parallel_kick"](0);
+    };
 
     // A posted request (an MMIO write) not waited for yet: the next request,
     // and a park, wait for it first, so this core's device accesses stay in
     // order and a stopped machine has done them all
     let posted = false;
-    function settle()
+    function settle_posted()
     {
         if(!posted) return;
         posted = false;
@@ -53,6 +66,12 @@ export async function run_vcpu_arm(init, post, handle)
             if(Atomics.load(ctrl, C.SHUTDOWN)) throw new Error("machine shut down during I/O");
         }
         Atomics.store(ctrl, word(C.IO_STATE), C.IO_IDLE);
+    }
+    function settle()
+    {
+        settle_posted();
+        mmio_fifo?.flush(shutdown);
+        exports["a64_set_posted_io"](false);
     }
     // a request the machine performs on the devices' thread: the result's low
     // 32 bits (IO_RESULT_HI the high); `post`: the result is not needed, the
@@ -74,6 +93,7 @@ export async function run_vcpu_arm(init, post, handle)
         if(post)
         {
             posted = true;
+            exports["a64_set_posted_io"](true);
             return 0;
         }
         while(Atomics.load(ctrl, word(C.IO_STATE)) === C.IO_REQUEST)
@@ -89,27 +109,108 @@ export async function run_vcpu_arm(init, post, handle)
         const v = BigInt.asUintN(64, BigInt(value));
         return [Number(v & 0xFFFFFFFFn) | 0, Number(v >> 32n) | 0];
     };
+    // Keep translation on this core: another core can have different page
+    // tables and permissions for the same user address. Only the checked
+    // physical page bases cross the synchronous device request.
+    let backdoor_pages = 0;
+    const backdoor = (r0, r1, r2, r3) => {
+        if(!init["a32_backdoor"]) return BACKDOOR_NOT_HANDLED;
+        const command = r0 & 0xFFFF, length = r2 >>> 0, address = r1 >>> 0;
+        const maximum = 80 << 20;
+        if(length > maximum) return BACKDOOR_ERROR.INVALID;
+        if(command === BACKDOOR.READ && (address & 4095) + length > 4096)
+        {
+            // Poll without walking a large pixel buffer while the GPU reply
+            // is pending. The actual read checks readiness again before it
+            // consumes bytes, as on the machine core. A single-page reply
+            // is cheap to translate and needs only that actual read, avoiding
+            // a second cross-thread round trip for small GLES results.
+            const ready = request(C.OP_A32_BACKDOOR_READ_READY, r3, r2);
+            if(ready !== 0) return ready;
+        }
+        if(command === BACKDOOR.OPEN || command === BACKDOOR.WRITE || command === BACKDOOR.READ)
+        {
+            if(command === BACKDOOR.OPEN && (!length || length > 256)) return BACKDOOR_ERROR.INVALID;
+            if(!backdoor_pages) backdoor_pages = exports["v86_malloc"]((maximum / 4096 + 1) * 4);
+            // malloc can grow shared memory; obtain the view afterwards.
+            const pages = new Uint32Array(memory.buffer, backdoor_pages, Math.ceil(((address & 4095) + length) / 4096));
+            for(let at=address, i=0; at<address+length; i++)
+            {
+                const physical = at < 0x100000000 ? exports["a32_backdoor_translate"](at, command === BACKDOOR.READ) : -1;
+                // The service still checks connection/availability first. An
+                // empty read must return AGAIN even with an unmapped buffer.
+                if(physical < 0) { pages.fill(0xFFFFFFFF, i); break; }
+                pages[i] = physical - (at & 4095);
+                at += Math.min(address+length-at, 4096-(at & 4095));
+            }
+        }
+        return request(C.OP_A32_BACKDOOR, r0, r1, r2, r3, backdoor_pages);
+    };
 
     const env = {
         "memory": memory,
         "__indirect_function_table": table,
-        "microtick": () => cpu ? cpu.clock.now() : now(),
+        // The same epoch as AP0 and the local A5 counter fast path. A private
+        // clock must not start at zero or discard a long host scheduling gap.
+        "microtick": now,
         // a device register of the virt machine (src/virt/io.js), on the machine's thread
         "a64_mmio_read": (owner, offset, width) => {
+            const address = Number(offset);
+            if(width === 4 && address >= 0 && !(address & 3))
+            {
+                if(pl310 && owner === a5["pl310"] && address < 0x1000)
+                {
+                    settle();
+                    return BigInt(pl310.read(address) >>> 0);
+                }
+                if(pmgr && owner === a5["pmgr"] && address < 0x7000 && address !== 0x3020)
+                {
+                    // Power/reset writes stay on the machine. Complete this
+                    // core's preceding posted write before reading its result.
+                    settle();
+                    return BigInt(Atomics.load(pmgr, address >>> 2));
+                }
+            }
+            if(a5 && width === 4 &&
+                (owner === a5["aic"] && (offset === 0x20n || offset === 0x28n || offset === 0x2000n) ||
+                 owner === a5["pmgr"] && offset === 0x3020n))
+            {
+                // These registers are read-only. Use the shared machine
+                // epoch, not this worker's initially zero-based clock.
+                // A pending posted device write still completes first.
+                settle();
+                if(owner === a5["aic"] && offset === 0x2000n) return BigInt(core);
+                const ticks = Math.floor(Math.max(0, now()) * 24000);
+                return BigInt((owner === a5["aic"] && offset === 0x28n ? Math.floor(ticks / 0x100000000) : ticks) >>> 0);
+            }
             const [low, high] = halves(offset);
             const result = request(C.OP_A64_MMIO_READ, owner | width << 24, low, high);
             return BigInt(result >>> 0) | BigInt(ctrl[word(C.IO_RESULT_HI)] >>> 0) << 32n;
         },
         "a64_mmio_write": (owner, offset, width, value) => {
+            const address = Number(offset);
+            if(pl310 && width === 4 && owner === a5["pl310"] && address >= 0 && address < 0x1000 && !(address & 3))
+            {
+                // Coherent shared RAM makes maintenance the same synchronous
+                // no-op as on AP0. Configuration uses the same atomic view.
+                settle();
+                pl310.write(address, Number(BigInt.asUintN(32, BigInt(value))));
+                return;
+            }
             const [low, high] = halves(offset);
             const [value_low, value_high] = halves(value);
-            request(C.OP_A64_MMIO_WRITE, owner | width << 24, low, high, value_low, value_high, true);
+            if(mmio_fifo)
+            {
+                settle_posted();
+                exports["a64_set_posted_io"](true);
+                mmio_fifo.post_mmio(owner | width << 24, low, high, value_low, value_high, wake_machine, shutdown);
+            }
+            else request(C.OP_A64_MMIO_WRITE, owner | width << 24, low, high, value_low, value_high, true);
         },
         "jit_publish": (client, id, slot, pointer, length) => cpu.jit_publish(client, id, slot, pointer, length),
+        "a64_io_fence": settle,
         "jit_clear_func": index => cpu.jit_clear_func(index),
-        // (the GLES backdoor needs the calling core's page tables: the cores
-        // are cooperative where it is used; here its UDF stays undefined)
-        "a32_backdoor": () => -0x80000000,
+        "a32_backdoor": backdoor,
         "parallel_notify": address => { Atomics.notify(new Int32Array(memory.buffer), address >>> 2); },
         // the machine's extended RAM store (src/extended_memory.js)
         "extended_load": (page, pointer) => { extended.load(page, memory, pointer); },
@@ -127,6 +228,8 @@ export async function run_vcpu_arm(init, post, handle)
 
     cpu = new A64CPU({ send() {}, register() {}, pair: null }, { exports, wasm_table: table }, () => {});
     cpu.clock = new MachineClock({ now });
+    cpu.clock.shared_host_time = true;
+    cpu.clock.set_time(now());
     // no event loop in this worker: install generated code synchronously
     cpu.ir_sync_publication = true;
     const settings = init.settings;

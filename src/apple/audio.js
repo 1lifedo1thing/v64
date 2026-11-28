@@ -85,6 +85,7 @@ export function n94_i2s_rate(regs, pmgr, index = 0)
 // Samsung I2S control banks. Bit 0 requests the serial
 // clock; bit 1 acknowledges that it has stopped. PCM DMA follows the
 // programmed bit clock and advances only whole stereo S16 frames.
+// Host packets coalesce 128 frames; DMA position and IRQs advance on each poll.
 export class AppleI2S
 {
     constructor(cpu, index, bus = null, dma = null, options = {})
@@ -100,6 +101,9 @@ export class AppleI2S
         this.last = cpu.clock?.now() || 0;
         this.rate = 0;
         this.frames = 0;
+        this.dma_buffer = new Uint8Array(8192 * 4);
+        this.pcm_buffer = new Uint8Array(128 * 4);
+        this.pcm_used = 0;
         this.regs = new Uint32Array(0xc00 / 4);
         dma?.ports.set(this.port, () => { this.last = this.cpu.clock.now(); });
         cpu.io.register_mmio(base, 0x1000, {
@@ -118,6 +122,7 @@ export class AppleI2S
     {
         this.poll();
         if(offset >= 0 && offset < 0xc00) this.regs[offset >>> 2] = offset === 0 ? value & ~2 : value;
+        if(offset === 0 && !(this.regs[0] & 1)) this.flush_pcm();
     }
 
     poll()
@@ -126,7 +131,7 @@ export class AppleI2S
         const now = this.cpu.clock.now(), rate = this.clock_rate(this.regs);
         if(!(this.regs[0] & 1) || !Number.isInteger(rate) || rate < 8000 || rate > 192000)
         {
-            this.last = now;return;
+            this.flush_pcm();this.last = now;return;
         }
         for(let n = 1; n < this.dma.channel.length / 8; n++)
         {
@@ -134,35 +139,60 @@ export class AppleI2S
             if(!(this.dma.channel[i] & 1) || this.dma.channel[i + 2] !== this.port) continue;
             const frames = Math.min(8192, Math.floor(Math.max(0, now - this.last) * rate / 1000));
             if(!frames) return;
-            const bytes = new Uint8Array(Math.min(frames * 4, this.dma.channel[i + 3]));
+            const bytes = this.dma_buffer.subarray(0, Math.min(frames * 4, this.dma.channel[i + 3]));
             const before = this.dma.channel[i + 3];
             this.dma.transfer(this.port, bytes, false);
             const used = Math.min(bytes.length, before - this.dma.channel[i + 3]) & ~3;
-            if(!used) { this.last = now;return; }
+            if(!used) { this.flush_pcm();this.last = now;return; }
             this.last += used / 4 * 1000 / rate;
             this.frames += used / 4;
             if(this.bus && this.index === 0)
             {
                 if(this.rate !== rate)
                 {
+                    this.flush_pcm();
                     this.rate = rate;
                     this.bus.send("dac-tell-sampling-rate", rate);
                     this.bus.send("dac-enable");
                 }
-                const left = new Float32Array(used / 4), right = new Float32Array(used / 4), v = new DataView(bytes.buffer);
-                for(let p = 0; p < left.length; p++)
+                for(let at = 0; at < used;)
                 {
-                    left[p] = v.getInt16(p * 4, true) / 32768;
-                    right[p] = v.getInt16(p * 4 + 2, true) / 32768;
+                    const size = Math.min(used - at, this.pcm_buffer.length - this.pcm_used);
+                    this.pcm_buffer.set(bytes.subarray(at, at + size), this.pcm_used);
+                    at += size;this.pcm_used += size;
+                    if(this.pcm_used === this.pcm_buffer.length) this.flush_pcm();
                 }
-                this.bus.send("dac-send-data", [left, right]);
             }
+            if(this.dma.channel[i + 3] < 4 || !(this.dma.channel[i] & 1)) this.flush_pcm();
             return;
         }
-        this.last = now;
+        this.flush_pcm();this.last = now;
     }
 
-    reset() { this.regs.fill(0);this.last = this.cpu.clock?.now() || 0;this.frames = 0;this.rate = 0; }
-    get_state() { return [this.regs.slice(), this.last, this.frames, this.rate]; }
-    set_state(state) { this.regs.set(state[0]);this.last = state[1] ?? (this.cpu.clock?.now() || 0);this.frames = state[2] || 0;this.rate = state[3] || 0; }
+    flush_pcm()
+    {
+        const used = this.pcm_used;
+        this.pcm_used = 0;
+        if(!used || !this.bus || this.index !== 0) return;
+        const left = new Float32Array(used / 4), right = new Float32Array(used / 4);
+        const view = new DataView(this.pcm_buffer.buffer, this.pcm_buffer.byteOffset, used);
+        for(let p = 0; p < left.length; p++)
+        {
+            left[p] = view.getInt16(p * 4, true) / 32768;
+            right[p] = view.getInt16(p * 4 + 2, true) / 32768;
+        }
+        this.bus.send("dac-send-data", [left, right]);
+    }
+
+    reset() { this.regs.fill(0);this.last = this.cpu.clock?.now() || 0;this.frames = 0;this.rate = 0;this.pcm_used = 0; }
+    get_state() { return [this.regs.slice(), this.last, this.frames, this.rate, this.pcm_buffer.slice(0, this.pcm_used)]; }
+    set_state(state)
+    {
+        const pending = state[4] || new Uint8Array(0);
+        if(!(pending instanceof Uint8Array) || pending.length >= this.pcm_buffer.length || pending.length & 3)
+            throw Error("Invalid pending I2S PCM samples");
+        this.regs.set(state[0]);this.last = state[1] ?? (this.cpu.clock?.now() || 0);
+        this.frames = state[2] || 0;this.rate = state[3] || 0;
+        this.pcm_buffer.set(pending);this.pcm_used = pending.length;
+    }
 }

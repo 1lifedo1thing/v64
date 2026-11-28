@@ -57,6 +57,16 @@ export class A5Smp {
 
     ticks() { return Math.floor(this.cpu.clock.now() * TIMER_KHZ); }
 
+    share_pmgr()
+    {
+        if(!(this.pmgr.buffer instanceof SharedArrayBuffer))
+        {
+            const shared = new Uint32Array(new SharedArrayBuffer(this.pmgr.byteLength));
+            shared.set(this.pmgr);this.pmgr = shared;
+        }
+        return this.pmgr.buffer;
+    }
+
     read_pmgr(offset)
     {
         if(offset === 0x3020) return this.ticks() >>> 0;
@@ -66,7 +76,7 @@ export class A5Smp {
     write_pmgr(offset, value)
     {
         if(offset >= 0x1004 && offset < 0x1210) value = value & ~0xF0 | (value & 15) << 4;
-        this.pmgr[offset >>> 2] = value;
+        Atomics.store(this.pmgr, offset >>> 2, value);
         if(offset === 0x1210 && value & 2) this.core["a32_power_off_secondary"](1);
         if(offset === 0x1220 && (value & this.pmgr[0x1214 >>> 2] & 2)) this.core["a32_release_secondary"](1, 0, 0);
     }
@@ -75,7 +85,7 @@ export class A5Smp {
     {
         if(offset >= 0x2000 && offset < 0x2080)
         {
-            const core = this.core["a64_current_core"]();
+            const core = this.cpu.io_core >= 0 ? this.cpu.io_core : this.core["a64_current_core"]();
             return [core < 2 ? core : IOP_TARGET, offset - 0x2000];
         }
         if(offset >= 0x5000 && offset < 0x5000 + this.target_count * 0x80) return [(offset - 0x5000) >>> 7, offset & 0x7F];

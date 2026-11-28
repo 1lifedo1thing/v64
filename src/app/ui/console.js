@@ -12,7 +12,7 @@
 import { h, replace, confirm, inform, dialog, download, pick_file, ask_text, menu_button, format_size } from "./dom.js";
 import { VMStore } from "../vm_store.js";
 import { read_state, delete_state, write_state, storage_space, state_estimate, machine_digest, hold_machine } from "../vm_state.js";
-import { config_to_options, android_display, uefi_vars_template, TPM_STATE_SIZE } from "../vm_config.js";
+import { config_to_options, ios_cold_config, android_display, uefi_vars_template, TPM_STATE_SIZE } from "../vm_config.js";
 import { import_disk, create_disk, delete_disk, disk_file, disk_id } from "../browser_disks.js";
 import { combination_scancodes, COMBINATIONS } from "../keys.js";
 import { DEFAULT_FORM, DEFAULT_GRAPHICS_ADAPTER, settings_to_options } from "../../browser/vm_options.js";
@@ -351,6 +351,11 @@ export async function open_console(root, target)
                     return;
                 }
                 if(resume !== "resume") config = await store.get(config.id);
+            }
+            if(resume !== "resume")
+            {
+                const cold = ios_cold_config(config);
+                if(cold !== config) config = await store.put(cold);
             }
             const files = await resolve_files(config, store, layout.notice);
             // (a UEFI machine's variable store, docs/uefi.md: a browser disk
@@ -855,7 +860,7 @@ function console_ui(layout, emulator, ctx)
     {
         ctx.set_status("Opening iPhone shutdown...");
         emulator.ios_send_button("power", true);
-        try { await new Promise(resolve => window.setTimeout(resolve, 4000)); }
+        try { await new Promise(resolve => window.setTimeout(resolve, ctx.config?.ios?.build === "13G37" ? 5000 : 6500)); }
         finally { emulator.ios_send_button("power", false); }
         if(!powered_off) ctx.set_status("Slide to power off on the iPhone");
     };
