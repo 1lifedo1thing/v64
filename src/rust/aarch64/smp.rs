@@ -120,10 +120,12 @@ pub fn field<T>(core: usize, pointer: *mut T) -> *mut T {
     else {
         // AP workers use fixed 4 KiB state slots (parallel/relocate.js).
         // AP0 and the IOP still time-share the machine instance's live block.
-        if crate::parallel::active() && core < core_count()
+        if crate::parallel::active()
+            && core < core_count()
             && !(current_core() == IOP_CONTEXT && core == unsafe { IOP_RETURN_CORE })
         {
-            return (core * 4096 + pointer as usize - crate::state_block::state_base() as usize) as *mut T;
+            return (core * 4096 + pointer as usize - crate::state_block::state_base() as usize)
+                as *mut T;
         }
         let offset = pointer as usize - crate::state_block::state_base() as usize - STATE_START;
         debug_assert!(offset + core::mem::size_of::<T>() <= STATE_BYTES);
@@ -323,7 +325,8 @@ pub fn send_event() {
     unsafe {
         *event_register = 1;
         let count = core_count();
-        let participants = ((1u32 << count) - 1) | if has_iop_context() { 1 << IOP_CONTEXT } else { 0 };
+        let participants =
+            ((1u32 << count) - 1) | if has_iop_context() { 1 << IOP_CONTEXT } else { 0 };
         let others = participants & !(1 << current_core());
         crate::parallel::word_or(events(), others);
         for core in 0..count {
@@ -482,7 +485,10 @@ pub fn a32_wake_secondary(core: usize) {
     // PMGR deep idle leaves the secondary powered off with a WFI marker.
     // A routed interrupt restarts it at the reset alias; a parked core waits
     // for a new explicit PMGR release.
-    if core != 0 && psci::power(core) == psci::OFF && unsafe { crate::parallel::word_load(field(core, waiting)) == 1 } {
+    if core != 0
+        && psci::power(core) == psci::OFF
+        && unsafe { crate::parallel::word_load(field(core, waiting)) == 1 }
+    {
         psci::queue_start(core, 0, 0);
     }
 }
@@ -645,7 +651,12 @@ static mut DSB_WAIT_STATS: [f64; 3] = [0.0; 3];
 /// This is elapsed waiting, not OS thread CPU time or a count of guest DSBs.
 #[no_mangle]
 pub fn a64_dsb_wait_stat(field: u32) -> f64 {
-    unsafe { (*(&raw const DSB_WAIT_STATS)).get(field as usize).copied().unwrap_or(0.0) }
+    unsafe {
+        (*(&raw const DSB_WAIT_STATS))
+            .get(field as usize)
+            .copied()
+            .unwrap_or(0.0)
+    }
 }
 
 /// Wait for this worker's posted maintenance, taking remote work meanwhile.
@@ -708,12 +719,14 @@ pub fn a64_run_slice(_now: f64) -> f64 {
     let count = cores.len();
     let budget = if core_count() == 1 {
         SLICE
-    } else if cpu::cortex_a9() && !crate::parallel::active() {
+    }
+    else if cpu::cortex_a9() && !crate::parallel::active() {
         // An A5 waiter can time out against the shared wall clock while the
         // cooperative scheduler still owes its lock holder a turn. Bound
         // the consecutive work before the other application core runs.
         1024
-    } else {
+    }
+    else {
         QUANTUM
     };
     let mut executed = 0;
@@ -756,7 +769,8 @@ pub fn a64_run_slice(_now: f64) -> f64 {
         // polls maintenance. Let A5 use the ordinary machine budget between
         // kicks: its independent IOP and devices otherwise get polled three
         // times as often for the same application-core work.
-        if !ran || executed >= SLICE
+        if !ran
+            || executed >= SLICE
             || crate::parallel::active() && !cpu::cortex_a9() && executed >= 4 * QUANTUM
         {
             break;

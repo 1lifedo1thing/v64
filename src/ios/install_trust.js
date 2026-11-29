@@ -17,7 +17,7 @@ export function validate_install_state(state)
 {
     let capacity;
     try { capacity = install_target(state || {}).capacity; }
-    catch { fail("invalid or unsupported state target"); }
+    catch{ fail("invalid or unsupported state target"); }
     if(!state || state.format !== "v86-ios-install-state" || state.version !== 1 || !state.build ||
         !Number.isSafeInteger(state.generation) || state.generation < 1 || state.generation > 0xFFFFFFFF ||
         typeof state.token !== "string" || !/^[0-9a-f]{64}$/.test(state.token) ||

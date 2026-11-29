@@ -507,7 +507,7 @@ export class N90Baseband
                 return "";
             case "AT+COPS?":
                 if(!registered) return "+COPS: " + (this.automatic_selection ? 0 : 2);
-                return '+COPS: 0,' + this.operator_format + ',"' +
+                return "+COPS: 0," + this.operator_format + ',"' +
                     (this.operator_format === 2 ? TEST_PLMN : TEST_OPERATOR) + '",' + UTRAN;
             case "AT+CSQ":
                 return registered ? "+CSQ: 25,99" : "+CSQ: 99,99";
@@ -547,7 +547,7 @@ export class N90Baseband
             return "";
         }
         if(command === "AT+CGDCONT?")
-            return [...this.contexts].map(([id, apn]) => '+CGDCONT: ' + id + ',"IP","' + apn + '","0.0.0.0",0,0').join("\r\n");
+            return [...this.contexts].map(([id, apn]) => "+CGDCONT: " + id + ',"IP","' + apn + '","0.0.0.0",0,0').join("\r\n");
         const connect = /^AT\+CGDATA="M-RAW_IP",([1-9]\d?)$/.exec(command);
         if(connect)
         {
@@ -568,7 +568,7 @@ export class N90Baseband
         if(command === "AT+CGACT?")
             return [...this.contexts.keys()].map(id => "+CGACT: " + id + "," + +(id === this.data_context)).join("\r\n");
         const address = /^AT\+CGPADDR=([1-9]\d?)$/.exec(command);
-        if(address) return Number(address[1]) === this.data_context ? '+CGPADDR: ' + this.data_context + ',"' + PDP_IP + '"' : null;
+        if(address) return Number(address[1]) === this.data_context ? "+CGPADDR: " + this.data_context + ',"' + PDP_IP + '"' : null;
         const dns = /^AT\+XDNS=([1-9]\d?),([01])$/.exec(command);
         if(dns)
         {
@@ -579,7 +579,7 @@ export class N90Baseband
             return "";
         }
         if(command === "AT+XDNS?")
-            return this.dns_contexts.has(this.data_context) ? '+XDNS: ' + this.data_context + ',"' + DNS_IP + '","0.0.0.0"' : "";
+            return this.dns_contexts.has(this.data_context) ? "+XDNS: " + this.data_context + ',"' + DNS_IP + '","0.0.0.0"' : "";
         if(/^AT\+XGAUTH=[1-9]\d?,[012],"[^"\r\n]{0,100}","[^"\r\n]{0,100}"$/.test(command)) return "";
         return null;
     }
@@ -654,7 +654,7 @@ export class N90Baseband
         this.ready = !!state[0]; this.offset = state[1]; this.credits = state[2];
         this.input = state[3].slice(); this.output = state[4].slice(); this.reply = state[5].slice();
         this.master_ready = !!state[6]; this.ready_at = state[7] === null ? Infinity : this.gpio.clock.now() + state[7];
-        this.clocked = !!state[8]; this.release_at = state[9] == null ? Infinity : this.gpio.clock.now() + state[9];
+        this.clocked = !!state[8]; this.release_at = (state[9] === null || state[9] === undefined) ? Infinity : this.gpio.clock.now() + state[9];
         this.error_reporting = state[10] || 0;
         this.multiplexed = !!state[11];
         if(state[12]) this.mux.set_state(state[12]);
@@ -668,18 +668,18 @@ export class N90Baseband
         this.sent = state[21] || 0; this.received = state[22] || 0;
         this.radio_access = state[23] ?? 1; this.preferred_access = state[24] ?? 2;
         this.sim_toolkit = state[25] ?? 0;
-        this.registration_due = state[26] == null ? Infinity : this.gpio.clock.now() + state[26];
+        this.registration_due = (state[26] === null || state[26] === undefined) ? Infinity : this.gpio.clock.now() + state[26];
         this.dns_contexts = new Set(state[27]);
         this.sim_report_channel = state[28] || 0;
         this.sim_report_pending = !!state[29];
         this.thermal_channel = state[30] || 0;
         this.thermal_interval = state[31] || 0;
-        this.thermal_due = state[32] == null ? Infinity : this.gpio.clock.now() + state[32];
+        this.thermal_due = (state[32] === null || state[32] === undefined) ? Infinity : this.gpio.clock.now() + state[32];
         this.signal_report_channel = state[33] || 0;
-        this.signal_due = state[34] == null ? Infinity : this.gpio.clock.now() + state[34];
-        this.ready_retry_at = state[35] == null ? Infinity : this.gpio.clock.now() + state[35];
+        this.signal_due = (state[34] === null || state[34] === undefined) ? Infinity : this.gpio.clock.now() + state[34];
+        this.ready_retry_at = (state[35] === null || state[35] === undefined) ? Infinity : this.gpio.clock.now() + state[35];
         this.probe_after_credit_request = !!state[36];
-        this.packet_attach_at = state[37] == null ? Infinity : this.gpio.clock.now() + state[37];
+        this.packet_attach_at = (state[37] === null || state[37] === undefined) ? Infinity : this.gpio.clock.now() + state[37];
         if(this.data_channel) this.bus?.send("net0-mac", GUEST_MAC_STRING);
     }
 }

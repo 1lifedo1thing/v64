@@ -95,7 +95,14 @@ pub fn is_worker() -> bool { cfg!(feature = "parallel") && unsafe { INSTANCE_BAS
 /// Runtime ownership is per host instance. The machine also runs an
 /// independent IOP context between AP0 slices; it is not another worker.
 #[inline(always)]
-pub fn participant() -> usize { if machine_instance() { 0 } else { crate::isa::current_core() } }
+pub fn participant() -> usize {
+    if machine_instance() {
+        0
+    }
+    else {
+        crate::isa::current_core()
+    }
+}
 
 // Machine-wide words of the parallel runtime (accessed through machine()):
 // the wake-up sequence each core waits on while halted, and where each core's
@@ -536,7 +543,12 @@ pub unsafe fn exchange(p: *mut u8, bytes: u32, value: u64) -> u64 {
     #[cfg(not(feature = "parallel"))]
     {
         let previous = if bytes == 1 { load8(p) as u64 } else { load32(p) as u64 };
-        if bytes == 1 { store8(p, value as u8); } else { store32(p, value as u32); }
+        if bytes == 1 {
+            store8(p, value as u8);
+        }
+        else {
+            store32(p, value as u32);
+        }
         previous
     }
 }

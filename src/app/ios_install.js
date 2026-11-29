@@ -134,6 +134,6 @@ export class IOSInstallController extends EventTarget {
         try {await this.emulator.ios_open_application(bundle);this.update({phase:"installed",launch_status:"Application launch requested."});}
         catch(error){this.update({phase:"installed",error:error.message});}
     }
-    dispose(){this.disposed=true;this.cancelled=true;clearInterval(this.poll);if(this.listener)this.emulator.remove_listener("ios-install-progress",this.listener);
+    dispose(){this.disposed=true;this.cancelled=true;clearInterval(this.poll);if(this.listener) this.emulator.remove_listener("ios-install-progress",this.listener);
         this.worker?.terminate();this.worker=null;this.reject_worker?.(new Error("The iPhone was powered off"));this.reject_worker=null;remove_scratch(this.scratch);}
 }

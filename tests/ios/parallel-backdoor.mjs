@@ -241,7 +241,7 @@ for(const thumb of [false,true])
             jit_switches:{a64_page:+jit,a64_page_hot:1,a64_page_aarch32:1}});
         try
         {
-            await new Promise((r,j)=>{vm.add_listener("emulator-loaded",r);vm.add_listener("emulator-error",j)});
+            await new Promise((r,j)=>{vm.add_listener("emulator-loaded",r);vm.add_listener("emulator-error",j);});
             const cpu=vm.v86.cpu, ex=cpu.wm.exports;
             cpu.set_profile("cortex-a9");
             assert.ok(ex.a64_bus_set_ram_at(32<<20,0x80000000));
@@ -341,7 +341,7 @@ for(const thumb of [false,true])
             const discarded_before=cpu.clock.discarded_host_ms;
             const end=Date.now()+30000;
             while(ex.core_statistics_get(0,0)===0) {
-                if(Date.now()>end)throw Error("Primary did not start");
+                if(Date.now()>end) throw Error("Primary did not start");
                 await new Promise(r=>setTimeout(r,10));
             }
             const earliest_ticks=cpu.clock.now()*24000;
@@ -349,13 +349,13 @@ for(const thumb of [false,true])
             const mailbox=()=>new Uint32Array(cpu.read_blob_physical(0x80050000,112).slice().buffer);
             while(mailbox()[0]!==0x12345678)
             {
-                if(cpu.parallel.failure)throw cpu.parallel.failure;
-                if(Date.now()>end)throw Error("Secondary timed out: "+JSON.stringify([...mailbox()])+" "+JSON.stringify(cpu.get_diagnostics().parallel));
+                if(cpu.parallel.failure) throw cpu.parallel.failure;
+                if(Date.now()>end) throw Error("Secondary timed out: "+JSON.stringify([...mailbox()])+" "+JSON.stringify(cpu.get_diagnostics().parallel));
                 await new Promise(r=>setTimeout(r,10));
             }
             const until=async predicate=>{
                 while(!predicate()) {
-                    if(Date.now()>end)throw Error("A5 power transition timed out: "+JSON.stringify([...mailbox()])+" "+JSON.stringify(cpu.get_diagnostics().cores));
+                    if(Date.now()>end) throw Error("A5 power transition timed out: "+JSON.stringify([...mailbox()])+" "+JSON.stringify(cpu.get_diagnostics().cores));
                     await new Promise(r=>setTimeout(r,10));
                 }
             };

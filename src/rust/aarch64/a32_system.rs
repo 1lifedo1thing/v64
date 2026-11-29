@@ -799,10 +799,28 @@ pub fn cp15(
         (0, 0, 0, 5) if a9 => constant(0x8000_0900 | crate::isa::current_core() as u32),
         (4, 15, 0, 0) if a9 && read => constant(0x3E10_0000),
         (0, 0, 1, n) if a9 => constant(
-            [0x1031, 0x11, 0, 0, 0x0010_0103, 0x2000_0000, 0x0123_0000, 0x2111][n as usize],
+            [
+                0x1031,
+                0x11,
+                0,
+                0,
+                0x0010_0103,
+                0x2000_0000,
+                0x0123_0000,
+                0x2111,
+            ][n as usize],
         ),
         (0, 0, 2, n) if a9 => constant(
-            [0x0010_1111, 0x1311_2111, 0x2123_2041, 0x1111_2131, 0x0011_1142, 0, 0, 0][n as usize],
+            [
+                0x0010_1111,
+                0x1311_2111,
+                0x2123_2041,
+                0x1111_2131,
+                0x0011_1142,
+                0,
+                0,
+                0,
+            ][n as usize],
         ),
         (1, 0, 0, 0) if a9 => constant(match unsafe { *csselr_el1 } {
             0 => 0xE00F_E019,
@@ -824,8 +842,12 @@ pub fn cp15(
         },
         // The A9 erratum workarounds use a per-PE diagnostic register.
         (0, 15, 0, 1) if a9 => {
-            if read { set_reg(rt, unsafe { *a32_mem_remap }); }
-            else { unsafe { *a32_mem_remap = value }; }
+            if read {
+                set_reg(rt, unsafe { *a32_mem_remap });
+            }
+            else {
+                unsafe { *a32_mem_remap = value };
+            }
             Ok(Flow::Next)
         },
         // MIDR, CTR, TCMTR, TLBTR, MPIDR, REVIDR
@@ -902,8 +924,9 @@ pub fn cp15(
             Ok(Flow::Next)
         },
         // CP15 ISB, DSB and DMB use the same ordering as their ARMv7 encodings.
-        (0, 7, 5, 4) | (0, 7, 10, 4) | (0, 7, 10, 5) if !read =>
-            a32::barrier(crm == 10 && opc2 == 4),
+        (0, 7, 5, 4) | (0, 7, 10, 4) | (0, 7, 10, 5) if !read => {
+            a32::barrier(crm == 10 && opc2 == 4)
+        },
         // cache maintenance; the branch predictor
         (0, 7, 1 | 5 | 6 | 10 | 11 | 14, _) if !read => Ok(Flow::Next),
         // Short-descriptor ATS1CPR/CPW/CUR/CUW and PAR.

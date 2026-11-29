@@ -14,6 +14,7 @@ export default [
                 "URL": "readonly",
                 "WebAssembly": "readonly",
 
+                "queueMicrotask": "readonly",
                 "setTimeout": "readonly",
                 "setInterval": "readonly",
                 "clearTimeout": "readonly",

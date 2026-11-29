@@ -223,13 +223,13 @@ export class N94USBHost
         if(state[5] && this.baseband) this.baseband.set_state(state[5]);
         this.baseband_booted = state[9] ?? !!this.baseband?.configuration;
         this.baseband_reset_asserted = state[10] ?? false;
-        this.baseband_boot_at = state[11] == null ? Infinity : this.gpio.clock.now() + state[11];
+        this.baseband_boot_at = (state[11] === null || state[11] === undefined) ? Infinity : this.gpio.clock.now() + state[11];
         this.baseband_ready = state[7] ?? true;
-        this.baseband_ready_at = state[8] == null ? Infinity : this.gpio.clock.now() + state[8];
-        this.ehci_irq_at = state[12] == null ? Infinity : this.gpio.clock.now() + state[12];
+        this.baseband_ready_at = (state[8] === null || state[8] === undefined) ? Infinity : this.gpio.clock.now() + state[8];
+        this.ehci_irq_at = (state[12] === null || state[12] === undefined) ? Infinity : this.gpio.clock.now() + state[12];
         this.wlan_ready = state[13] ?? true;
-        this.wlan_ready_at = state[14] == null ? Infinity : this.gpio.clock.now() + state[14];
+        this.wlan_ready_at = (state[14] === null || state[14] === undefined) ? Infinity : this.gpio.clock.now() + state[14];
         this.wlan_reset_asserted = state[17] ?? false;
-        this.interrupt.set_line(EHCI_IRQ, this.controller.irq_level && state[12] == null);
+        this.interrupt.set_line(EHCI_IRQ, this.controller.irq_level && (state[12] === null || state[12] === undefined));
     }
 }

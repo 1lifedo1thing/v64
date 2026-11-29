@@ -307,7 +307,9 @@ pub fn poll() {
         // Complete this instance's fast-path invalidation before another
         // core can resume at the published acknowledgement.
         bump();
-        let acknowledgement = crate::parallel::machine(&raw mut RING_ACKED).cast::<u32>().add(me);
+        let acknowledgement = crate::parallel::machine(&raw mut RING_ACKED)
+            .cast::<u32>()
+            .add(me);
         crate::parallel::word_store(acknowledgement, next);
     }
 }

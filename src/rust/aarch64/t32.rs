@@ -743,7 +743,8 @@ fn t32_shifted_register(hw1: u32, hw2: u32) -> Result<Flow, Exception> {
 // Legacy iOS restores SP from R7. On the A5, iOS 9 QuartzCore also derives
 // SP from R0 and R2. ARMv7 leaves these SUB.W destinations UNPREDICTABLE.
 pub(super) fn ios_sub_sp_from_register(rn: u32) -> bool {
-    !bus::iop_active() && (rn == 7 && (cortex_a8() || cortex_a9()) || matches!(rn, 0 | 2) && cortex_a9())
+    !bus::iop_active()
+        && (rn == 7 && (cortex_a8() || cortex_a9()) || matches!(rn, 0 | 2) && cortex_a9())
 }
 
 /// Data processing (modified immediate) (11110 x0x / 0)

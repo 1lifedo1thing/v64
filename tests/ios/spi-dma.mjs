@@ -242,12 +242,12 @@ assert.equal(at(1, "AT+CFUN=6"), "OK");
 assert.equal(at(1, "AT+CFUN?"), "+CFUN: 4,6\r\nOK");
 assert.equal(at(2, 'AT+CGDATA="M-RAW_IP",1'), "ERROR");
 assert.equal(at(1, "AT+CFUN=1"), "OK");
-assert.match(at(1, 'AT+COPS?'), /"v86",2/);
-assert.match(at(1, 'AT+XREG?'), /\+XREG: 0,3/);
+assert.match(at(1, "AT+COPS?"), /"v86",2/);
+assert.match(at(1, "AT+XREG?"), /\+XREG: 0,3/);
 const network_status = Uint8Array.of(
     ...radio.mux.send(1, encode.encode('\r\n+CREG: 1,"0001","0001",2\r\n'), true),
     ...radio.mux.send(1, encode.encode('\r\n+CGREG: 1,"0001","0001",2\r\n'), true),
-    ...radio.mux.send(1, encode.encode('\r\n+XREG: 3\r\n'), true),
+    ...radio.mux.send(1, encode.encode("\r\n+XREG: 3\r\n"), true),
     ...signal,
 );
 for(const request of ["CREG=2", "CGREG=2", "XREG=1"]) assert.equal(at(1, "AT+" + request), "OK");

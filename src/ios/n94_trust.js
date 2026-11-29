@@ -17,7 +17,7 @@ function offsets(bytes, layout)
 {
     let image;
     try { image = macho_parse(bytes); }
-    catch { throw new Error("Expected the original iPhone 4s " + layout.build + " kernel baseline"); }
+    catch{ throw new Error("Expected the original iPhone 4s " + layout.build + " kernel baseline"); }
     const at = macho_offset(image, layout.address), head = macho_offset(image, layout.head), clear = macho_offset(image, layout.clear);
     if(at < 0 || head < 0 || clear < 0 || at + layout.end - layout.address > bytes.length)
         throw new Error("Unexpected N94 local trust addresses");

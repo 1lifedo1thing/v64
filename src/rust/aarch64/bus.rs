@@ -195,7 +195,11 @@ impl AddressSpace {
         }
         // The A5 secondary core leaves reset at the low alias of the first DRAM page.
         if pa < 4096 && crate::aarch64::cpu::cortex_a9() && !iop_active() {
-            return Lookup::Ram { backing: pa as u32, code_key: 0, writable: true };
+            return Lookup::Ram {
+                backing: pa as u32,
+                code_key: 0,
+                writable: true,
+            };
         }
         if iop_active() {
             // The IOP also addresses shared DRAM through its uncached
@@ -459,7 +463,9 @@ pub fn posted_io_address() -> u32 { &raw const POSTED_IO as usize as u32 }
 pub fn posted_io_fence() {
     #[cfg(feature = "parallel")]
     unsafe {
-        if POSTED_IO != 0 { js::a64_io_fence(); }
+        if POSTED_IO != 0 {
+            js::a64_io_fence();
+        }
     }
 }
 

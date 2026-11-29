@@ -1673,7 +1673,9 @@ fn a32_synchronization(word: u32, pc: u32) -> Result<Flow, Exception> {
         let legacy = arm1136();
         // Cortex-A8 has no SCTLR.SW enable bit (DDI 0344K, table 3-46).
         // Cortex-A9 gates legacy swaps with SCTLR.SW (DDI 0388I, table 4-35).
-        if legacy || ((cortex_a8() || cortex_a9() && sctlr() & (1 << 10) != 0) && !bus::iop_active()) {
+        if legacy
+            || ((cortex_a8() || cortex_a9() && sctlr() & (1 << 10) != 0) && !bus::iop_active())
+        {
             return a32_swap(word, legacy);
         }
     }

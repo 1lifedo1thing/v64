@@ -439,7 +439,7 @@ try {
             {
                 let instruction = "unmapped";
                 try { instruction = Buffer.from(cpu.read_blob_physical(at, 4)).toString("hex"); }
-                catch {}
+                catch{}
                 console.error(`${i} ${hex(at)} [${instruction}] CPSR=${hex(before)} → PC=${hex(pc())} CPSR=${hex(state())}`);
             }
             if([23, 27].includes(mode))

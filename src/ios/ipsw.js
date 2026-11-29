@@ -54,7 +54,7 @@ function wiki_keys(source, profile)
  */
 export function keys_parse(source, profile)
 {
-    if(source == null && profile) source = firmware_keys(profile.model, profile.build);
+    if((source === null || source === undefined) && profile) source = firmware_keys(profile.model, profile.build);
     let keys;
     try { keys = typeof source === "string" ? JSON.parse(source) : source; }
     catch{ throw new Error("The keys file is not valid JSON. Save or paste the full response from JSON → Keys."); }

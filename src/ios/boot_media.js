@@ -100,7 +100,7 @@ async function read_media_bank(read, profile, base)
     const bytes = await read(base, HEADER_BYTES);
     let header;
     try { header = JSON.parse(new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)))); }
-    catch { throw new Error("Invalid iPhone boot media header"); }
+    catch{ throw new Error("Invalid iPhone boot media header"); }
     const modern = header?.format === INSTALL_FORMAT;
     if((header?.format !== FORMAT && !modern || base && !modern) ||
         header.model !== profile.model || header.board !== profile.board || header.build !== profile.build ||

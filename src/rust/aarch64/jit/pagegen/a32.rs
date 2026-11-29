@@ -35,7 +35,9 @@ pub struct Inst32 {
 pub enum Kind {
     Nop,
     /// ARMv7 barriers: a host fence, with an interpreter retry for pending I/O/TLBI.
-    Barrier { dsb: bool },
+    Barrier {
+        dsb: bool,
+    },
     /// PL1 CPSID without a mode change: only sets A/I/F mask bits.
     MaskInterrupts {
         mask: u32,
@@ -1564,8 +1566,12 @@ fn a32_native(word: u32) -> Option<Kind> {
     let rn = (word >> 16 & 15) as u8;
     let rm = (word & 15) as u8;
     if cfg!(target_feature = "simd128") && word & 0x0FF0_0FF0 == 0x0660_0FF0 {
-        return (rd != 15 && rn != 15 && rm != 15)
-            .then_some(Kind::ByteSubSaturate { rd, rn, rm, cond });
+        return (rd != 15 && rn != 15 && rm != 15).then_some(Kind::ByteSubSaturate {
+            rd,
+            rn,
+            rm,
+            cond,
+        });
     }
     let p = word & 1 << 24 != 0;
     let u = word & 1 << 23 != 0;
@@ -2153,7 +2159,8 @@ fn t32_native32(hw1: u32, hw2: u32, rn: u8, rd: u8, rt: u8, rm: u8, s: bool) -> 
     if hw1 >> 11 == 0b11110 && hw2 & 0x8000 == 0 {
         if hw1 & 1 << 9 == 0 {
             let op = hw1 >> 5 & 15;
-            if rd == 13 && rn != 13
+            if rd == 13
+                && rn != 13
                 && (op != 0b1101 || s || !crate::aarch64::t32::ios_sub_sp_from_register(rn.into()))
             {
                 return None;
@@ -2370,8 +2377,14 @@ fn t32_native32(hw1: u32, hw2: u32, rn: u8, rd: u8, rt: u8, rm: u8, s: bool) -> 
         });
     }
     if cfg!(target_feature = "simd128") && hw1 & 0xFFF0 == 0xFAC0 && hw2 & 0xF0F0 == 0xF050 {
-        return (![rd, rn, rm].iter().any(|&r| r == 13 || r == 15))
-            .then_some(Kind::ByteSubSaturate { rd, rn, rm, cond: 14 });
+        return (![rd, rn, rm].iter().any(|&r| r == 13 || r == 15)).then_some(
+            Kind::ByteSubSaturate {
+                rd,
+                rn,
+                rm,
+                cond: 14,
+            },
+        );
     }
     if hw1 >> 7 == 0b111110100 && hw2 >> 12 == 15 && hw2 & 0xF0 == 0 {
         // LSL, LSR, ASR, ROR of a register (Rm the amount)
@@ -4819,7 +4832,9 @@ impl Emitter<'_> {
                 e.transfer(op, rt, address, size, signed, q, offset)
             }),
             Kind::Helper => self.a32_helper(i.word, i.length, offset),
-            Kind::RegisterHelper { mask } => self.a32_register_helper(i.word, i.length, offset, mask),
+            Kind::RegisterHelper { mask } => {
+                self.a32_register_helper(i.word, i.length, offset, mask)
+            },
             Kind::FpHelper => self.a32_fp_helper(i.word, i.length, offset),
             Kind::ItFpHelper { cond } => {
                 self.when(cond, |e| e.a32_fp_helper(i.word, i.length, offset))

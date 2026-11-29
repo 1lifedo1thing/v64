@@ -54,13 +54,13 @@ const writer = new Worker(`
         for(let i=0;i<4096;i++)fifo.post_mmio((i&4095)|[1,2,4,8][i&3]<<24,i*0x10203|0,i^0x87654321,~i,i*17,()=>{},()=>false);
         fifo.flush(()=>false);parentPort.postMessage('done');
     })().catch(e=>{throw e});
-`,{eval:true,workerData:{buffer:packets.buffer,module:new URL('../../src/parallel/posted_fifo.js',import.meta.url).href}});
+`,{eval:true,workerData:{buffer:packets.buffer,module:new URL("../../src/parallel/posted_fifo.js",import.meta.url).href}});
 let finished=false,error,index=0;
-writer.on('message',()=>finished=true);writer.on('error',e=>error=e);
+writer.on("message",()=>finished=true);writer.on("error",e=>error=e);
 const deadline=Date.now()+10000;
 try {
     while(!finished) {
-        if(error)throw error;
+        if(error) throw error;
         assert.ok(Date.now()<deadline);
         const count=packets.drain_mmio((...actual)=>{
             const i=index++;
@@ -69,7 +69,7 @@ try {
         assert.ok(count<=64);
         await new Promise(r=>setTimeout(r,0));
     }
-    assert.equal(index,4096);packets.flush(()=>assert.fail('empty packet queue'));
+    assert.equal(index,4096);packets.flush(()=>assert.fail("empty packet queue"));
 } finally { await writer.terminate(); }
 // A burst wakes the owner once. Publishing during consumption must rearm
 // the wake even though that publication was outside the WRITE snapshot.
@@ -100,7 +100,7 @@ const notifying = new Worker(`
         for(let i=0;i<4096;i++)fifo.post_mmio(i,0,0,0,0,()=>parentPort.postMessage('wake'),()=>false);
         fifo.flush(()=>false);parentPort.postMessage('done');
     })().catch(e=>{throw e});
-`, {eval:true,workerData:{buffer:notified.buffer,module:new URL('../../src/parallel/posted_fifo.js',import.meta.url).href}});
+`, {eval:true,workerData:{buffer:notified.buffer,module:new URL("../../src/parallel/posted_fifo.js",import.meta.url).href}});
 try
 {
     await new Promise((resolve, reject) => {

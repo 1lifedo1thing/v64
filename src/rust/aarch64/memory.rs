@@ -177,10 +177,13 @@ pub fn swap(va: u64, size: u32, value: u64, syndrome: Syndrome) -> Result<u64, E
     let pa = translate(va, size, Access::Read, false, syndrome)?;
     let store = prepare_write(va, size, false, syndrome)?;
     match bus::bus().lookup(pa) {
-        Lookup::Ram { backing, writable: true, .. } => {
-            let previous = unsafe {
-                crate::parallel::exchange(bus::MEM8.add(backing as usize), size, value)
-            };
+        Lookup::Ram {
+            backing,
+            writable: true,
+            ..
+        } => {
+            let previous =
+                unsafe { crate::parallel::exchange(bus::MEM8.add(backing as usize), size, value) };
             bus::written(backing, size);
             Ok(previous)
         },
