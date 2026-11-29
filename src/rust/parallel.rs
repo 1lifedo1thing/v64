@@ -521,6 +521,26 @@ fn exclusive<T>(operation: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Exchange an aligned byte or word, including against ordinary guest stores.
+/// The caller has checked both read and write permissions.
+#[inline(always)]
+pub unsafe fn exchange(p: *mut u8, bytes: u32, value: u64) -> u64 {
+    debug_assert!(bytes == 1 || bytes == 4 && p as usize & 3 == 0);
+    #[cfg(feature = "parallel")]
+    {
+        shared(|| match bytes {
+            1 => (*(p as *const AtomicU8)).swap(value as u8, SeqCst) as u64,
+            _ => (*(p as *const AtomicU32)).swap(value as u32, SeqCst) as u64,
+        })
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let previous = if bytes == 1 { load8(p) as u64 } else { load32(p) as u64 };
+        if bytes == 1 { store8(p, value as u8); } else { store32(p, value as u32); }
+        previous
+    }
+}
+
 /// Replace `expected` by `value` at `p` if it is still there. Unaligned or
 /// split operands run exclusively (see `exclusive`): atomic with respect to
 /// other locked operations, not to plain stores (a bus lock has no equivalent

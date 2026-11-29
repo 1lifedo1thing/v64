@@ -901,8 +901,10 @@ pub fn cp15(
             a32::clear_prefetch();
             Ok(Flow::Next)
         },
-        // cache maintenance and the CP15 barriers; the branch predictor
-        (0, 7, 5, 4) | (0, 7, 10, 4) | (0, 7, 10, 5) if !read => Ok(Flow::Next),
+        // CP15 ISB, DSB and DMB use the same ordering as their ARMv7 encodings.
+        (0, 7, 5, 4) | (0, 7, 10, 4) | (0, 7, 10, 5) if !read =>
+            a32::barrier(crm == 10 && opc2 == 4),
+        // cache maintenance; the branch predictor
         (0, 7, 1 | 5 | 6 | 10 | 11 | 14, _) if !read => Ok(Flow::Next),
         // Short-descriptor ATS1CPR/CPW/CUR/CUW and PAR.
         (0, 7, 4, 0) if a8 || a9 => half(par_el1, false),

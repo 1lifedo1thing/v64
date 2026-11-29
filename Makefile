@@ -2196,6 +2196,8 @@ ios-tests: build/v86-arm64.wasm build/v86-arm64-parallel.wasm
 	node tests/ios/native-ui-probe.mjs
 	node tests/ios/scanout.mjs
 	node tests/ios/a5-smp.mjs
+	node tests/ios/parallel-swp.mjs
+	node tests/ios/cp15-dsb.mjs
 	node tests/ios/parallel-backdoor.mjs
 	node tests/ios/guest-texture.mjs
 	node --test tests/ios/graphics-assets.mjs
@@ -2205,6 +2207,7 @@ ios-tests: build/v86-arm64.wasm build/v86-arm64-parallel.wasm
 	node --test tests/ios/install-components.mjs
 	node --test tests/ios/install-trust.mjs tests/ios/runtime-trust.mjs tests/ios/install-service.mjs tests/ios/install-api.mjs
 	node tests/ios/boot-tree.mjs
+	node tests/ios/boot-media-start.mjs
 	node tests/ios/n90-ethernet.mjs
 	node tests/ios/spi-dma.mjs
 	node tests/ios/n94-baseband.mjs

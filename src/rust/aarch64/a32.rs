@@ -1639,9 +1639,8 @@ fn a32_multiply(word: u32) -> Result<Flow, Exception> {
     }
 }
 
-/// Legacy SWP/SWPB. The cooperative A5 scheduler does not switch cores,
-/// deliver interrupts or run DMA between the two accesses of an instruction.
-/// A fault leaves the destination register untouched.
+/// Legacy SWP/SWPB, atomic against parallel RAM accesses too.
+/// A fault leaves memory and the destination register untouched.
 fn a32_swap(word: u32, arm1136: bool) -> Result<Flow, Exception> {
     let rn = word >> 16 & 15;
     let rd = word >> 12 & 15;
@@ -1658,17 +1657,12 @@ fn a32_swap(word: u32, arm1136: bool) -> Result<Flow, Exception> {
         return Err(execute::alignment(address as u64, false, Syndrome::NONE));
     }
     let aligned = address - low;
-    let previous = load(aligned, size, false)?;
     let value = reg(rm);
     // The memory helpers take little-endian values.
     let big_endian = !arm1136 && size == 4 && get_pstate() & PSTATE_E != 0;
-    let (previous, value) = if big_endian {
-        (previous.swap_bytes(), value.swap_bytes())
-    }
-    else {
-        (previous.rotate_right(8 * low), value)
-    };
-    memory::write(aligned as u64, size, value as u64, false, syndrome(size))?;
+    let value = if big_endian { value.swap_bytes() } else { value };
+    let previous = memory::swap(aligned as u64, size, value as u64, syndrome(size))? as u32;
+    let previous = if big_endian { previous.swap_bytes() } else { previous.rotate_right(8 * low) };
     set_reg(rd, previous);
     Ok(Flow::Next)
 }

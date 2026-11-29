@@ -249,9 +249,12 @@ export async function run_vcpu_arm(init, post, handle)
         // (the instructions its page tier retired, cumulative while no reset clears them; installations given up)
         ctrl[word(C.JIT_ENTRIES)] = exports["jit_stat"](1, 2) % 0x100000000 | 0;
         ctrl[word(C.REFUSED)] = exports["parallel_code_stat"](0);
-        // (diagnostics: TLB maintenance posted, DSBs that waited, entries taken; runs a kick ended)
+        // (diagnostics: TLB maintenance posted, unsatisfied ACK polls, entries taken; runs a kick ended)
         for(let i = 0; i < 3; i++) ctrl[word(C.RING_STATS + i)] = exports["a64_tlb_ring_stat"](i);
         ctrl[word(C.KICKED)] = exports["a64_kicked"]();
+        ctrl[word(C.DSB_WAIT_US)] = Math.round(exports["a64_dsb_wait_stat"](0) * 1000);
+        ctrl[word(C.DSB_WAIT_INTERVALS)] = exports["a64_dsb_wait_stat"](1);
+        ctrl[word(C.DSB_WAIT_MAX_US)] = Math.round(exports["a64_dsb_wait_stat"](2) * 1000);
     };
 
     // a safe point: the machine stops every core for a snapshot, a reset or a pause

@@ -34,6 +34,8 @@ pub struct Inst32 {
 #[derive(Clone, Copy)]
 pub enum Kind {
     Nop,
+    /// ARMv7 barriers: a host fence, with an interpreter retry for pending I/O/TLBI.
+    Barrier { dsb: bool },
     /// PL1 CPSID without a mode change: only sets A/I/F mask bits.
     MaskInterrupts {
         mask: u32,
@@ -298,6 +300,7 @@ impl Kind {
             Self::FpHelper
             | Self::ItFpHelper { .. }
             | Self::Nop
+            | Self::Barrier { .. }
             | Self::MaskInterrupts { .. }
             | Self::It
             | Self::Neon { .. }
@@ -376,6 +379,7 @@ pub enum NeonForm {
 pub fn kind_name(kind: &Kind) -> String {
     match kind {
         Kind::Nop => "nop".into(),
+        Kind::Barrier { dsb } => if *dsb { "dsb" } else { "dmb/isb" }.into(),
         Kind::MaskInterrupts { .. } => "cpsid".into(),
         Kind::Helper => "helper".into(),
         Kind::RegisterHelper { .. } => "register-helper".into(),
@@ -1191,6 +1195,25 @@ fn synchronization_gprs(word: u32, thumb: bool) -> Option<u16> {
         return None;
     }
     Some(reg(rn) | reg(rt) | if pair { reg(rt2) } else { 0 } | if load { 0 } else { reg(status) })
+}
+
+fn native_barrier(word: u32, thumb: bool) -> Option<Kind> {
+    let encoding = word & 0xFFFF_FFF0;
+    let dsb = if thumb {
+        match encoding {
+            0xF3BF_8F40 => true,
+            0xF3BF_8F50 | 0xF3BF_8F60 => false,
+            _ => return None,
+        }
+    }
+    else {
+        match encoding {
+            0xF57F_F040 => true,
+            0xF57F_F050 | 0xF57F_F060 => false,
+            _ => return None,
+        }
+    };
+    Some(Kind::Barrier { dsb })
 }
 
 /// A32: the instruction's kind at `offset`; None: a single step
@@ -2654,7 +2677,8 @@ pub(super) fn discover(
                 if thumb { t32_native(word, length) } else { a32_native(word) }.or_else(|| {
                     (length == 4)
                         .then(|| {
-                            fp_memory(word, thumb)
+                            native_barrier(word, thumb)
+                                .or_else(|| fp_memory(word, thumb))
                                 .or_else(|| fp_data(word, thumb))
                                 .or_else(|| transfer(word, thumb, env.el1))
                                 .or_else(|| env.neon.then(|| neon_data(word, thumb)).flatten())
@@ -4691,6 +4715,19 @@ impl Emitter<'_> {
                 cond,
             } => self.when(cond, |e| e.fp_move(kind, double, d, n, m, offset)),
             Kind::It | Kind::Nop => {},
+            Kind::Barrier { dsb } => {
+                if crate::parallel::active() {
+                    self.load32(crate::aarch64::bus::posted_io_address());
+                    if dsb {
+                        self.load32(crate::aarch64::tlb::pending_address());
+                        self.b.or_i32();
+                    }
+                    // Retry materializes every live register before the
+                    // original barrier drains I/O or waits for remote TLBI.
+                    self.retry_if(offset);
+                }
+                self.b.guest_fence();
+            },
             Kind::Neon { form, q, d, n, m } => {
                 self.neon(form, q, d, n, m, i.word, i.length, offset)
             },

@@ -363,6 +363,8 @@ export class ParallelMachine
         const at = w => this.ctrl[C.core_word(core, w)] >>> 0;
         return { slices: at(C.SLICES), steps: at(C.STEPS), waits: at(C.WAITS), io: at(C.IO_COUNT), jit: at(C.JIT_ENTRIES),
             refused: at(C.REFUSED), tlbi_posted: at(C.RING_STATS), dsb_waits: at(C.RING_STATS + 1), tlbi_taken: at(C.RING_STATS + 2),
+            dsb_wait_ms: at(C.DSB_WAIT_US) / 1000, dsb_wait_intervals: at(C.DSB_WAIT_INTERVALS),
+            dsb_wait_max_ms: at(C.DSB_WAIT_MAX_US) / 1000,
             kicked: at(C.KICKED) };
     }
 

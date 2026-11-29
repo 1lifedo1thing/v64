@@ -48,8 +48,11 @@ export const JIT_ENTRIES = 19;      // entries into compiled code (the x64 page 
 export const REFUSED = 20;          // code installations given up: the other cores had not acknowledged in time
 export const IO_RESULT_HI = 21;     // the high 32 bits of a 64-bit result (OP_A64_MMIO_READ)
 export const STEPS_HI = 22;         // retired instructions, high bits (the ARM core's workers)
-export const RING_STATS = 23;       // (the ARM core's workers, 3 words) TLB maintenance posted, DSBs that waited, entries taken
+export const RING_STATS = 23;       // (the ARM core's workers, 3 words) TLB maintenance posted, unsatisfied ACK polls, entries taken
 export const KICKED = 26;           // (the ARM core's workers) runs a kick ended early
+export const DSB_WAIT_US = 27;      // elapsed time inside bounded acknowledgement waits
+export const DSB_WAIT_INTERVALS = 28;
+export const DSB_WAIT_MAX_US = 29;
 
 export const CONTROL_WORDS = CORE_BASE + CORE_STRIDE * MAX_CORES;
 

@@ -909,3 +909,24 @@ RSS 在计量窗口外采集，为 Chrome 各进程 RSS 相加，包含共享页
 最终保留 160 MiB JIT 缓存、32,768 热度阈值、A5 主核 50,000 条预算与 IOP 常规 4,096 条量子；没有保留未显示收益的 256 MiB 缓存和 100,000 条主核预算。保留的改动包括有界 MMIO FIFO 与通知合并、A5 Worker 即时唤醒合并及有界宿主片段、统一跨核时钟、并行显示私有 staging 和 128 帧 PCM 合包，均保持每个设备请求、屏障、DMA 与中断的原有完成条件。
 
 验证包括 `make app-check app ios-tests`、`a64-parallel-tests`、GLES 回归、15 项真实 Worker 调度检查，以及三份真实 IPSW 的 5/5 解密和浏览器四步向导。原生最终矩阵在这些源码与构建摘要固定后完成；最后只补充文档与验收记录。证据为本机 `s6-ios9-production-final-cold/{profile.json,visual-desktop-review.json,three-native-cold-cycles-controller.json}` 与 `s6-final-acceptance.json`，均位于 `build/iphone4s/`；原始固件、canonical 盘和当前可复测盘保留，已结束的 cooperative、缓存诊断及损坏旧测试副本按各自原生关机／无句柄回执清理。
+
+### 2026-11-29：c2d00ef2b 审查修复与 iOS 9 启动诊断
+
+四条审查意见均已修正：
+
+- SWP/SWPB 先检查读写权限，再以宿主原子 exchange 提交 RAM 交换；扩展 RAM 在原有锁内交换。保留 SCTLR.SW、对齐、大小端及故障时目的寄存器不变的行为。真实双线程争用测试覆盖 SWP/SWPB 的解释器与 JIT，每组保留全部 60,000 次受锁保护的增量。
+- 特权 CP15 ISB/DSB/DMB 接入普通屏障的设备排空、宿主 fence 和 TLBI 确认路径，ARM1136 的预取清理保持原分支。真实 ARM/Thumb Worker 分别测试三种 CP15 屏障的延迟 FIFO；另在 AP0 故意不确认 TLBI 时验证 CP15 DSB 与普通 DSB 的解释器/JIT 均不能提前发布结果。
+- 启动介质的 kernel、tree、logo 均复制所验证视图的准确字节范围。合成 Mach-O、DeviceTree 和 logo 通过共享底层缓冲区的子视图直接启动，避免只测解包器而漏掉 starter。
+- 冷启动每份诊断写入独立的 `sample-<cycle>-<index>.json`，实时控制器读取小型 `progress.json`；完整 `profile.json` 在原生关机和最终结束时汇总。关机后也更新 progress，允许控制器在没有下一次运行采样时继续下一轮。正常时钟检查同时适用于 `expect_parallel` 诊断。
+
+新增 `dsb_wait_ms`、`dsb_wait_intervals`、`dsb_wait_max_ms`，计量 Worker 有界等待循环内经过的时间。旧 `dsb_waits` 仍是未满足确认的轮询次数。这些时间不是整个客体 DSB 的端到端延迟，也不是 OS 线程 CPU 时间；本次只在 normal rate=1 下解释它们。
+
+在先完成正确性修复的构建上，同一持久盘连续两轮原生关机冷启动，首次桌面触控为 205,132.780 和 206,541.940 ms；两轮所有采样均 normal rate=1、无暂停/丢弃、parallel 无回退或失败。只读线程栈分别在 76.5–131.6 秒和 73.6–138.6 秒的样本中记录 `ccrsa_generate_key`，第一轮也直接记录 SpringBoard 的 `lockdown_copy_value` 等待。这些区间是采样边界，不是生成函数的准确入口/出口。到桌面前，AP1 有界等待循环累计为 2,259.213 / 2,356.606 ms，对应旧轮询计数 187,897,332 / 200,456,152。此两轮附有线程观测，只作为诊断组，不替代正式性能三轮。原始证据为 `build/iphone4s/s7-review-ios9-diagnostic/{profile.json,threads.jsonl,symbolized-threads.json,findings.json,accepted.json}`。
+
+原版 lockdownd 的静态调用链进一步定位到 `resetPairingState`（0x21270）：它检查 `FirstPurpleBuddyCompletion` 和 `com.apple.purplebuddy/SetupState` 等状态，随后在 0x212a2 传入强制重建标志，最终经 `_check_keypair` 调到 2048 位密钥生成。线程中的原生返回链与此启动路径一致。现有准备代码会写入 `SetupDone`、`SetupFinishedAllSteps` 和 `ForceNoBuddy`，但这些偏好不能直接证明 lockdownd 的域状态已经完成；尚未直接读取并核对持久 data_ark 与密钥对象，不能把重复生成定性为保存失败。本次没有改写客体的设置完成状态、原版 lockdownd 或生成算法。
+
+保留一个宿主 JIT 候选：ARM/Thumb 的无条件 DMB/DSB/ISB 在无待处理工作时直接生成宿主 fence，有 posted I/O 或 DSB 的 pending TLBI 时精确回到原解释器同步路径；IT 条件屏障和 CP15 权限检查继续走原路径。验证包括 `make app-check app ios-tests a64-parallel-tests` 和完整 `tests/a64/aarch32_page.mjs`；2/4/8 核同步禁例及 TLBI stale 均为 0，三组随机种子零差异。记录为 `build/iphone4s/s7-review-validation/candidate-passed.log`；初次夹具在 AP0 尚未确认代码发布时就断言 AP1 已运行 JIT，其失败保留于 `candidate-first-run.log`。修正后先确认 AP1 已执行编译代码，再故意扣住 TLBI 确认。
+
+同一关闭盘在候选固定构建上完成三轮正式控制台冷启动，保持原生解锁、首次桌面触控响应终点和逐轮原生关机。首次触控为 **188,340.460 / 191,387.360 / 207,158.060 ms，中位数 191,387.360 ms**。相对先前发布组中位数 200,398.115 ms，观察值降低 9,010.755 ms（4.496%）。当前三轮仍有 18.8 秒跨度，原组也有很大波动，而且本次同时修正了采样协议；不能把差值全归因于 JIT 快路径，也不能据三轮声称稳定改善，150 秒目标尚未达到。
+
+三轮所有采样均 normal rate=1、无暂停/宿主时间丢弃、parallel 无回退或失败；三个实际桌面逐张核对白色 Dock 标签、无图标编辑状态。三轮均观察到原生 PMU 断电、控制台关闭 NAND，收尾检查确认浏览器盘无打开句柄。正式组未挂线程探针或 CPU profiler，未修改客体代码或设置完成标记。构建、实际测量 HTML、原始样本和关机记录均在 `build/iphone4s/s7-review-ios9-native-barriers/`，验收及比较为 `accepted.json`、`comparison.json`、`visual-desktop-review.json`；先前修复构建的控制资产另存于 `s7-review-control/`。后续最有价值的诊断是核对原生设置完成域与已有密钥的持久读回，保留原生密钥检查，不将状态标记缺失未经验证地当作存储写回错误。

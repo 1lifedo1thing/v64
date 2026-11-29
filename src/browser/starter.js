@@ -1414,9 +1414,9 @@ V86.prototype.continue_init = async function(emulator, options)
                 const data = await load_whole_file("iPhone 4s boot media", n94_media.url, { range: { start: offset, length } });
                 return new Uint8Array(/** @type {!ArrayBuffer|!Uint8Array} */ (data));
             }, n94_profile);
-            settings.kernel = boot.kernel.buffer;
-            settings.dtb = boot.tree.buffer;
-            settings.ios_bootlogo = boot.logo?.buffer;
+            settings.kernel = new Uint8Array(boot.kernel).buffer;
+            settings.dtb = new Uint8Array(boot.tree).buffer;
+            settings.ios_bootlogo = boot.logo ? new Uint8Array(boot.logo).buffer : undefined;
             settings.ios_no_effaceable = n94_profile.build === "13G37";
             if(boot.install) settings.ios_install_boot = boot;
         }

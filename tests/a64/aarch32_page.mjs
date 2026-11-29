@@ -12,7 +12,7 @@ import { build, actual, root } from "./guest_runner.mjs";
 
 process.env.A64_MMU = "1";
 let failures = 0;
-for(const cases of (process.env.A64_AARCH32_CASES || "q1,q3,qinterwork,q4,qmul,qitmem,qitreturn,qloadinterwork,qgprmask,qsyncmask,qsyncfault,qfpcopy,qitfph,qitbx,qitcall,qfplocals,qpreload,qitfp,qpc,qstatus,qflagsync,qbitfield,qextend,qfz,qfpcmp,qneonfp,qneonscalar,qneonexact,qneonconvert,qneonsticky,qspcopy").split(","))
+for(const cases of (process.env.A64_AARCH32_CASES || "q1,q3,qinterwork,q4,qmul,qitmem,qitreturn,qloadinterwork,qgprmask,qsyncmask,qsyncfault,qfpcopy,qitfph,qitbx,qitcall,qfplocals,qpreload,qitfp,qpc,qstatus,qflagsync,qbitfield,qextend,qfz,qfpcmp,qneonfp,qneonscalar,qneonexact,qneonconvert,qneonsticky,qspcopy,qbarriers").split(","))
 {
     const directory = build("aarch32-page-" + cases, [root + "tests/a64/aarch32/el0.c", root + "tests/a64/aarch32/el0_run.S",
         root + `tests/a64/aarch32/${cases}.a32.S`], { cflags: [`-DCASES=${cases}_a32`, "-DA64_MMU"] });
@@ -41,6 +41,10 @@ for(const cases of (process.env.A64_AARCH32_CASES || "q1,q3,qinterwork,q4,qmul,q
     if(cases === "qspcopy" && +(process.env.A64_AARCH32_PAGE || 1) === 1)
     {
         assert.ok(t.helpers < 128 && t.retries < 128, "APCS stack frames should stay in compiled code");
+    }
+    if(cases === "qbarriers" && +(process.env.A64_AARCH32_PAGE || 1) === 1)
+    {
+        assert.ok(t.helpers < 768, "unconditional barriers should stay in compiled code; IT and CP15 barriers retain helpers");
     }
     console.log(`PASS: ${cases}: the same (page tier: ${t.compiled} compiles, ${t.helpers} helper calls, ${t.steps} steps)`);
 }

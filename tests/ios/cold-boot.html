@@ -153,13 +153,14 @@ async function native_shutdown(prefix = "native-shutdown")
     cycles[cycle].native_shutdown_ms=elapsed();
     milestones.push({cycle,ms:cycles[cycle].native_shutdown_ms,event:"native-shutdown"});
     await artifact("profile.json",JSON.stringify({vm:config.id,cycles,milestones,samples},null,2));
+    await artifact("progress.json",JSON.stringify({vm:config.id,cycles,milestones}));
     log("Native PMU removed power; console flushed and closed NAND");
 }
 window.boot_test.native_shutdown = native_shutdown;
 async function sample()
 {
     const diagnostics = await emulator.get_diagnostics(query.has("deep"));
-    if(desktop_limit && (diagnostics.clock?.mode !== "normal" || diagnostics.clock.rate !== 1 ||
+    if((desktop_limit || query.has("expect_parallel")) && (diagnostics.clock?.mode !== "normal" || diagnostics.clock.rate !== 1 ||
         diagnostics.clock.paused || diagnostics.clock.discarded_host_ms !== 0))
         throw Error("Cold boot timing requires a running normal rate-1 clock without discarded host time");
     if(query.has("expect_parallel") && (diagnostics.execution?.mode !== "parallel" ||
@@ -167,7 +168,10 @@ async function sample()
         throw Error("Cold boot timing did not retain the requested parallel execution");
     const value = { cycle, ms: elapsed(), ...diagnostics };
     samples.push(value);
-    await artifact("profile.json", JSON.stringify({ vm: config.id, cycles, milestones, samples }, null, 2));
+    // Persist each sample once. Keep the full profile for shutdown/finalization;
+    // repeatedly serializing it here made work per tick grow with the run.
+    await artifact("sample-" + cycle + "-" + (samples.length - 1) + ".json", JSON.stringify(value));
+    await artifact("progress.json", JSON.stringify({ vm: config.id, cycles, milestones, sample_ms: value.ms }));
     await artifact("serial.txt", serial);
     await capture("current");
     const panic = serial.match(/panic\(cpu[^\r\n]*/i);

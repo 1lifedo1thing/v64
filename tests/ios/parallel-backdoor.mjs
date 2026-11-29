@@ -72,7 +72,15 @@ secondary:
  add r1,r1,#1
  cmp r1,#16
  blo 97b
+#ifdef TEST_CP15_DSB
+ mcr p15,0,r1,c7,c10,4
+#elif defined(TEST_CP15_ISB)
+ mcr p15,0,r1,c7,c5,4
+#elif defined(TEST_CP15_DMB)
+ mcr p15,0,r1,c7,c10,5
+#else
  dmb ish
+#endif
  mov r1,#1
  str r1,[r8,#104]
  mov r1,#0
@@ -221,10 +229,11 @@ function symbol(file, name)
 }
 
 const wasm = fs.readFileSync(path.join(root, "build/v86-arm64-parallel.wasm"));
+for(const barrier of ["dmb", "cp15-dmb", "cp15-dsb", "cp15-isb"])
 for(const thumb of [false,true])
 {
-    const dir = build32("parallel-backdoor-"+(thumb?"thumb":"arm"), [path.join(out,"guest.S")],
-        { cflags:thumb?["-DTEST_THUMB"]:[] });
+    const dir = build32("parallel-backdoor-"+barrier+"-"+(thumb?"thumb":"arm"), [path.join(out,"guest.S")],
+        { cflags:[...(thumb?["-DTEST_THUMB"]:[]), ...(barrier.startsWith("cp15-")?["-DTEST_"+barrier.toUpperCase().replace("-","_")]:[])] });
     for(const jit of [false,true])
     {
         const vm = new V86({cpu_type:"arm32",machine_type:"virt",cpu_cores:2,memory_size:32<<20,
@@ -319,7 +328,7 @@ for(const thumb of [false,true])
                 if(!drain_after && read!==write && this.words[at+1]===0x103c) drain_after=Date.now()+20;
                 if(drain_after && Date.now()<drain_after) {
                     assert.equal(new DataView(cpu.read_blob_physical(0x80050068,4).slice().buffer).getUint32(0,true),0,
-                        "DMB drains posted I/O before publishing to shared RAM");
+                        barrier+" drains posted I/O before publishing to shared RAM");
                     barrier_checks++;
                     return 0;
                 }
@@ -407,7 +416,7 @@ for(const thumb of [false,true])
             assert.ok(new DataView(cpu.read_blob_physical(0x80051000,4).slice().buffer).getUint32(0,true)>0);
             if(jit)assert.ok(ex.a32_iop_native()>0,"IOP retains its real compiled execution path");
             assert.equal(cpu.get_diagnostics().execution.mode,"parallel");
-            console.log(`PASS: ${thumb?"Thumb":"ARM"} ${jit?"JIT":"interpreter"} worker: A5 RAM, EL0 transport, AIC, deep idle/PMGR and independent coherent IOP`);
+            console.log(`PASS: ${thumb?"Thumb":"ARM"} ${jit?"JIT":"interpreter"} ${barrier} worker: A5 RAM, EL0 transport, AIC, deep idle/PMGR and independent coherent IOP`);
         }
         finally { await vm.destroy(); }
     }

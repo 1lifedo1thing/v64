@@ -638,10 +638,31 @@ fn run_core(budget: u32) -> u32 {
     i
 }
 
-/// (a worker's DSB) until the TLB maintenance this core posted is done on
-/// the others, taking theirs meanwhile: whether it is (else a kick asks
-/// this core to stop, or it waited long)
+static mut DSB_WAIT_STATS: [f64; 3] = [0.0; 3];
+
+/// Time spent inside bounded DSB acknowledgement waits (machine-clock ms,
+/// equal to host elapsed time at normal rate 1), intervals, longest interval.
+/// This is elapsed waiting, not OS thread CPU time or a count of guest DSBs.
+#[no_mangle]
+pub fn a64_dsb_wait_stat(field: u32) -> f64 {
+    unsafe { (*(&raw const DSB_WAIT_STATS)).get(field as usize).copied().unwrap_or(0.0) }
+}
+
+/// Wait for this worker's posted maintenance, taking remote work meanwhile.
+/// A kick or the bounded spin limit returns control to the worker loop.
 fn wait_synced() -> bool {
+    let start = unsafe { crate::isa::microtick() };
+    let done = wait_synced_inner();
+    let elapsed = (unsafe { crate::isa::microtick() } - start).max(0.0);
+    unsafe {
+        DSB_WAIT_STATS[0] += elapsed;
+        DSB_WAIT_STATS[1] += 1.0;
+        DSB_WAIT_STATS[2] = DSB_WAIT_STATS[2].max(elapsed);
+    }
+    done
+}
+
+fn wait_synced_inner() -> bool {
     for _ in 0..1 << 16 {
         crate::aarch64::isa_hooks::poll();
         if crate::aarch64::tlb::synced() {
