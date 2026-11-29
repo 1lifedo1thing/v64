@@ -930,3 +930,40 @@ RSS 在计量窗口外采集，为 Chrome 各进程 RSS 相加，包含共享页
 同一关闭盘在候选固定构建上完成三轮正式控制台冷启动，保持原生解锁、首次桌面触控响应终点和逐轮原生关机。首次触控为 **188,340.460 / 191,387.360 / 207,158.060 ms，中位数 191,387.360 ms**。相对先前发布组中位数 200,398.115 ms，观察值降低 9,010.755 ms（4.496%）。当前三轮仍有 18.8 秒跨度，原组也有很大波动，而且本次同时修正了采样协议；不能把差值全归因于 JIT 快路径，也不能据三轮声称稳定改善，150 秒目标尚未达到。
 
 三轮所有采样均 normal rate=1、无暂停/宿主时间丢弃、parallel 无回退或失败；三个实际桌面逐张核对白色 Dock 标签、无图标编辑状态。三轮均观察到原生 PMU 断电、控制台关闭 NAND，收尾检查确认浏览器盘无打开句柄。正式组未挂线程探针或 CPU profiler，未修改客体代码或设置完成标记。构建、实际测量 HTML、原始样本和关机记录均在 `build/iphone4s/s7-review-ios9-native-barriers/`，验收及比较为 `accepted.json`、`comparison.json`、`visual-desktop-review.json`；先前修复构建的控制资产另存于 `s7-review-control/`。后续最有价值的诊断是核对原生设置完成域与已有密钥的持久读回，保留原生密钥检查，不将状态标记缺失未经验证地当作存储写回错误。
+
+### 2026-11-29：关闭盘副本上的原生设置与配对密钥验证
+
+在原始关闭盘的 APFS 副本上验证，原盘未启动、未改写。最初的 mobile purplebuddy 偏好只有准备代码写入的 `SetupDone`、`SetupFinishedAllSteps`、`ForceNoBuddy` 和版本号；实际 `/private/var/root/Library/Lockdown/data_ark.plist` 没有 `-FirstPurpleBuddyCompletion`。通过原生文件 API 备份偏好、仅移除三项跳过设置标记后，正常关机再启动确实进入原生欢迎界面。没有手写任何设置完成标记。
+
+完整设置还暴露了一个既有图形兼容问题：原版 Setup 在条款页之后创建 Siri 引导时，`SUICFlamesView` 为空，`VTUIEnrollTrainingViewController::_setupViews` 随后因布局约束缺少首个 view 而抛出异常。原生 ASL 和 `Setup-2026-11-28-180440.ips` 保存了调用链。N94 iOS 9 准备路径原来只为 backboardd 和 SpringBoard 加载 GL provider；现将 `/Applications/Setup.app/Setup` 接入同一个系统图形库。仅增加 Mach-O 弱加载依赖并更新相应签名页摘要，原版设置指令、密钥算法和完成逻辑不变。
+
+副本的修复使用项目原生恢复环境完成；原生块设备访问、HFS 重写和刷盘后，修改的 Setup 从普通冷启动中的原生文件接口再次读回，SHA-256 为 `f67cc78687e5437f4af677e5752786871a55d9a2111ad635cee11c8431606a6c`。修改涉及系统卷 91 个 4 KiB 页，回滚页和哈希保存在本机证据中。Data 卷和设置完成状态未由维护工具改写。临时自有维护程序随后从 Data 删除。修复后实际通过 Siri 页面，选择稍后启用 Siri、不发送诊断数据，点击原生 Get Started 进入桌面。
+
+进入桌面后，原生 mobile 偏好包含 `SetupDone=true`、`SetupFinishedAllSteps=true`、`SetupState=SetupUsingAssistant` 和 `SetupLastExit`；Lockdown 的 data_ark 首次出现 `-FirstPurpleBuddyCompletion=1795921364` 和 `-ActivationStateAcknowledged=true`。这些值均由原版设置流程写入。
+
+钥匙串通过原生 SQLite 只读接口查询，只选择 `agrp=lockdown-identities` 且 label 摘要等于 `SHA1(com.apple.lockdown.pairingkeypair)` 的对象。明文私钥不导出，保存的是记录号、创建/修改时间和加密对象的 SHA-256。设置前的不同冷启动曾观察到记录 37、39；本次原生设置完成前后，记录 39 保持不变，2048 位加密对象共 1,783 字节，摘要为 `d02d6defdda17581cca045d6c3c37bb5f725b9a7976022e6accc8bcd44cfca23`。
+
+完成设置后通过原生滑动关机，确认 PMU 断电、NAND 关闭和浏览器盘无打开句柄，再克隆为独立验证盘。该盘从持久 NAND 冷启动，原生接口读回的上述设置状态全部保留；同一密钥记录仍为 39，创建及修改时间均为 `817612726.256366`（CF absolute time），加密对象字节数和 SHA-256 完全相同，确认这次关机再启动复用了原有配对密钥。验证盘随后再次原生关机并关闭浏览器。准备及验证会话均不计入性能三轮；证据为 `build/iphone4s/s8-ios9-native-setup-verify/{persistence-verification.json,reboot-state.json,reboot-key-metadata.json,reboot-key-fingerprint.json,profile.json}`。
+
+独立验证盘的 110 个只读线程采样覆盖 90.811–326.558 秒，全部看到 lockdownd 主线程等待 Mach 消息，未采到 `ccrsa_generate_key` 或 SpringBoard 的 `lockdown_copy_value` 等待。采样开始前的执行没有覆盖，不能据此断言完整启动中任何时刻都没有 RSA 工作。SpringBoard 仍采到其他同步等待，包括 `_FigFlashlightRemoteCreate`，因此密钥复用不能保证消除锁屏前的全部延迟。符号化原始线程和摘要分别为 `symbolized-native-thread-samples.json`、`thread-sample-summary.json`。
+
+原生设置完成后锁屏控件的实际外观发生变化，原参考图未通过保守像素匹配，验证轮采用手动原生解锁，故整轮耗时排除。正式三轮改用该验证轮实际就绪的原生锁屏截图作为参考，像素阈值、控件区域、解锁手势时长和桌面首次触控终点均保持原协议；这属于外观参考适配，不能算作客体加速。
+
+本机证据位于 `build/iphone4s/s8-ios9-native-setup-clean/`，包括 `setup-crash.ips`、`setup-recovery-migration.json`、`setup-after-recovery-native-hash.json`、`native-completed-state.json`、`native-completed-key-metadata.json`、`native-completed-key-fingerprint.json` 与逐步原生面板截图。`make app-check` 以及 `make app ios-tests` 已通过。
+
+### 原生设置完成后的正式 1× 三轮冷启动
+
+独立验证盘原生关机、关闭且无打开句柄后，再克隆为正式三轮使用的关闭盘。正式控制台不挂线程探针或 CPU profiler，不恢复 RAM，也不修改运行中的客体代码。CPU WASM、两个 Worker、运行库和实际计时 HTML 的摘要全部与上次 `s7-review-ios9-native-barriers` 正式组三轮一致。
+
+| 从上电开始（秒） | 第一轮 | 第二轮 | 第三轮 |
+| --- | ---: | ---: | ---: |
+| 内核识别根卷 | 13.957 | 10.717 | 11.214 |
+| 用户态安装服务启动 | 29.379 | 25.675 | 26.862 |
+| 原生锁屏控件就绪 | 159.779 | 150.404 | 152.448 |
+| 桌面首次触控响应 | **169.730** | **159.406** | **161.645** |
+
+首次触控中位数为 **161,645.430 ms**，比前组三轮的 **191,387.360 ms** 减少 **29,741.930 ms（15.540%）**，仍比 150 秒目标多 **11,645.430 ms**，本轮没有达到目标。完成原生设置确实使配对密钥跨关机保持不变，但设置同时正常更新了其他状态和持久缓存，锁屏参考图也按实际外观适配；三轮观察不能把全部差值都归因于 RSA，更不能用此前的采样跨度当作准确节省时间。
+
+三轮分别验收 158、152、153 份计时样本，全部 normal rate=1、无暂停或宿主时间丢弃，parallel 无回退或 vCPU failure。六张原始桌面/触控后截图逐张核对白色 Dock、无编辑模式，Phone 图标在触控后实际改变画面。每轮均经过原生 PMU 断电和 NAND 关闭；第一轮关机滑动未立即完成时，只在首次触控终点之后补了一次实际原生滑动，保存了输入回执，不计入启动时间。最后 runner 正常退出，独立 `lsof` 核对正式浏览器盘无打开句柄，可作为已完成原生设置的后续复测盘。
+
+正式组证据位于 `build/iphone4s/s8-ios9-native-setup-cold/`：`profile.json`、`measurement.json`、`comparison.json`、`accepted.json`、`visual-desktop-review.json`、`closed-profile.json`、`environment.json`、`setup-provenance.json`、`clone.json` 和实际计时控制器。剩余时间主要仍在用户态启动到锁屏之间：第三轮该阶段为 125.585 秒，锁屏到首次触控为 9.198 秒。下一步需独立定位这一阶段的服务依赖和实际等待，不能继续把已复用的配对密钥当作已证实的剩余瓶颈。

@@ -162,7 +162,9 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
         if(library)
         {
             await install_system_file(volume, overlay.write, SYSTEM_GL_LIBRARY, library, 0o755);
-            for(const path of DISPLAY_DAEMONS)
+            // Siri enrollment uses a GL-backed view inside native Setup Assistant.
+            // It needs the same provider as SpringBoard before creating that view.
+            for(const path of [...DISPLAY_DAEMONS, "/Applications/Setup.app/Setup"])
                 daemons.push(await rewrite_daemon(volume, overlay.write, path, compress,
                 bytes => link_guest_gles(bytes, SYSTEM_GL_LIBRARY)));
         }
