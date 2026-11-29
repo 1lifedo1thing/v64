@@ -13,7 +13,7 @@ export const IOS_PAGES_RUNTIME = [
     "index.html", "build/v86_app.js", "build/ios-import-worker.js", "build/ios-install-worker.js",
     "build/libv86.mjs", "build/cpu-worker.js", "build/vcpu-worker.js",
     "build/v86-arm64.wasm", "build/v86-arm64-fallback.wasm", "build/v86-arm64-parallel.wasm",
-    "build/v86-gles.js", "build/glslang.wasm",
+    "build/v86-gles.js", "build/glslang.wasm", "build/glbridge/manifest.json",
 ];
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -35,7 +35,9 @@ export async function check_ios_pages(target, expected_directory = path.join(roo
     if(!target) throw Error("Missing Pages directory or deployment URL");
     const base = /^https?:\/\//.test(target) ? new URL(target.replace(/\/?$/, "/")) : null;
     const assets = ios_pages_release_assets();
-    for(const name of IOS_PAGES_RUNTIME) assets.set(name, await fs.readFile(path.join(expected_directory, name)));
+    const graphics = JSON.parse(await fs.readFile(path.join(expected_directory, "build/glbridge/manifest.json"), "utf8"));
+    const runtime = [...IOS_PAGES_RUNTIME, ...graphics.files.map(name => "build/glbridge/" + name)];
+    for(const name of runtime) assets.set(name, await fs.readFile(path.join(expected_directory, name)));
     for(const [name, expected] of assets)
     {
         let bytes;

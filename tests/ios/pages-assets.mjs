@@ -17,6 +17,8 @@ async function fixture(t)
         await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
         await fs.writeFile(path.join(root, name), bytes);
     }
+    await fs.writeFile(path.join(root, "build/glbridge/manifest.json"), JSON.stringify({ files: ["libv86-webgpu.js"] }));
+    await fs.writeFile(path.join(root, "build/glbridge/libv86-webgpu.js"), "graphics runtime");
     return root;
 }
 
