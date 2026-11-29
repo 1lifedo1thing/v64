@@ -19,6 +19,8 @@
 // BROWSER_PROFILE keeps a caller-owned disposable profile; BROWSER_PORT
 // preserves its origin for checkpoint benchmarks. BROWSER_WASM overrides
 // only build/v86-arm64.wasm, without replacing another test's build.
+// BROWSER_PARALLEL_WASM and BROWSER_VCPU_WORKER select the matching saved
+// parallel core and worker for isolated cold-boot comparisons.
 // BROWSER_CPU_WORKER, BROWSER_GLES_PLUGIN and BROWSER_WEBGPU_BUNDLE select saved JS controls for
 // performance comparisons without overwriting shared build outputs.
 // BROWSER_PROCESS_METRICS=1 adds this Chrome's cumulative per-process CPU
@@ -267,7 +269,9 @@ const server = http.createServer(async (req, res) =>
         return;
     }
     const override = address.pathname === "/build/v86-arm64.wasm" ? process.env.BROWSER_WASM :
+        address.pathname === "/build/v86-arm64-parallel.wasm" ? process.env.BROWSER_PARALLEL_WASM :
         address.pathname === "/build/cpu-worker.js" ? process.env.BROWSER_CPU_WORKER :
+        address.pathname === "/build/vcpu-worker.js" ? process.env.BROWSER_VCPU_WORKER :
         address.pathname === "/build/v86-gles.js" ? process.env.BROWSER_GLES_PLUGIN :
         address.pathname === "/build/glbridge/libv86-webgpu.js" ? process.env.BROWSER_WEBGPU_BUNDLE : null;
     const file = override ? path.resolve(override) : path.resolve(root, "." + decodeURIComponent(address.pathname));

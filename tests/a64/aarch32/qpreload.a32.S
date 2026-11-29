@@ -2,7 +2,7 @@
 // preserve all GPRs and NZCV. Both IT paths must also stay in native code.
     .syntax unified
 base:
-    .word 11
+    .word 14
     .word arm_imm-base,0,0
     .word arm_negative-base,0,0
     .word arm_register-base,0,0
@@ -14,6 +14,9 @@ base:
     .word arm_near_load-base,0,0
     .word thumb_near_load-base+1,0,0
     .word arm_write_hint-base,0,0
+    .word thumb_negative-base+1,0,0
+    .word thumb_register-base+1,0,0
+    .word thumb_register_lr-base+1,0,0
     .macro warm
     mov r12,#128
     mov r0,#0
@@ -94,3 +97,17 @@ thumb_near_load:
     mov r1,#0
     ldrb.w r2,[r1,#64]
     svc #0
+thumb_negative:
+    warm
+    pld [r0,#-64]
+    pli [r1,#-128]
+    done
+thumb_register:
+    warm
+    pld [r0,r1,lsl #3]
+    pli [r1,r0,lsl #2]
+    done
+thumb_register_lr:
+    warm
+    pld [r0,lr,lsl #1]
+    done

@@ -257,12 +257,10 @@ async function start()
 const touch = points => emulator.bus.send("touch", { width: 640, height: 960, touches: points });
 async function slide(from, to, y, duration = 1100)
 {
-    // Match native-ui-probe's validated gesture: separate Down/Up reports,
-    // and movement near the native touch sample rate rather than 90 ms jumps.
-    const position = x => emulator.bus.send("mouse-absolute", [x,y,640,960]);
-    position(to);
+    // Use native-ui-probe's touch channel so host mouse movement cannot
+    // move/release the scripted finger. Keep the same Down/Move/Up timing.
+    const position = x => touch([[1,x,y]]);
     position(from);
-    emulator.bus.send("mouse-click", [true,false,false,false]);
     try
     {
         await sleep(150);
@@ -276,7 +274,7 @@ async function slide(from, to, y, duration = 1100)
         }
         await sleep(100);
     }
-    finally { emulator.bus.send("mouse-click", [false,false,false,false]); }
+    finally { touch([]); }
 }
 async function measure_touch({ x, y, observe })
 {
@@ -342,7 +340,7 @@ document.getElementById("unlock").onclick = async () => {
     const began_ms=elapsed();
     await slide(103, ios9 ? 639 : 480, ios9 ? 803 : 862);
     milestones.push({ cycle, ms: elapsed(), event: "user-unlock", attempt, began_ms,
-        down_ms:150, movement_ms:1100, up_hold_ms:100, movement_sample_ms:16 });
+        input_channel:"touch", down_ms:150, movement_ms:1100, up_hold_ms:100, movement_sample_ms:16 });
     last_unlock=elapsed();
 };
 async function copy_input(name, size, reserve, packed)

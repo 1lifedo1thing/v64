@@ -29,6 +29,10 @@ base:
     str r9,[r10,#4]
     mov r12,#128
 1:
+    // These live locals are not operands of any synchronization helper.
+    // They must survive calls, spin yields and the fault/retry epilogue.
+    add r6,r6,#3
+    eor r7,r7,r9
     .endm
     .macro done
     subs r12,r12,#1

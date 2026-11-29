@@ -1,4 +1,4 @@
-// Both A9 cores contend on a real SWP/SWPB lock in separate host threads.
+// Both A9 cores contend on SWP/SWPB and Thumb LDREX/STREX locks in host threads.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,6 +25,13 @@ main:
  isb
  mrc p15,0,r7,c0,c0,5
  and r7,r7,#1
+#ifdef TEST_EXCLUSIVE
+ adr r0,9f
+ orr r0,r0,#1
+ bx r0
+.thumb
+9:
+#endif
  ldr r4,=0x40050000
  add r6,r4,#16
  mov r0,#1
@@ -36,13 +43,21 @@ main:
  ldr r8,=30000
 2: mov r5,#1
 3:
-#ifdef TEST_BYTE
+#ifdef TEST_EXCLUSIVE
+ ldrex r0,[r4]
+ cmp r0,#0
+ bne 3b
+ strex r0,r5,[r4]
+#elif defined(TEST_BYTE)
  .inst 0xe1440095 // swpb r0,r5,[r4]
 #else
  .inst 0xe1040095 // swp r0,r5,[r4]
 #endif
  cmp r0,#0
  bne 3b
+#ifdef TEST_EXCLUSIVE
+ dmb ish
+#endif
  ldr r0,[r4,#4]
  add r0,r0,#1
  str r0,[r4,#4]
@@ -51,6 +66,9 @@ main:
 4: subs r1,r1,#1
  bne 4b
  mov r5,#0
+#ifdef TEST_EXCLUSIVE
+ dmb ish
+#endif
 #ifdef TEST_BYTE
  strb r5,[r4]
 #else
@@ -81,10 +99,13 @@ function main_address(file)
     }
     throw Error("Missing main symbol");
 }
-for(const byte of [false, true])
+for(const kind of ["SWP", "SWPB", "Thumb-exclusive"])
 for(const jit of [false, true])
 {
-    const guest = build32("parallel-swp-" + +byte, [path.join(out, "guest.S")], { cflags: byte ? ["-DTEST_BYTE"] : [] });
+    const byte = kind === "SWPB";
+    const guest = build32("parallel-swp-" + kind, [path.join(out, "guest.S")], {
+        cflags: byte ? ["-DTEST_BYTE"] : kind === "Thumb-exclusive" ? ["-DTEST_EXCLUSIVE"] : [],
+    });
     // The bare-metal runtime enters main on AP0. AP1 enters the same main.
     const entry = main_address(guest + "guest.elf");
     const vm = new V86({ cpu_type: "arm32", machine_type: "virt", cpu_cores: 2, memory_size: 32 << 20,
@@ -114,10 +135,10 @@ for(const jit of [false, true])
             await new Promise(r => setTimeout(r, 10));
         }
         await vm.stop();
-        assert.equal(words()[1], 60000, "both cores retain every increment under the swap lock");
+        assert.equal(words()[1], 60000, "both cores retain every increment under the lock");
         assert.equal(words()[0], byte ? 0xCCBBAA00 : 0, "SWPB preserves adjacent bytes");
         if(jit) assert.ok(cpu.page_tier_stats().compiled > 0);
-        console.log(`PASS: parallel A9 ${byte ? "SWPB" : "SWP"} ${jit ? "JIT" : "interpreter"}, 60000 protected increments`);
+        console.log(`PASS: parallel A9 ${kind} ${jit ? "JIT" : "interpreter"}, 60000 protected increments`);
     }
     finally { await vm.destroy(); }
 }
