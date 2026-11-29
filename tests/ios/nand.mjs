@@ -224,9 +224,9 @@ const ppn_row = 0x80523;
 const ppn_page = new Uint8Array(PPN_PAGE).fill(255);
 ppn_page.set([0x12, 0x34, 0x56], 16);
 ppn_page.set([0x67, 0x89], PPN_DATA + 60);
-const ppn_medium = (fd, geometry = N94_PPN) => new AppleNAND({}, {
+const ppn_medium = (fd, geometry = N94_PPN, on_read = () => {}) => new AppleNAND({}, {
     byteLength: geometry.bytes,
-    get(at, length, done) { done(read_bytes(fd, at, length)); },
+    get(at, length, done) { on_read(at, length); done(read_bytes(fd, at, length)); },
     set(at, bytes, done) { assert.equal(fs.writeSync(fd, bytes, 0, bytes.length, at), bytes.length); done(); },
 }, geometry);
 function read_bytes(fd, at, length)
@@ -258,8 +258,19 @@ try
     fd = fs.openSync(ppn_image, "r+");
     try
     {
-        const nand = ppn_medium(fd);
+        const host_reads = [], nand = ppn_medium(fd, N94_PPN, (at, length) => host_reads.push([at, length]));
         const read_ppn = (bus, row) => new Promise((ok, fail) => nand.read(bus, 0, row, ok, fail));
+        assert.deepEqual(await read_ppn(1, ppn_row), ppn_page);
+        assert.deepEqual(host_reads, [[ppn_offset(1, 0, ppn_row), PPN_SLOT]], "a scattered PPN read fetches only its data and metadata slot");
+        assert.deepEqual(await read_ppn(1, ppn_row), ppn_page);
+        assert.equal(host_reads.length, 1, "a repeated page uses the bounded chip cache");
+        assert.ok((await read_ppn(1, ppn_row + 1)).every(byte => byte === 255));
+        assert.deepEqual(host_reads.at(-1), [ppn_offset(1, 0, ppn_row + 1), PPN_SLOT]);
+        const neighbour = new Uint8Array(PPN_PAGE).fill(255);
+        neighbour[16] = 0xA4; neighbour[PPN_DATA + 60] = 0x35;
+        await new Promise((ok, fail) => nand.program(1, 0, ppn_row + 1, neighbour, ok, fail));
+        assert.deepEqual(await read_ppn(1, ppn_row + 1), neighbour, "program invalidates a cached erased PPN page, including metadata");
+        assert.deepEqual(await read_ppn(1, ppn_row), ppn_page, "program preserves the adjacent physical page");
         const legacy_nand = ppn_medium(fd, N94_PPN_LEGACY);
         const old_table = await new Promise((ok, fail) => legacy_nand.read(1, 0, 1, ok, fail));
         assert.equal(new DataView(old_table.buffer).getUint32(0x424, true), 8);
@@ -276,6 +287,7 @@ try
         assert.ok((await read_ppn(0, ppn_row)).every(byte => byte === 255));
         await new Promise((ok, fail) => nand.erase(1, 0, ppn_row, ok, fail));
         assert.ok((await read_ppn(1, ppn_row)).every(byte => byte === 255));
+        assert.ok((await read_ppn(1, ppn_row + 1)).every(byte => byte === 255));
         assert.deepEqual(await read_ppn(1, ppn_row + 256), ppn_page);
         await assert.rejects(read_ppn(1, 0x900000), /outside medium/);
     }

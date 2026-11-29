@@ -105,7 +105,10 @@ export class AppleNAND
 
     read_page(chip, offset, done, fail)
     {
-        const { slot, data } = this.geometry, span = 16 * slot;
+        // N94's FTL scatters 16 KiB pages: a 16-page range was almost always
+        // discarded before reuse. Keep one requested page per PPN chip;
+        // the sequential N90 stream still benefits from its bounded read-ahead.
+        const { slot, data } = this.geometry, span = (data === N94_PPN.data ? 1 : 16) * slot;
         const start = offset - offset % span, at = offset - start;
         const deliver = bytes => {
             if(bytes.length < slot) { fail(new Error("short NAND page")); return; }
@@ -134,8 +137,7 @@ export class AppleNAND
             this.bytes_read += data;
             done(page);
         };
-        // A native scattered read streams adjacent rows from all four
-        // chips. Keep just one raw range per chip, outside the snapshot.
+        // Keep just one raw range per chip, outside the snapshot.
         const hit = this.read_cache[chip];
         if(hit?.start === start && hit.bytes && at + slot <= hit.bytes.length)
         {
