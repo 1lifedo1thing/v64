@@ -2201,6 +2201,7 @@ ios-tests: build/v86-arm64.wasm build/v86-arm64-parallel.wasm
 	node tests/ios/parallel-backdoor.mjs
 	node tests/ios/guest-texture.mjs
 	node --test tests/ios/graphics-assets.mjs
+	node --test tests/ios/pages-assets.mjs
 	node --test tests/ios/ipa.mjs
 	node --test tests/ios/ipa-prepare.mjs
 	node --test tests/ios/code-hash.mjs

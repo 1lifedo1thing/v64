@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { createHash as create_hash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { read_graphics_asset } from "./ios/graphics-assets.mjs";
+import { read_install_assets } from "./ios/install-assets.mjs";
 import { SYBORG_COMPONENTS_FILE } from "../src/symbian/syborg_compose.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -42,7 +43,6 @@ const FILES = [
     "build/symbian-import-worker.js", "build/symbian-import-worker.js.map",
     "build/symbian-archive.js", "build/symbian-archive.wasm", "build/symbian-archive-LICENSE.txt",
     "bios/symbian-syborg/README.md", "bios/symbian-syborg/QEMBIAN-LICENSE.txt",
-    ...["v86-app-agent","libv86appbootstrap.dylib","libv86install.dylib","v86-n94-restore","v86-n94-restore-ios9","v86-n94-data-ios9","v86-n94-platform-ios9"].map(n=>"build/ios-install-fixtures/"+n),
     "bios/ios-guest/README.md", "bios/ios-guest/manifest.json",
     "build/v86.wasm", "build/v86-fallback.wasm", "build/v86-parallel.wasm",
     "build/v86-arm64.wasm", "build/v86-arm64-fallback.wasm", "build/v86-arm64-parallel.wasm",
@@ -74,6 +74,10 @@ files.set("build/" + SYBORG_COMPONENTS_FILE, syborg_components);
 // or when a different development adapter remains in the local build tree.
 files.set("build/ios-guest/libv86gles.dylib", ios_graphics);
 files.set("build/ios-guest/13G37/libv86gles.dylib", ios9_graphics);
+// Publish the complete verified release, rather than maintaining another
+// helper list that can lag behind a newly supported iPhone/system pair.
+for(const [name, bytes] of read_install_assets(root))
+    files.set("build/ios-install-fixtures/" + name, Buffer.from(bytes));
 
 const hash = create_hash("sha256");
 for(const [name, data] of files) hash.update(name).update(data);

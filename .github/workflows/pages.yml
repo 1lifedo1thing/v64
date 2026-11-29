@@ -64,15 +64,17 @@ jobs:
           node tests/app/presets.mjs
           node tests/app/machine_rules.mjs
           node --test tests/ios/graphics-assets.mjs
+          node --test tests/ios/pages-assets.mjs
 
       - name: Build the site
         run: |
           make pages
-          test -s build/pages/build/ios-guest/libv86gles.dylib
+          node tools/ios/check-pages.mjs build/pages
           cmp bios/symbian-syborg/syborg-5800-components.bin build/pages/build/syborg-5800-components.bin
 
       # (a pull request from a fork has no secrets: built, not deployed)
       - name: Deploy to Cloudflare Pages
+        id: deploy
         if: env.HAS_CLOUDFLARE_TOKEN == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: cloudflare/wrangler-action@v3
         with:
@@ -80,6 +82,12 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy build/pages --project-name=v64 --branch=${{ github.head_ref || github.ref_name }} --commit-hash=${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Verify deployed iPhone import assets
+        if: steps.deploy.outcome == 'success'
+        env:
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: node tools/ios/check-pages.mjs "$DEPLOYMENT_URL"
 
       - name: Without the Cloudflare secrets
         if: env.HAS_CLOUDFLARE_TOKEN != 'true'

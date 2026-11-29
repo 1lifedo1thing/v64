@@ -8,6 +8,7 @@ import { read_nand_boot } from "../ios/nand_boot.js";
 import { is_sparse_ppn_header, open_sparse_nand, open_sparse_ppn } from "../ios/sparse_nand.js";
 import { reset_install_trust } from "../ios/install_trust.js";
 import { n94_ppn_geometry, ppn_offset } from "../apple/ppn_geometry.js";
+import { ios_import_assets } from "../ios/import_assets.js";
 
 const reader = file => async (at, size) => new Uint8Array(await file.slice(at, at + size).arrayBuffer());
 
@@ -76,6 +77,7 @@ globalThis.onmessage = async ({ data }) => {
         if(!(import_nand || boot_media || data.op === "import" || data.op === "reset") || !/^[A-Za-z0-9_-]+$/.test(data.id))
             throw new Error("Invalid iPhone disk request");
         const selected = profile || N90_RESTORE;
+        const assets = ios_import_assets(selected);
         if(data.op === "reset" && selected !== N90_RESTORE) throw new Error("This iPhone does not yet support resetting its data");
         const ipsw = data.op === "import" ? await inspect_ipsw_restore(read, data.file.size, selected, progress) : null;
         directory = await navigator.storage.getDirectory();
@@ -88,30 +90,28 @@ globalThis.onmessage = async ({ data }) => {
             if(data.acceleration)
             {
                 const file = data.library;
-                const path = selected.build === "13G37" ? "ios-guest/13G37/libv86gles.dylib" : "ios-guest/libv86gles.dylib";
-                const response = file ? null : await fetch(new URL(path, globalThis.location.href));
+                const response = file ? null : await fetch(new URL(assets.library, globalThis.location.href));
                 if(!file && !response.ok) throw new Error("The iPhone graphics adapter is missing");
                 library = new Uint8Array(await (file || response).arrayBuffer());
             }
             const ios9 = selected.build === "13G37";
-            const response = await fetch(new URL("ios-install-fixtures/v86-n94-restore" + (ios9 ? "-ios9" : ""), globalThis.location.href));
+            const response = await fetch(new URL(assets.restore, globalThis.location.href));
             if(!response.ok) throw new Error("The iPhone 4s restore helper is missing. Build with make ios-install-assets.");
             const helper = new Uint8Array(await response.arrayBuffer());
             let data_helper = null, platform_helper = null;
             if(ios9)
             {
-                const response = await fetch(new URL("ios-install-fixtures/v86-n94-data-ios9", globalThis.location.href));
+                const response = await fetch(new URL(assets.data, globalThis.location.href));
                 if(!response.ok) throw Error("The iOS 9 protected Data helper is missing. Build with make ios-install-assets.");
                 data_helper = new Uint8Array(await response.arrayBuffer());
             }
-            const platform = await fetch(new URL("ios-install-fixtures/v86-n94-platform-ios" + (ios9 ? "9" : "6"), globalThis.location.href));
+            const platform = await fetch(new URL(assets.platform, globalThis.location.href));
             if(!platform.ok) throw Error("The iPhone 4s virtual platform helper is missing. Build with make ios-install-assets.");
             platform_helper = new Uint8Array(await platform.arrayBuffer());
             const components = {};
-            for(const [key, name] of [["agent", "v86-app-agent" + (ios9 ? "-ios9" : "")], ["bootstrap", "libv86appbootstrap.dylib"],
-                ["policy", "libv86install" + (ios9 ? "-ios9" : "") + ".dylib"]])
+            for(const key of ["agent", "bootstrap", "policy"])
             {
-                const response = await fetch(new URL("ios-install-fixtures/" + name, globalThis.location.href));
+                const response = await fetch(new URL(assets[key], globalThis.location.href));
                 if(!response.ok) throw new Error("The iPhone installation helper is missing. Build with make ios-install-assets.");
                 components[key] = new Uint8Array(await response.arrayBuffer());
             }
@@ -210,7 +210,7 @@ globalThis.onmessage = async ({ data }) => {
             if(data.library) library = new Uint8Array(await data.library.arrayBuffer());
             else
             {
-                const response = await fetch(new URL("ios-guest/libv86gles.dylib", globalThis.location.href));
+                const response = await fetch(new URL(assets.library, globalThis.location.href));
                 if(!response.ok) throw new Error("The iPhone graphics adapter is missing. Choose a built libv86gles.dylib or turn off graphics acceleration for a diagnostic boot.");
                 library = new Uint8Array(await response.arrayBuffer());
             }
@@ -221,9 +221,9 @@ globalThis.onmessage = async ({ data }) => {
         scratch = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
         nand = await (await directory.getFileHandle(data.id + ".img", { create: true })).createSyncAccessHandle();
         const components = {};
-        for(const [key, name] of [["agent", "v86-app-agent"], ["bootstrap", "libv86appbootstrap.dylib"], ["policy", "libv86install.dylib"]])
+        for(const key of ["agent", "bootstrap", "policy"])
         {
-            const response = await fetch(new URL("ios-install-fixtures/" + name, globalThis.location.href));
+            const response = await fetch(new URL(assets[key], globalThis.location.href));
             if(!response.ok) throw new Error("The iPhone installation helper is missing. Build it with make ios-install-fixtures before importing this firmware.");
             components[key] = new Uint8Array(await response.arrayBuffer());
         }
