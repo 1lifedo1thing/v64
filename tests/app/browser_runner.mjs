@@ -23,6 +23,7 @@
 // parallel core and worker for isolated cold-boot comparisons.
 // BROWSER_CPU_WORKER, BROWSER_GLES_PLUGIN and BROWSER_WEBGPU_BUNDLE select saved JS controls for
 // performance comparisons without overwriting shared build outputs.
+// BROWSER_APP selects the saved VM-manager bundle for configuration comparisons.
 // BROWSER_PROCESS_METRICS=1 adds this Chrome's cumulative per-process CPU
 // seconds to /__host_metrics (requires BROWSER_DEBUG_PORT). Sample outside
 // timed work; these are diagnostic brackets, never an FPS denominator.
@@ -268,7 +269,8 @@ const server = http.createServer(async (req, res) =>
         });
         return;
     }
-    const override = address.pathname === "/build/v86-arm64.wasm" ? process.env.BROWSER_WASM :
+    const override = address.pathname === "/build/v86_app.js" ? process.env.BROWSER_APP :
+        address.pathname === "/build/v86-arm64.wasm" ? process.env.BROWSER_WASM :
         address.pathname === "/build/v86-arm64-parallel.wasm" ? process.env.BROWSER_PARALLEL_WASM :
         address.pathname === "/build/cpu-worker.js" ? process.env.BROWSER_CPU_WORKER :
         address.pathname === "/build/vcpu-worker.js" ? process.env.BROWSER_VCPU_WORKER :
