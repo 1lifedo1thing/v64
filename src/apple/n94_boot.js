@@ -6,6 +6,7 @@ import { fill_sensor_calibration } from "./sensors.js";
 import { N94_WLAN_MAC } from "./n94_wlan.js";
 import { IOS_TRUST_ARENA_BYTES } from "../ios/runtime_trust.js";
 import { install_target } from "../ios/install_target.js";
+import { configure_n94_diagnostics } from "./n94_diagnostics.js";
 
 export const N94_RAM_BASE = 0x80000000;
 const KERNEL_VIRT_BASE = 0x80000000;
@@ -215,6 +216,7 @@ export function load_n94_kernel(ram, kernelcache, devicetree, ramdisk, cmdline, 
         ram.set(kernelcache.subarray(segment.fileoff, segment.fileoff + segment.filesize), offset);
         ram.fill(0, offset + segment.filesize, offset + segment.vmsize);
     }
+    if(has_nand) configure_n94_diagnostics(ram, kernelcache, kernel);
     if(ramdisk) ram.set(ramdisk, ramdisk_offset);
     ram.set(dt, tree_offset);
     ram.fill(0, args, args + 4096);
