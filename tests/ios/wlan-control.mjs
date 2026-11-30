@@ -56,6 +56,21 @@ test("roam thresholds round-trip by band and reject unavailable bands and malfor
     assert.equal(word(request(device, 54, words(0, 2)).bytes), -75);
 });
 
+test("multicast address lists retain exact entries and reject truncated counts", () => {
+    const device = radio(), name = variable("mcast_list");
+    const list = Uint8Array.of(...words(2), 1, 0, 94, 0, 0, 251, 51, 51, 0, 0, 0, 251);
+    assert.deepEqual(request(device, 262, name, 4).bytes, words(0));
+    assert.equal(request(device, 263, Uint8Array.of(...name, ...list, 0, 0)).status, 0);
+    assert.deepEqual(request(device, 262, name, list.length).bytes, list);
+    const state = device.get_state(); device.reset(); device.set_state(state);
+    assert.deepEqual(request(device, 262, name, list.length).bytes, list);
+    for(const malformed of [new Uint8Array(3), words(1), words(0xFFFFFFFF)])
+        assert.equal(request(device, 263, Uint8Array.of(...name, ...malformed)).status, -2);
+    assert.deepEqual(request(device, 262, name, list.length).bytes, list);
+    assert.equal(request(device, 263, Uint8Array.of(...name, ...words(0))).status, 0);
+    assert.deepEqual(request(device, 262, name, 4).bytes, words(0));
+});
+
 test("duration queries report no unentered firmware sleep and accept only accumulator clears", () => {
     const device = radio();
     for(const name of ["mpc_dur", "pm_dur"])
