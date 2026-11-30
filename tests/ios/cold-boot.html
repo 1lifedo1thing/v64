@@ -87,7 +87,9 @@ async function prepare_native_shutdown()
     {
         if(performance.now()-last_home>5000)
         {
-            emulator.ios_send_button("home",true);await sleep(450);emulator.ios_send_button("home",false);
+            // Use the console's normal short Home press rather than a
+            // separately timed hold while the launched app is settling.
+            frame.contentDocument.getElementById("iphone_home").click();
             last_home=performance.now();await sleep(1500);stable_since=null;
         }
         await sleep(500);await refresh_frame();
@@ -139,7 +141,10 @@ async function native_shutdown(prefix = "native-shutdown")
     if(console_closed()) return;
     await prepare_native_shutdown();await capture(prefix+"-slider-"+cycle);
     const ios9=firmware.build==="13G37";
-    await slide(ios9?118:105,ios9?639:605,ios9?155:135,2100);
+    // Release over the native iOS 9 slider's right endpoint, inside its
+    // control. Releasing at the panel edge can leave it fully dragged
+    // without issuing the native shutdown request.
+    await slide(ios9?118:105,ios9?520:605,ios9?155:135,2100);
     const deadline=performance.now()+120000;
     while(!console_closed())
     {

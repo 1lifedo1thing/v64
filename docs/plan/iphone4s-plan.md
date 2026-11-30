@@ -1049,3 +1049,9 @@ BCM4329/4330 离线控制面补齐漫游触发值与差值、`allmulti`、多播
 首启测量还发现测试配置错误：`browser_runner` 将 `webgpu=1` 消费为宿主浏览器参数，原计时页却用同名 URL 参数决定 N94 的客体图形桥，导致新建测试 VM 的 `gles_proxy=false`。本轮 S14–S17 图形关闭诊断不得用于推断用户配置下的界面崩溃、根因或性能收益，已在各目录写入排除回执；未验证的可执行文件展开及 EAGL 加载顺序实验均未发布。此前 S13 正式记录的 `graphics.native` 非空，未由这个新建测试 VM 的问题否定。
 
 计时页现始终为新建 UI 测试启用图形桥，拒绝图形桥关闭的旧测试配置，并在运行时检查桥接统计；同时允许实际锁屏控件确认黑色壁纸首帧，按原生屏幕状态唤醒。启动前复制失败直接返回实际错误，不再将无 `stack` 的异常记为 `undefined` 或等待不存在的 VM 原生关机。缺少测试介质的负向浏览器检查按预期失败。正确配置的独立复测位于 `v86-ios9-boot/build/iphone4s/s18b-ios9-first-boot-gles/`，`graphics-receipt.json` 核对实际图形桥、512 MiB、两核 parallel 及正常 1×；首次迁移和同盘后续冷启动须单独验收，70–80 秒仍未验证达到。
+
+正确配置的新盘在 510,740 ms 出现原生锁屏，之后通过原生解锁、桌面图标触控及滑动关机。锁屏之后的人工操作等待和 CPU 采样未计作首启触控成绩。同盘随后两次冷启动的桌面首次触控为 164,571 ms、164,098 ms，均不再出现首次的 65 条 `set 4`、AKS `sel: 34` 或诊断区 2 失败；WLAN 的已修复控制请求也没有报错。原生状态跨关机保存，不能将新盘首次迁移与已有完成设置盘的启动直接混为同一项性能结果。
+
+从该盘只读恢复环境取得的原版报告确认一次 `backboardd` watchdog，距上次成功应答 131.171 秒。报告中的 SpringBoard 等待 BackBoardServices/FrontBoard，DataMigration 等待 `_MobileInstallationUpdateContainerDataProtectionForMigratorOnly`，installd 位于 CoreFoundation 的 bundle 信息处理路径，containermanagerd 也已消耗明显用户态 CPU。约 254 秒的独立线程采样同样采到该数据保护迁移调用。这些证据定位到一次性迁移及 UI 服务重启的路径，并未把全部额外指令逐 RPC 分账，也不能证明修复某条串口提示便能省下这些时间。原始报告和符号化结果在 `s19-ios9-after-initialization/first-watchdog*.json`。
+
+后续第二轮的自动关机滑动曾超时，另一轮也在从 Phone 返回 Home 的准备步骤超时，原始失败均保留。它们最终通过正常短按 Home、原生锁屏电源菜单和滑条内释放触点完成关机；没有强制断电。原版 launchd 打印关机请求、15,047 ms userspace teardown 和 `standbyok 1`，控制台到达 Powered off 并关闭 Worker。收尾改用实际控制台 Home 按钮的短按，iOS 9 关机终点由屏幕边缘 639 调整为控件内的 520；启动计时终点保持桌面首次触控。这些是测试操作修正，不作为产品启动提速收益。`s21-ios9-native-short-home/` 第一轮 177,922 ms 已自动完成原生关机；此前另有 225,169 ms 的启动观测，不能只取较快的两轮宣称稳定性能。完整三轮以该目录最终触控与关机回执为准，不将先前收尾失败的自动化轮次报告为三轮通过。
