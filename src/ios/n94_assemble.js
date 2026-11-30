@@ -4,7 +4,7 @@ import { restore_keys, restore_boot_files } from "./assemble.js";
 import { select_ipsw_restore, extract_system_partition } from "./ipsw.js";
 import { N94_IOS6_RESTORE, N94_IOS9_RESTORE } from "./catalog.js";
 import { ios_media_size, SYSTEM_OFFSET, write_ios_media_header, write_ios_install_boot } from "./boot_media.js";
-import { prepare_system_volume, prepare_install_components, prepare_system_mounts, rename_system_entry, install_system_file, rewrite_daemon, uncompress_system_file } from "./system_volume.js";
+import { prepare_system_volume, prepare_install_components, prepare_system_mounts, install_system_file, rewrite_daemon, uncompress_system_file } from "./system_volume.js";
 import { check_install_components } from "./install_components.js";
 import { initial_install_state, install_allowlist } from "./install_trust.js";
 import { SHA256 } from "../image/sha256.js";
@@ -189,10 +189,8 @@ export async function assemble_n94(ipsw, key_source, boot, nand, library, helper
     if(cellular)
         prepared.daemons.push(await rewrite_daemon(prepared.volume, overlay.write, N94_COMMCENTER, compress,
             bytes => n94_cellular_commcenter(bytes, profile.build)));
-    // iOS 6 uses its original HAL with the AE2 control and I2S devices.
-    // Keep the iOS 9 compatibility preparation until its audio is verified.
-    if(ios9) await rename_system_entry(prepared.volume, overlay.write,
-        "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin", "VirtualAudio.v86off");
+    // Both builds use their original VirtualAudio HAL with AE2 and I2S.
+    // Removing the bundle prevents mediaserverd from creating an output device.
     const trusted = [...prepared.daemons, prepared.lockdown, library, platform_helper, ...(prepared.install_trusted || [])].filter(Boolean).flatMap(cdhashes);
     const tree = dt_parse(files.tree), defaults = dt_find(tree, "/defaults");
     if(!defaults) throw new Error("Missing iPhone 4s device defaults");

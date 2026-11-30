@@ -211,7 +211,7 @@ globalThis.onmessage = async ({ data }) => {
             else
             {
                 const response = await fetch(new URL(assets.library, globalThis.location.href));
-                if(!response.ok) throw new Error("The iPhone graphics adapter is missing. Choose a built libv86gles.dylib or turn off graphics acceleration for a diagnostic boot.");
+                if(!response.ok) throw new Error("The iPhone graphics adapter is missing from this site.");
                 library = new Uint8Array(await response.arrayBuffer());
             }
         }

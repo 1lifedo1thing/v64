@@ -58,6 +58,16 @@ export class AppleCS42L63
         reg &= 0x7f;
         if(reg !== 0x62 && (reg === 0 || reg > 3 && reg < 256)) this.regs[reg] = value;
     }
+    speaker_gain()
+    {
+        // N94's native speaker path uses register 0x1f in signed half-dB
+        // steps; 0x19 is the driver's mute value. No headset is attached.
+        const volume = this.regs[0x1f];
+        if(this.regs[6] & 1 || this.regs[7] & 1 || volume > 0x18 && volume < 0x80) return 0;
+        // Normalize the codec's +12 dB maximum to host full scale, retaining
+        // the relative attenuation without adding analog amplifier clipping.
+        return Math.pow(10, ((volume << 24 >> 24) / 2 - 12) / 20);
+    }
     get_state() { return [this.regs.slice()]; }
     set_state(state) { this.reset(); if(state) this.regs.set(state[0]); }
 }
@@ -98,6 +108,7 @@ export class AppleI2S
         const registers = options.registers ?? 0x400;
         this.port = base + registers + 0x10;
         this.clock_rate = options.clock_rate || (() => (cpu.devices?.apple_timer?.regs[(0x104 + index * 0x10) >>> 2] || 0) / 64);
+        this.output_gain = options.output_gain || (() => 1);
         this.last = cpu.clock?.now() || 0;
         this.rate = 0;
         this.frames = 0;
@@ -139,10 +150,13 @@ export class AppleI2S
             if(!(this.dma.channel[i] & 1) || this.dma.channel[i + 2] !== this.port) continue;
             const frames = Math.min(8192, Math.floor(Math.max(0, now - this.last) * rate / 1000));
             if(!frames) return;
-            const bytes = this.dma_buffer.subarray(0, Math.min(frames * 4, this.dma.channel[i + 3]));
-            const before = this.dma.channel[i + 3];
-            this.dma.transfer(this.port, bytes, false);
-            const used = Math.min(bytes.length, before - this.dma.channel[i + 3]) & ~3;
+            // iOS 9 uses peripheral ring mode with a zero total count:
+            // descriptors supply the lengths and CDMA leaves the count at zero.
+            const uncounted = (this.dma.channel[i] & 0x10) && !this.dma.channel[i + 3];
+            const bytes = this.dma_buffer.subarray(0, uncounted ? frames * 4 : Math.min(frames * 4, this.dma.channel[i + 3]));
+            let transferred = 0;
+            this.dma.transfer(this.port, bytes, false, count => { transferred += count; });
+            const used = Math.min(bytes.length, transferred) & ~3;
             if(!used) { this.flush_pcm();this.last = now;return; }
             this.last += used / 4 * 1000 / rate;
             this.frames += used / 4;
@@ -163,7 +177,7 @@ export class AppleI2S
                     if(this.pcm_used === this.pcm_buffer.length) this.flush_pcm();
                 }
             }
-            if(this.dma.channel[i + 3] < 4 || !(this.dma.channel[i] & 1)) this.flush_pcm();
+            if(!uncounted && this.dma.channel[i + 3] < 4 || !(this.dma.channel[i] & 1)) this.flush_pcm();
             return;
         }
         this.flush_pcm();this.last = now;
@@ -175,11 +189,11 @@ export class AppleI2S
         this.pcm_used = 0;
         if(!used || !this.bus || this.index !== 0) return;
         const left = new Float32Array(used / 4), right = new Float32Array(used / 4);
-        const view = new DataView(this.pcm_buffer.buffer, this.pcm_buffer.byteOffset, used);
+        const view = new DataView(this.pcm_buffer.buffer, this.pcm_buffer.byteOffset, used), gain = this.output_gain();
         for(let p = 0; p < left.length; p++)
         {
-            left[p] = view.getInt16(p * 4, true) / 32768;
-            right[p] = view.getInt16(p * 4 + 2, true) / 32768;
+            left[p] = view.getInt16(p * 4, true) / 32768 * gain;
+            right[p] = view.getInt16(p * 4 + 2, true) / 32768 * gain;
         }
         this.bus.send("dac-send-data", [left, right]);
     }

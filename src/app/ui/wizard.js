@@ -79,7 +79,7 @@ export function open_wizard(options)
             android: { file: null, gsi: null, debug_ramdisk: null, info: null, error: "", userdata_gib: DEFAULT_USERDATA_GIB,
                 entry: ANDROID_CATALOG.default_entry, checks: {} },
             ios: { profile: /** @type {typeof IOS_RESTORES[number] | null} */ (null), name: unique(IOS_NAME),
-                file: /** @type {File | null} */ (null), library: /** @type {File | null} */ (null), components: /** @type {Record<string, string> | null} */ (null),
+                file: /** @type {File | null} */ (null), components: /** @type {Record<string, string> | null} */ (null),
                 checked: false, acceleration: true, cellular: true, checking: /** @type {AbortController | null} */ (null),
                 results: /** @type {Array<[string, boolean, string]>} */ ([]) },
             symbian: { device: "", name: unique(SYBORG_DEVICE.name), file: /** @type {File | null} */ (null),
@@ -211,7 +211,7 @@ export function open_wizard(options)
                     state.progress = "Preparing iPhone firmware…";
                     render();
                     const disk = await import_ios_package(i.file, undefined, i.name, {
-                        prefs: options.store, profile: i.profile, signal: abort.signal, library: i.library, acceleration: i.acceleration,
+                        prefs: options.store, profile: i.profile, signal: abort.signal, acceleration: i.acceleration,
                         cellular: i.cellular, progress: ios_progress,
                     });
                     url = disk.path;
@@ -495,14 +495,12 @@ export function open_wizard(options)
                 state.progress = "";
                 render();
             });
+            if(!profile) return [device];
             const input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".ipsw", "aria-label": "iPhone firmware" }));
             input.onchange = () => { if(input.files?.[0]) void take_ipsw(input.files[0]); };
             const zone = h("div.drop-zone", null,
-                profile ? [
-                    "purpose" in profile ? h("p.note", null, profile.purpose + (ios_creates_nand(profile) ? ". The wizard prepares a new NAND from this firmware." : ". After preparing the firmware, attach a restored N94 NAND image in the console.")) : null,
-                    h("p", null, "Choose or drop " + profile.file + " (" + format_size(profile.size) + ")."),
-                    h("p.note", null, "SHA-1: " + profile.sha1), input,
-                ] : h("p", null, "Drop an IPSW to identify the device and iOS version."),
+                h("p", null, "Choose or drop " + profile.file + " (" + format_size(profile.size) + ")."),
+                h("p.note", null, "SHA-1: " + profile.sha1), input,
                 i.file ? h("p", null, i.file.name + (i.checked ? " — verified" : "")) : null,
                 i.components ? h("ul", null, Object.values(i.components).filter(Boolean).map(path => h("li", null, path))) : null);
             zone.ondragover = event => { event.preventDefault(); zone.classList.add("over"); };
@@ -676,14 +674,11 @@ export function open_wizard(options)
             if(state.source === "ios")
             {
                 const i = state.ios;
-                const library = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".dylib", "aria-label": "Local graphics adapter" }));
-                library.onchange = () => { i.library = library.files?.[0] || null; render(); };
                 return [
                     h("p", null, "Create a 16 GB " + i.profile.name + " NAND disk in this browser. The system and your changes stay on this computer."),
                     h("label.check", null, h("input", { type: "checkbox", checked: i.acceleration, onchange: e => {
                         i.acceleration = e.target.checked; render();
                     } }), " Use WebGPU for iPhone graphics"),
-                    i.acceleration ? h("label.field", null, h("span", null, "Local graphics adapter (optional if installed)"), library, i.library?.name || "") : null,
                     h("label.check", null, h("input", { type: "checkbox", checked: i.cellular, onchange: e => {
                         i.cellular = e.target.checked;
                     } }), " Connect to the Internet over virtual 3G"),
@@ -828,7 +823,7 @@ export function open_wizard(options)
                 {
                     const i = state.ios;
                     if(i.checking) return "Checking the IPSW…";
-                    if(!i.profile) return "Choose an iOS device or drop an IPSW";
+                    if(!i.profile) return "Choose an iOS device";
                     return i.checked ? "" : "Choose the supported IPSW";
                 }
                 if(state.source === "direct") return state.direct.bzimage ? "" : "Choose the kernel";
@@ -865,13 +860,14 @@ export function open_wizard(options)
                 state.source === "ios" ? [source_step, name_step, disk_step, summary_step] :
                 [source_step, system_step, name_step, disk_step, summary_step])[state.step]();
             const blocked = ready();
+            const hint = state.source === "ios" && state.step === 0 && !state.ios.profile ? "" : blocked;
             const last = state.step === steps.length - 1;
             replace(element, h("div.wizard", null,
                 h("header", null, h("h2", null, "New virtual machine"),
                     h("ol.wizard-steps", null, steps.map((s, i) => h("li", { class: i === state.step ? "current" : i < state.step ? "done" : "" }, s)))),
                 h("section.wizard-body", { "aria-label": steps[state.step] }, body),
                 h("footer.wizard-footer", null,
-                    h("span.wizard-status", { role: "status", class: state.error ? "error" : "" }, state.error || state.progress || blocked),
+                    h("span.wizard-status", { role: "status", class: state.error ? "error" : "" }, state.error || state.progress || hint),
                     // (while a package is imported: only its Cancel)
                     state.importing ? h("button", { type: "button", onclick: () => state.importing && state.importing.abort() }, "Cancel import") : [
                         h("button", { type: "button", onclick: () => close(null) }, "Cancel"),

@@ -1055,3 +1055,14 @@ BCM4329/4330 离线控制面补齐漫游触发值与差值、`allmulti`、多播
 从该盘只读恢复环境取得的原版报告确认一次 `backboardd` watchdog，距上次成功应答 131.171 秒。报告中的 SpringBoard 等待 BackBoardServices/FrontBoard，DataMigration 等待 `_MobileInstallationUpdateContainerDataProtectionForMigratorOnly`，installd 位于 CoreFoundation 的 bundle 信息处理路径，containermanagerd 也已消耗明显用户态 CPU。约 254 秒的独立线程采样同样采到该数据保护迁移调用。这些证据定位到一次性迁移及 UI 服务重启的路径，并未把全部额外指令逐 RPC 分账，也不能证明修复某条串口提示便能省下这些时间。原始报告和符号化结果在 `s19-ios9-after-initialization/first-watchdog*.json`。
 
 后续第二轮的自动关机滑动曾超时，另一轮也在从 Phone 返回 Home 的准备步骤超时，原始失败均保留。它们最终通过正常短按 Home、原生锁屏电源菜单和滑条内释放触点完成关机；没有强制断电。原版 launchd 打印关机请求、15,047 ms userspace teardown 和 `standbyok 1`，控制台到达 Powered off 并关闭 Worker。收尾改用实际控制台 Home 按钮的短按，iOS 9 关机终点由屏幕边缘 639 调整为控件内的 520；启动计时终点保持桌面首次触控。这些是测试操作修正，不作为产品启动提速收益。`s21-ios9-native-short-home/` 第一轮 177,922 ms 已自动完成原生关机；此前另有 225,169 ms 的启动观测，不能只取较快的两轮宣称稳定性能。完整三轮以该目录最终触控与关机回执为准，不将先前收尾失败的自动化轮次报告为三轮通过。
+
+
+### 2026-11-30：iOS 9 游戏音频与固件向导
+
+13G37 的准备代码原先将原版 `VirtualAudio.plugin` 改名为 `.v86off`，媒体服务无法建立输出端点；新导入保留该插件。恢复端点后进一步确认，iOS 9 的 I2S/CDMA 外设环将通道总字节数保持为零，由描述符给出长度。原 I2S 将零总数当作无数据，未调用 DMA。现在按 CDMA 实际消费回调推进帧数，覆盖短批次、描述符补充、部分传输快照及错误描述符，避免依据不变的总数推断消费量。
+
+原生 Volume +/− 会改变 CS42L63 的 `0x1f` 扬声器增益，旧模型仅保存寄存器，没有应用到 PCM。N94 输出现应用原生扬声器增益及断电/静音状态，以最高合法增益归一化宿主满幅。N90 的默认 I2S 输出保持单位增益。只覆盖当前没有连接耳机的扬声器路径，不表示已实现整个 codec 的混音器或录音输入。
+
+正式验收目录 `build/iphone4s/s24-ios9-game-audio-final/`：从正常关闭的独立盘克隆，完整冷启动全新编译的 CPU Worker，正常 1×、512 MiB、两核并行和原生图形桥，没有音频代码热替换。游戏实际进入 Tower 关卡，在 AudioWorklet 与浏览器混音器之后分别测量四秒：最大、中间、最低、恢复最大音量的 RMS 为 0.143184 / 0.002641 / 0 / 0.097965，最低档 177,152 帧全部为零，其余窗口均有实际声音。`native-game-audio.wav` 保留 44,100 Hz 双声道的 176,512 帧原生游戏 PCM；录音与后端统计的范围另记在 `native-wave-analysis.json`。前面的 S23 热替换只作定位，不计正式验收。根据用户范围不增加旧盘迁移功能，新创建的 iOS 9 磁盘使用此准备方式。
+
+向导在没有选择 iOS 设备时不显示固件提示或空拖放框；删除两种 iPhone 4s 固件的用途说明及本地图形库文件选择器，WebGPU 使用站点发布的配套桥接库。`s24-ios-wizard-ui/` 保存空选择、iOS 6/iOS 9 固件页、原版 13G37 IPSW 完整校验与 NAND 页画面，未创建磁盘。`make app-check`、现有 `ios_dialog` 浏览器检查、完整 `make ios-tests`、定向 ESLint、Closure 和 Pages 构建通过。N90/10B329、N94/10B329、N94/13G37 的导入依赖内容检查及 404/HTML 200 负向用例通过；本次没有引入新的固件资源地址。

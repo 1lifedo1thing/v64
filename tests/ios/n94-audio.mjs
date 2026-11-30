@@ -27,6 +27,19 @@ const powered_down = codec.get_state(); codec.reset(); codec.set_state(powered_d
 assert.equal(codec.read(0x62), 0x80, "snapshot retains the codec power state");
 codec.write(6, 0x1e);
 assert.equal(codec.read(0x62), 0, "powering up clears the completion state");
+codec.write(0x1f, 0x18);
+assert.equal(codec.speaker_gain(), 1, "the maximum speaker gain maps to host full scale");
+codec.write(0x1f, 0x0c);
+assert.ok(Math.abs(codec.speaker_gain() - Math.pow(10, -6 / 20)) < 1e-12);
+codec.write(0x1f, 0xf4);
+assert.ok(Math.abs(codec.speaker_gain() - Math.pow(10, -18 / 20)) < 1e-12, "negative gains use signed half-dB steps");
+codec.write(0x1f, 0x19);
+assert.equal(codec.speaker_gain(), 0, "the native speaker mute value is silent");
+codec.write(0x9f, 0x18);
+assert.equal(codec.speaker_gain(), 1, "auto-increment MAP writes address the same speaker control");
+codec.write(7, 1); assert.equal(codec.speaker_gain(), 0, "speaker power-down mutes output");
+codec.write(7, 0); codec.write(6, 1); assert.equal(codec.speaker_gain(), 0, "global power-down mutes output");
+codec.write(6, 0x1e);
 for(const [reg, value] of [[2, 0x40], [3, 0x08], [12, 0]])
 {
     for(const word of [0x176, reg, 0x200 | value]) i2c.write(0, word);
@@ -39,7 +52,7 @@ headset.write(1, 255); assert.equal(headset.read(1), 0, "unused switch registers
 const pmgr = new Uint32Array(0x7000 / 4);
 const dma = new AppleCDMA(cpu, (channel, level) => irq.push([channel, level]), { base: 0x37000000, channels: 44 });
 const i2s = new AppleI2S(cpu, 0, { send: (name, value) => events.push([name, value]) }, dma,
-    { base: 0x34190000, registers: 0, clock_rate: regs => n94_i2s_rate(regs, pmgr) });
+    { base: 0x34190000, registers: 0, clock_rate: regs => n94_i2s_rate(regs, pmgr), output_gain: () => codec.speaker_gain() });
 pmgr[0x110 / 4] = 0x90000C00; pmgr[0x114 / 4] = 2822400;
 assert.equal(n94_i2s_rate(i2s.regs, pmgr), 44100);
 for(let index = 0; index < 4; index++)
@@ -63,5 +76,60 @@ const pcm = events.filter(([name]) => name === "dac-send-data");
 assert.equal(pcm.reduce((n, [, data]) => n + data[0].length, 0), 441);
 assert.equal(pcm[0][1][0][0], 0.25); assert.equal(pcm[0][1][1][0], -0.5);
 i2s.write(0, 0x1A0); assert.equal(i2s.read(0), 0x1A2);
+
+// 13G37 leaves the channel total at zero and refills descriptor batches.
+// A short batch must emit only the bytes actually read, never a stale tail.
+i2s.reset(); dma.reset(); events.length = 0; irq.length = 0;
+view.setUint32(0x100, 0x80000120, true);
+[0x80000140, 0x103, 0x80002000, 127 * 4].forEach((word, i) => view.setUint32(0x120 + i * 4, word, true));
+for(let frame = 0; frame < 127; frame++)
+{
+    view.setInt16(0x2000 + frame * 4, -4096, true);
+    view.setInt16(0x2002 + frame * 4, 16384, true);
+}
+i2s.write(0, 0x181);
+dma.write(channel + 8, 0x34190010); dma.write(channel + 20, 0x80000100); dma.write(channel, 0x19);
+i2s.poll(); assert.equal(i2s.frames, 0, "an uncounted ring still waits for its sample clock");
+now = 25; i2s.poll();
+assert.equal(i2s.frames, 441, "a short zero-count batch consumes exactly its descriptor length");
+assert.equal(dma.read(channel + 12), 0);
+assert.equal(dma.read(channel + 20), 0x80000120);
+assert.ok(irq.some(([n, level]) => n === 31 && level));
+const ring_pcm = () => events.filter(([name]) => name === "dac-send-data").flatMap(([, data]) => [...data[0]]);
+assert.deepEqual(ring_pcm(), new Array(441).fill(0.25));
+dma.write(channel, 0x19); irq.length = 0;
+now = 26; i2s.poll();
+assert.equal(i2s.frames, 485); assert.equal(dma.read(channel + 12), 0);
+assert.equal(dma.read(channel + 16), 0x80002000 + 44 * 4);
+assert.equal(irq.some(([, level]) => level), false, "partial ring progress does not signal completion");
+const ring_state = [i2s.get_state(), dma.get_state()];
+now = 30; i2s.poll();
+assert.equal(i2s.frames, 568);
+assert.equal(dma.read(channel + 20), 0x80000140);
+const expected = [...new Array(441).fill(0.25), ...new Array(127).fill(-0.125)];
+assert.deepEqual(ring_pcm(), expected, "refilled batches preserve every sample without padding");
+dma.set_state(ring_state[1]); i2s.set_state(ring_state[0]); events.length = 0;
+now = 30; i2s.poll();
+assert.equal(i2s.frames, 568);
+assert.deepEqual(ring_pcm(), new Array(127).fill(-0.125), "snapshot retains partial DMA and unpresented PCM in an uncounted ring");
+events.length = 0;
+dma.write(channel, 0x19); now = 31; i2s.poll();
+assert.equal(i2s.frames, 568); assert.deepEqual(ring_pcm(), [], "an invalid next descriptor cannot emit stale audio");
+assert.ok(dma.read(channel) & 0x40000);
+
+// Volume belongs to the codec, while DMA position continues even when muted.
+i2s.reset(); dma.reset(); events.length = 0;
+view.setUint32(0x100, 0, true);
+codec.write(0x1f, 0x19);
+const muted = codec.get_state();
+i2s.write(0, 0x181);
+dma.write(channel + 8, 0x34190010); dma.write(channel + 20, 0x80000100); dma.write(channel, 0x19);
+now = 41; i2s.poll();
+assert.equal(i2s.frames, 441); assert.deepEqual(ring_pcm(), new Array(441).fill(0));
+codec.write(0x1f, 0x0c); events.length = 0;
+dma.write(channel + 20, 0x80000100); dma.write(channel, 0x19); now = 51; i2s.poll();
+assert.equal(i2s.frames, 882);
+assert.ok(ring_pcm().every(sample => Math.abs(sample - 0.25 * Math.pow(10, -6 / 20)) < 1e-7), "both DMA ring and codec gain reach actual PCM");
+codec.set_state(muted); assert.equal(codec.speaker_gain(), 0, "snapshot restores volume from the codec's registers");
 pmgr[0x110 / 4] = 0; assert.equal(n94_i2s_rate(i2s.regs, pmgr), 0);
-console.log("PASS: N94 native FIFO codec identity and headset controls, NCO dividers, DMA channel 31, paced stereo PCM and clock stop");
+console.log("PASS: N94 codec and headset controls, NCO, counted and zero-count DMA rings, exact PCM, snapshot and clock stop");
