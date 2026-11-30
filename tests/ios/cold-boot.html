@@ -160,6 +160,8 @@ window.boot_test.native_shutdown = native_shutdown;
 async function sample()
 {
     const diagnostics = await emulator.get_diagnostics(query.has("deep"));
+    if(n94 && !diagnostics.graphics?.native)
+        throw Error("Native UI timing requires an active guest GLES bridge");
     if((desktop_limit || query.has("expect_parallel")) && (diagnostics.clock?.mode !== "normal" || diagnostics.clock.rate !== 1 ||
         diagnostics.clock.paused || diagnostics.clock.discarded_host_ms !== 0))
         throw Error("Cold boot timing requires a running normal rate-1 clock without discarded host time");
@@ -183,7 +185,11 @@ async function sample()
         const pixels = context.getImageData(0,0,640,960).data;
         let lit = 0, total = 0;
         for(let p=0;p<pixels.length;p+=64) { total++; if(pixels[p]+pixels[p+1]+pixels[p+2]>90) lit++; }
-        if(!first_frame && lit > total * 0.6)
+        const lock_score=lock_reference&&!desktop?lock_controls_score(pixels):Infinity;
+        const lock_threshold=firmware.build==="13G37"?18:12;
+        // Fresh iOS 9 can use a black wallpaper. Observed native controls
+        // establish a visible frame even when most pixels remain dark.
+        if(!first_frame && (lit > total * 0.6 || lock_score<lock_threshold))
         {
             first_frame = true;
             milestones.push({ cycle, ms: elapsed(), event: "first-visible-frame" });
@@ -191,7 +197,7 @@ async function sample()
         }
         if(lock_reference && !desktop)
         {
-            const score=lock_controls_score(pixels), threshold=firmware.build==="13G37"?18:12;
+            const score=lock_score, threshold=lock_threshold;
             lock_matched=score<threshold?lock_matched+1:0;
             const ready=lock_matched>=2;
             if(ready && !lock_ready) milestones.push({cycle,ms:elapsed(),event:"native-lock-controls-ready",score});
@@ -423,7 +429,9 @@ try
         const size = ios_media_size(firmware);
         const boot_media = n94 ? await copy_input("boot-media.img", size, size, false) : disk;
         log("Image copy (excluded from power-on): " + Math.round(performance.now() - imported) + "ms");
-        config = new_ios_config("Cold boot timing", boot_media, !n94 || query.has("webgpu"), firmware);
+        // This harness measures native UI startup. browser_runner consumes
+        // webgpu=1 as a host flag; it is not a guest URL option.
+        config = new_ios_config("Cold boot timing", boot_media, true, firmware);
         config.ios.cellular = query.has("cellular");
         if(n94)
         {
@@ -432,6 +440,7 @@ try
         }
         if(query.has("console")) { const store=await VMStore.open();config=await store.put(config);store.close(); }
     }
+    if(!config.ios.gles_proxy) throw Error("Native UI timing requires the guest GLES bridge");
     options = config_to_options(config, { debug: false, query_append: "", screen_container: document.getElementById("screen") });
     options.wasm_path = "/build/v86-arm64.wasm";
     options.cpu_worker_url = query.has("profile") ? "/build/ios-boot-profile-worker.js" : "/build/cpu-worker.js";
@@ -444,7 +453,7 @@ try
         if(!closed) await sample();
         if(!closed && query.has("keepawake") && !first_frame && elapsed()-last_wake>20000)
         { document.getElementById("home").click(); last_wake=elapsed(); }
-        if(!closed && query.has("auto_wake") && first_frame && !desktop && screen_asleep && elapsed()-last_wake>5000)
+        if(!closed && query.has("auto_wake") && !desktop && screen_asleep && elapsed()-last_wake>5000)
         {
             if(frame)
             {
@@ -503,23 +512,24 @@ try
 }
 catch(error)
 {
-    if(query.has("manual_cleanup") || frame && emulator && !console_closed())
+    const detail = String(error.stack || error);
+    if(emulator && !console_closed() && (query.has("manual_cleanup") || frame))
     {
-        window.boot_test.failure=String(error.stack);
-        await artifact("failure.json",JSON.stringify({error:String(error.stack),cycles,native_shutdown_required:!console_closed()}));
-        log(error.stack);
+        window.boot_test.failure=detail;
+        await artifact("failure.json",JSON.stringify({error:detail,cycles,native_shutdown_required:!console_closed()}));
+        log(detail);
         document.getElementById("result").textContent="Running: acceptance failed; awaiting native shutdown cleanup";
         if(!query.has("manual_cleanup"))
         {
             try
             {
                 await native_shutdown("failed-native-shutdown");
-                await artifact("failure.json",JSON.stringify({error:String(error.stack),cycles,native_shutdown_required:false,native_cleanup_completed:true}));
-                document.getElementById("result").textContent="FAIL: "+error.stack+"; native shutdown cleanup completed";
+                await artifact("failure.json",JSON.stringify({error:detail,cycles,native_shutdown_required:false,native_cleanup_completed:true}));
+                document.getElementById("result").textContent="FAIL: "+detail+"; native shutdown cleanup completed";
             }
             catch(cleanup)
             {
-                await artifact("failure.json",JSON.stringify({error:String(error.stack),cleanup_error:String(cleanup.stack),cycles,native_shutdown_required:!console_closed()}));
+                await artifact("failure.json",JSON.stringify({error:detail,cleanup_error:String(cleanup.stack),cycles,native_shutdown_required:!console_closed()}));
                 log("Native cleanup needs attention: "+cleanup.stack);
             }
         }
@@ -527,8 +537,8 @@ catch(error)
     else
     {
     await emulator?.stop().catch(()=>{});
-    log(error.stack); await artifact("serial.txt", serial).catch(()=>{});
-    document.getElementById("result").textContent = "FAIL: " + error.stack;
+    log(detail); await artifact("serial.txt", serial).catch(()=>{});
+    document.getElementById("result").textContent = "FAIL: " + detail;
     }
 }
 </script>
