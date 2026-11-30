@@ -146,7 +146,9 @@ async function native_shutdown(prefix = "native-shutdown")
     // Release over the native iOS 9 slider's right endpoint, inside its
     // control. Releasing at the panel edge can leave it fully dragged
     // without issuing the native shutdown request.
-    await slide(ios9?118:105,ios9?520:605,ios9?155:135,2100);
+    // A busy first-boot HID consumer may sample the final movement late.
+    // Hold inside the full travel range before sending the release.
+    await slide(ios9?118:105,ios9?550:605,ios9?155:135,ios9?3500:2100,ios9?1500:100);
     const deadline=performance.now()+120000;
     while(!console_closed())
     {
@@ -268,7 +270,7 @@ async function start()
     if(!query.has("console")) emulator.run();
 }
 const touch = points => emulator.bus.send("touch", { width: 640, height: 960, touches: points });
-async function slide(from, to, y, duration = 1100)
+async function slide(from, to, y, duration = 1100, end_hold_ms = 100)
 {
     // Use native-ui-probe's touch channel so host mouse movement cannot
     // move/release the scripted finger. Keep the same Down/Move/Up timing.
@@ -285,7 +287,7 @@ async function slide(from, to, y, duration = 1100)
             if(t===1) break;
             await sleep(16);
         }
-        await sleep(100);
+        await sleep(end_hold_ms);
     }
     finally { touch([]); }
 }
