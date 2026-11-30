@@ -314,7 +314,7 @@ export const STATICS = {
     // instance's progress through it and the entry its DSB waits for, its
     // batch since the last DSB, the kicks it sent; its counters)
     "aarch64/tlb.rs": { TLBS: "core", GENERATION: "cache", RING_NEXT: "machine", RING_ENTRIES: "machine", RING_ACKED: "machine",
-        RING_SEEN: "core", PENDING: "core", BATCH: "core", BATCH_CODE: "core", BATCH_ALL: "core", KICKED_FOR: "cache", RING_STATS: "debug" },
+        RING_SEEN: "core", PENDING: "core", KICKED_FOR: "cache", RING_STATS: "debug" },
     // the cooperative cores (P3.9): the saved state of the cores not
     // running, their pending events, the round robin, the global monitor
     // (P3.7); each core's event stream (P4.3)
