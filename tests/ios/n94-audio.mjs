@@ -7,7 +7,8 @@ let now = 0;
 const memory = new Uint8Array(65536), events = [], irq = [];
 const cpu = { mem8: memory, clock: { now: () => now }, devices: {}, io: { register_mmio() {} },
     ram_offset: (at, n) => at >= 0x80000000 && at + n <= 0x80010000 ? at - 0x80000000 : -1,
-    read_blob_physical: (at, n) => memory.slice(at - 0x80000000, at - 0x80000000 + n) };
+    read_blob_physical: (at, n) => memory.slice(at - 0x80000000, at - 0x80000000 + n),
+    write_blob_physical: (bytes, at) => memory.set(bytes, at - 0x80000000) };
 const codec = new AppleCS42L63();
 const headset = new AppleTS3A8235();
 const i2c = new AppleFifoI2C(cpu, 0x33200000, 0x12, { set_line() {} }, new Map([[0x4A, codec], [0x3B, headset]]));
@@ -52,7 +53,8 @@ headset.write(1, 255); assert.equal(headset.read(1), 0, "unused switch registers
 const pmgr = new Uint32Array(0x7000 / 4);
 const dma = new AppleCDMA(cpu, (channel, level) => irq.push([channel, level]), { base: 0x37000000, channels: 44 });
 const i2s = new AppleI2S(cpu, 0, { send: (name, value) => events.push([name, value]) }, dma,
-    { base: 0x34190000, registers: 0, clock_rate: regs => n94_i2s_rate(regs, pmgr), output_gain: () => codec.speaker_gain() });
+    { base: 0x34190000, registers: 0, receive_port: 0x34190038,
+        clock_rate: regs => n94_i2s_rate(regs, pmgr), output_gain: () => codec.speaker_gain() });
 pmgr[0x110 / 4] = 0x90000C00; pmgr[0x114 / 4] = 2822400;
 assert.equal(n94_i2s_rate(i2s.regs, pmgr), 44100);
 for(let index = 0; index < 4; index++)
@@ -131,5 +133,40 @@ dma.write(channel + 20, 0x80000100); dma.write(channel, 0x19); now = 51; i2s.pol
 assert.equal(i2s.frames, 882);
 assert.ok(ring_pcm().every(sample => Math.abs(sample - 0.25 * Math.pow(10, -6 / 20)) < 1e-7), "both DMA ring and codec gain reach actual PCM");
 codec.set_state(muted); assert.equal(codec.speaker_gain(), 0, "snapshot restores volume from the codec's registers");
+
+const receive = 32 * 4096;
+now = 0; i2s.reset(); dma.reset(); events.length = 0; irq.length = 0;
+[0, 0x103, 0x80003000, bytes].forEach((word, i) => view.setUint32(0x140 + i * 4, word, true));
+memory.fill(0x7d, 0x3000, 0x3000 + bytes + 4);
+i2s.write(0, 0x181);
+dma.write(receive + 8, 0x34190038); dma.write(receive + 20, 0x80000140); dma.write(receive, 0x19);
+i2s.poll(); assert.equal(i2s.receive_frames, 0);
+now = 5; i2s.poll();
+assert.equal(i2s.receive_frames, 220); assert.equal(i2s.frames, 0);
+assert.equal(dma.read(receive + 12), 0); assert.equal(dma.read(receive + 16), 0x80003000 + 880);
+assert.ok(memory.subarray(0x3000, 0x3000 + 880).every(b => b === 0));
+assert.ok(memory.subarray(0x3000 + 880, 0x3000 + bytes + 4).every(b => b === 0x7d));
+assert.equal(irq.some(([, level]) => level), false);
+const receive_state = [i2s.get_state(), dma.get_state()];
+now = 10; i2s.poll();
+assert.equal(i2s.receive_frames, 441); assert.equal(ring_pcm().length, 0, "capture DMA never emits speaker PCM");
+assert.ok(irq.some(([n, level]) => n === 32 && level));
+assert.ok(memory.subarray(0x3000, 0x3000 + bytes).every(b => b === 0));
+assert.equal(memory[0x3000 + bytes], 0x7d, "a short receive batch cannot overwrite its destination tail");
+dma.set_state(receive_state[1]); i2s.set_state(receive_state[0]); now = 10; i2s.poll();
+assert.equal(i2s.receive_frames, 441, "receive snapshot resumes its partial descriptor at the original sample time");
+
+now = 0; i2s.reset(); dma.reset(); events.length = 0;
+codec.write(0x1f, 0x18); i2s.write(0, 0x181);
+dma.write(channel + 8, 0x34190010); dma.write(channel + 12, bytes); dma.write(channel + 20, 0x80000100); dma.write(channel, 0x19);
+dma.write(receive + 8, 0x34190038); dma.write(receive + 12, bytes); dma.write(receive + 20, 0x80000140); dma.write(receive, 0x19);
+now = 5; i2s.poll(); assert.equal(i2s.frames, 220); assert.equal(i2s.receive_frames, 220);
+now = 10; i2s.poll(); assert.equal(i2s.frames, 441); assert.equal(i2s.receive_frames, 441);
+assert.equal(dma.read(channel + 12), 0); assert.equal(dma.read(receive + 12), 0);
+assert.deepEqual(ring_pcm(), new Array(441).fill(0.25), "receive and playback use independent DMA cursors on the same clock");
+i2s.set_state(i2s.get_state().slice(0, 5));
+assert.equal(i2s.receive_frames, 0, "older snapshots contain no receive progress");
 pmgr[0x110 / 4] = 0; assert.equal(n94_i2s_rate(i2s.regs, pmgr), 0);
+dma.write(receive + 12, bytes); dma.write(receive + 20, 0x80000140); dma.write(receive, 0x19);
+now = 1000; i2s.poll(); assert.equal(i2s.receive_frames, 0); assert.equal(dma.read(receive + 12), bytes, "capture stops with its hardware clock");
 console.log("PASS: N94 codec and headset controls, NCO, counted and zero-count DMA rings, exact PCM, snapshot and clock stop");

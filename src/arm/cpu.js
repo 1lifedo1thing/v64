@@ -373,6 +373,7 @@ A64CPU.prototype.init = function(settings, device_bus)
         for(let n = 0; n < 4; n++)
             this.devices["apple_i2s" + n] = new AppleI2S(this, n, device_bus, dma, { base: 0x34190000 + n * 0x1000, registers: 0,
                 clock_rate: regs => n94_i2s_rate(regs, smp.pmgr, n),
+                receive_port: 0x34190038 + n * 0x1000,
                 output_gain: () => this.devices.apple_audio_codec.speaker_gain() });
         this.devices.apple_i2s_switch = new AppleRegisterWindow(this, "i2s-switch", 0x3FA01000, 0x1000);
         const cellular = settings.ios_cellular && !settings.initrd;

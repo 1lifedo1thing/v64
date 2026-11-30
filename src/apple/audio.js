@@ -110,6 +110,10 @@ export class AppleI2S
         this.clock_rate = options.clock_rate || (() => (cpu.devices?.apple_timer?.regs[(0x104 + index * 0x10) >>> 2] || 0) / 64);
         this.output_gain = options.output_gain || (() => 1);
         this.last = cpu.clock?.now() || 0;
+        this.receive_port = options.receive_port ?? null;
+        this.receive_last = this.last;
+        this.receive_frames = 0;
+        this.receive_buffer = new Uint8Array(8192 * 4);
         this.rate = 0;
         this.frames = 0;
         this.dma_buffer = new Uint8Array(8192 * 4);
@@ -117,6 +121,7 @@ export class AppleI2S
         this.pcm_used = 0;
         this.regs = new Uint32Array(0xc00 / 4);
         dma?.ports.set(this.port, () => { this.last = this.cpu.clock.now(); });
+        if(this.receive_port !== null) dma?.ports.set(this.receive_port, () => { this.receive_last = this.cpu.clock.now(); });
         cpu.io.register_mmio(base, 0x1000, {
             name: "i2s",
             read: offset => this.read(offset - registers),
@@ -142,8 +147,9 @@ export class AppleI2S
         const now = this.cpu.clock.now(), rate = this.clock_rate(this.regs);
         if(!(this.regs[0] & 1) || !Number.isInteger(rate) || rate < 8000 || rate > 192000)
         {
-            this.flush_pcm();this.last = now;return;
+            this.flush_pcm();this.last = this.receive_last = now;return;
         }
+        this.poll_receive(now, rate);
         for(let n = 1; n < this.dma.channel.length / 8; n++)
         {
             const i = n * 8;
@@ -183,6 +189,31 @@ export class AppleI2S
         this.flush_pcm();this.last = now;
     }
 
+    poll_receive(now, rate)
+    {
+        if(this.receive_port === null) return;
+        for(let n = 1; n < this.dma.channel.length / 8; n++)
+        {
+            const i = n * 8;
+            if(!(this.dma.channel[i] & 1) || this.dma.channel[i + 2] !== this.receive_port) continue;
+            const frames = Math.min(8192, Math.floor(Math.max(0, now - this.receive_last) * rate / 1000));
+            if(!frames) return;
+            const uncounted = (this.dma.channel[i] & 0x10) && !this.dma.channel[i + 3];
+            const bytes = this.receive_buffer.subarray(0, uncounted ? frames * 4 : Math.min(frames * 4, this.dma.channel[i + 3]));
+            // No microphone is connected. The N94 stereo S16 receive clock
+            // still advances DMA and its native completion interrupts.
+            bytes.fill(0);
+            let transferred = 0;
+            this.dma.transfer(this.receive_port, bytes, true, count => { transferred += count; });
+            const used = Math.min(bytes.length, transferred) & ~3;
+            if(!used) { this.receive_last = now;return; }
+            this.receive_last += used / 4 * 1000 / rate;
+            this.receive_frames += used / 4;
+            return;
+        }
+        this.receive_last = now;
+    }
+
     flush_pcm()
     {
         const used = this.pcm_used;
@@ -198,8 +229,8 @@ export class AppleI2S
         this.bus.send("dac-send-data", [left, right]);
     }
 
-    reset() { this.regs.fill(0);this.last = this.cpu.clock?.now() || 0;this.frames = 0;this.rate = 0;this.pcm_used = 0; }
-    get_state() { return [this.regs.slice(), this.last, this.frames, this.rate, this.pcm_buffer.slice(0, this.pcm_used)]; }
+    reset() { this.regs.fill(0);this.last = this.receive_last = this.cpu.clock?.now() || 0;this.frames = this.receive_frames = 0;this.rate = 0;this.pcm_used = 0; }
+    get_state() { return [this.regs.slice(), this.last, this.frames, this.rate, this.pcm_buffer.slice(0, this.pcm_used), this.receive_last, this.receive_frames]; }
     set_state(state)
     {
         const pending = state[4] || new Uint8Array(0);
@@ -208,5 +239,6 @@ export class AppleI2S
         this.regs.set(state[0]);this.last = state[1] ?? (this.cpu.clock?.now() || 0);
         this.frames = state[2] || 0;this.rate = state[3] || 0;
         this.pcm_buffer.set(pending);this.pcm_used = pending.length;
+        this.receive_last = state[5] ?? this.last;this.receive_frames = state[6] || 0;
     }
 }
