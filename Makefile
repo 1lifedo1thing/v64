@@ -2217,6 +2217,7 @@ ios-tests: build/v86-arm64.wasm build/v86-arm64-parallel.wasm
 	node tests/ios/n94-offline.mjs
 	node tests/ios/n94-cellular.mjs
 	node tests/ios/wlan-hardware.mjs
+	node --test tests/ios/wlan-control.mjs
 	node tests/ios/multitouch-device.mjs
 	node tests/ios/sensors.mjs
 	node tests/ios/dart.mjs

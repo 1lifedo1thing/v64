@@ -14,6 +14,10 @@ const WLC_GET_PHYTYPE = 39;
 const WLC_SCAN = 50;
 const WLC_SCAN_RESULTS = 51;
 const WLC_DISASSOC = 52;
+const WLC_GET_ROAM_TRIGGER = 54;
+const WLC_SET_ROAM_TRIGGER = 55;
+const WLC_GET_ROAM_DELTA = 56;
+const WLC_SET_ROAM_DELTA = 57;
 const WLC_GET_COUNTRY = 83;
 const WLC_GET_PM = 85;
 const WLC_SET_PM = 86;
@@ -23,6 +27,8 @@ const WLC_GET_VALID_CHANNELS = 217;
 const WLC_GET_VAR = 262;
 const WLC_SET_VAR = 263;
 const BCME_UNSUPPORTED = -23;
+const BCME_BADARG = -2;
+const BCME_BADBAND = -13;
 const BCME_NOTASSOCIATED = -28;
 const WLC_E_SET_SSID = 0;
 const WLC_E_LINK = 16;
@@ -79,6 +85,8 @@ export class BCMWLANControl
         /** @type {boolean} */ this.scan_found;
         /** @type {!Uint8Array} */ this.country;
         /** @type {!Map<string, !Uint8Array>} */ this.variables;
+        /** @type {number} */ this.roam_trigger;
+        /** @type {number} */ this.roam_delta;
         this.reset();
     }
 
@@ -89,9 +97,11 @@ export class BCMWLANControl
         this.associated = this.scan_found = false;
         this.country = Uint8Array.of(88, 88, 0, 0);
         this.variables = new Map([["scan_home_away_time", words_le(100)]]);
+        this.roam_trigger = -75;
+        this.roam_delta = 20;
     }
 
-    get_state() { return [this.up, this.radio_disabled, this.country.slice(), Array.from(this.variables.entries())]; }
+    get_state() { return [this.up, this.radio_disabled, this.country.slice(), Array.from(this.variables.entries()), this.roam_trigger, this.roam_delta]; }
     set_state(state)
     {
         this.reset();
@@ -99,6 +109,8 @@ export class BCMWLANControl
         this.radio_disabled = state[1];
         this.country = state[2].slice();
         this.variables = new Map(state[3]);
+        this.roam_trigger = state[4] ?? -75;
+        this.roam_delta = state[5] ?? 20;
     }
 
     firmware_event(type, status, flags = 0, payload = new Uint8Array(0))
@@ -185,6 +197,30 @@ export class BCMWLANControl
             payload = new Uint8Array(0);
         }
         if(command === WLC_GET_COUNTRY) payload = this.country;
+        // Fullmac direct-dBm roam settings use {value, band} little-endian
+        // words. This offline radio exposes only its existing 2.4 GHz band.
+        if(command >= WLC_GET_ROAM_TRIGGER && command <= WLC_SET_ROAM_DELTA)
+        {
+            const set = command === WLC_SET_ROAM_TRIGGER || command === WLC_SET_ROAM_DELTA;
+            const trigger = command === WLC_GET_ROAM_TRIGGER || command === WLC_SET_ROAM_TRIGGER;
+            const band = body.length >= 8 ? input.getUint32(CDC_HEADER_BYTES + 4, true) : 0;
+            if(body.length < (set ? 4 : 0)) error = BCME_BADARG;
+            else if(band !== 0 && band !== 2 && band !== 3) error = BCME_BADBAND;
+            else
+            {
+                const value = set ? input.getInt32(CDC_HEADER_BYTES, true) : trigger ? this.roam_trigger : this.roam_delta;
+                if(set && (trigger ? value < -100 || value >= 0 : value < 0 || value > 100)) error = BCME_BADARG;
+                else
+                {
+                    if(set)
+                    {
+                        if(trigger) this.roam_trigger = value;
+                        else this.roam_delta = value;
+                    }
+                    payload = set ? new Uint8Array(0) : words_le(value, band);
+                }
+            }
+        }
         if(command === WLC_GET_VALID_CHANNELS) payload = words_le(CHANNELS.length, ...CHANNELS);
         if(command === WLC_SCAN && this.scan(body, false)) payload = new Uint8Array(0);
         if(command === WLC_SCAN_RESULTS) payload = scan_results(null, null);
@@ -223,6 +259,25 @@ export class BCMWLANControl
         if(command === WLC_GET_VAR && variable === "ver") payload = encoder.encode(this.version + "\0");
         if(command === WLC_GET_VAR && variable === "cap") payload = encoder.encode("sta 11n\0");
         if(command === WLC_GET_VAR && variable === "cur_etheraddr") payload = this.mac;
+        if(variable === "allmulti")
+        {
+            if(command === WLC_GET_VAR) payload = this.variables.get(variable) ?? words_le(0);
+            else if(body.length < end + 5 || input.getUint32(CDC_HEADER_BYTES + end + 1, true) > 1) error = BCME_BADARG;
+            else
+            {
+                this.variables.set(variable, body.slice(end + 1, end + 5));
+                payload = new Uint8Array(0);
+            }
+        }
+        if(variable === "mpc_dur" || variable === "pm_dur")
+        {
+            // No AP or firmware power-save/MPC sleep is entered by this
+            // model. Its accumulated sleep duration is therefore zero;
+            // the documented SET operation clears that accumulator.
+            if(command === WLC_GET_VAR) payload = words_le(0);
+            else if(body.length < end + 5) error = BCME_BADARG;
+            else payload = new Uint8Array(0);
+        }
         if(command === WLC_GET_VAR && this.variables.has(variable)) payload = this.variables.get(variable);
         if(command === WLC_SET_VAR && CONFIG_VARIABLES.has(variable) && end >= 0)
         {
