@@ -204,12 +204,8 @@ pub fn a64_tlb_ring_stat(field: u32) -> u32 {
             .unwrap_or(0)
     }
 }
-/// Entries posted since this core's last completed DSB (a batch): IC posts
-/// once a batch, and after BATCH_PAGES pages one full flush stands for the rest
-static mut BATCH: u32 = 0;
-static mut BATCH_CODE: bool = false;
-static mut BATCH_ALL: bool = false;
-const BATCH_PAGES: u32 = 32;
+/// Flush locally once when a safe point has accumulated many entries.
+const FULL_FLUSH_THRESHOLD: u32 = 32;
 /// The pending entry each core was last kicked for (synced kicks a core once a batch)
 static mut KICKED_FOR: [u32; MAX_CORES] = [0; MAX_CORES];
 
@@ -220,16 +216,8 @@ fn post(kind: u64, page: u64, asid: u16) {
         return;
     }
     unsafe {
-        // (a batch: one IC entry; many pages: one full flush)
-        let kind = match kind {
-            RING_CODE if BATCH_CODE => return,
-            RING_PAGE | RING_PAGE_ALL_ASIDS | RING_ASID if BATCH_ALL => return,
-            RING_PAGE | RING_PAGE_ALL_ASIDS if BATCH >= BATCH_PAGES => RING_ALL,
-            _ => kind,
-        };
-        BATCH += 1;
-        BATCH_CODE |= kind == RING_CODE;
-        BATCH_ALL |= kind == RING_ALL;
+        // A peer can consume a full flush and refill a translation between
+        // two TLBIs. Every request must advance the sequence waited on by DSB.
         let next = crate::parallel::machine(&raw mut RING_NEXT);
         let seq = crate::parallel::fetch_add32(next, 1).wrapping_add(1);
         let entry = crate::parallel::machine(&raw mut RING_ENTRIES)
@@ -257,6 +245,9 @@ pub fn poll() {
     }
     unsafe {
         let next = crate::parallel::word_load(crate::parallel::machine(&raw mut RING_NEXT));
+        // IC entries through this sequence must include writes visible to
+        // the code poll before their acknowledgement becomes visible.
+        crate::parallel::code::poll();
         let first = RING_SEEN;
         if next == first {
             return;
@@ -265,7 +256,10 @@ pub fn poll() {
         let count = next.wrapping_sub(first);
         let ring = crate::parallel::machine(&raw mut RING_ENTRIES).cast::<[u64; 2]>();
         let mut overflow = count as usize > RING;
-        if !overflow {
+        if count > FULL_FLUSH_THRESHOLD {
+            flush_local();
+        }
+        else {
             for i in 1..=count {
                 let seq = first.wrapping_add(i);
                 let entry = ring.add(seq as usize % RING);
@@ -284,6 +278,7 @@ pub fn poll() {
                 let Some(meta) = meta
                 else {
                     overflow = true;
+                    flush_local();
                     break;
                 };
                 let page = crate::parallel::load64((&raw const (*entry)[1]).cast());
@@ -299,7 +294,6 @@ pub fn poll() {
             }
         }
         if overflow {
-            flush_local();
             RING_STATS[3] += 1;
         }
         RING_STATS[2] = RING_STATS[2].wrapping_add(count);
@@ -339,9 +333,6 @@ pub fn synced() -> bool {
         }
         if done {
             PENDING = 0;
-            BATCH = 0;
-            BATCH_CODE = false;
-            BATCH_ALL = false;
         }
         else {
             RING_STATS[1] += 1;
@@ -355,9 +346,6 @@ pub fn ring_synced_now() {
     unsafe {
         RING_SEEN = crate::parallel::word_load(crate::parallel::machine(&raw mut RING_NEXT));
         PENDING = 0;
-        BATCH = 0;
-        BATCH_CODE = false;
-        BATCH_ALL = false;
         crate::parallel::word_store(
             crate::parallel::machine(&raw mut RING_ACKED)
                 .cast::<u32>()

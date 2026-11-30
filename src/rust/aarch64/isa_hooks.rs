@@ -70,7 +70,6 @@ pub unsafe fn lock_for_test_fault() { crate::aarch64::gic::lock_for_test_fault()
 #[inline]
 pub fn poll() {
     if crate::parallel::active() {
-        unsafe { crate::parallel::code::poll() };
         crate::aarch64::tlb::poll();
     }
 }

@@ -22,12 +22,13 @@ for(const jit of [false, true])
         for(let i = 0x400; i < 0x420; i++) table[i] = i << 20 | 0xC0E;
         cpu.write_blob_physical(new Uint8Array(table.buffer), 0x40040000);
         cpu.write_blob_physical(new Uint8Array(new Uint32Array([
-            0xE59F0054, 0xEE020F10, 0xE3A00001, 0xEE030F10, // TTBR0, DACR
+            0xE59F0064, 0xEE020F10, 0xE3A00001, 0xEE030F10, // TTBR0, DACR
             0xEE110F10, 0xE3800001, 0xEE010F10, 0xF57FF06F, // enable MMU, ISB
             0xE3A0C080, 0xE25CC001, 0x1AFFFFFD, // heat the page
-            0xE59F402C, 0xE5940004, 0xE3500000, 0x0AFFFFFC, // wait for host gate
-            0xE3A00001, 0xE5840000, // publish 1
-            0xEE080F13, // mcr p15,0,r0,c8,c3,0: TLBIALLIS
+            0xE59F403C, 0xE5940004, 0xE3500000, 0x0AFFFFFC, // wait for host gate
+            0xE3A00001, 0xEE080F13, 0xE5840000, // TLBIALLIS, then publish 1
+            0xE5941008, 0xE3510000, 0x0AFFFFFC, // wait until AP0 has taken the full flush
+            0xEE080F33, // TLBIMVAIS for a subsequent page-table change
             encoding === "cp15" ? 0xEE070F9A : 0xF57FF04F, // CP15 DSB or DSB SY
             0xE3A00002, 0xE5840000, 0xE320F003, 0xEAFFFFFD, 0x40040000, 0x40050000,
         ]).buffer), 0x40010000);
@@ -52,13 +53,22 @@ for(const jit of [false, true])
         }
         cpu.write_blob_physical(Uint8Array.of(1, 0, 0, 0), 0x40050004);
         while(!mailbox()) { assert.ok(Date.now() < deadline, "AP1 started"); await sleep(1); }
-        await sleep(50);
-        assert.equal(mailbox(), 1, "CP15 DSB cannot publish 2 before AP0 takes the TLBI");
+        const taken = ex.a64_tlb_ring_stat(2);
+        cpu.run_machine_core();
+        assert.ok(ex.a64_tlb_ring_stat(2) > taken, "AP0 consumed the first invalidation");
+        const waits = cpu.parallel.core_counters(1).dsb_waits;
+        cpu.write_blob_physical(Uint8Array.of(1, 0, 0, 0), 0x40050008);
+        while(mailbox() === 1 && cpu.parallel.core_counters(1).dsb_waits === waits)
+        {
+            assert.ok(Date.now() < deadline, "AP1 reached the barrier after the second TLBI");
+            await sleep(1);
+        }
+        assert.equal(mailbox(), 1, "The first acknowledgement cannot complete the second TLBI");
         vm.run();
         while(mailbox() !== 2) { assert.ok(Date.now() < deadline, "DSB completes after AP0 acknowledges"); await sleep(1); }
         await vm.stop();
         const stats = cpu.parallel.core_counters(1);
-        assert.ok(stats.tlbi_posted > 0 && stats.dsb_waits > 0);
+        assert.ok(stats.tlbi_posted >= 2 && stats.dsb_waits > waits);
         assert.ok(stats.dsb_wait_ms > 0 && stats.dsb_wait_intervals > 0);
         if(jit) assert.ok(stats.jit > 0, "AP1 really ran compiled code");
         console.log(`PASS: ${encoding} DSB ${jit ? "JIT" : "interpreter"} waits for remote TLBI; measured ${stats.dsb_wait_ms} ms`);
