@@ -55,7 +55,9 @@ function desktop_score(pixels)
 {
     if(!reference) return Infinity;
     let error = 0, count = 0;
-    for(const [x,y] of [[33,67],[492,595],[33,803],[492,803]])
+    // Fresh imports retain Messages while some prepared seeds omit it,
+    // shifting upper icons. Compare the four native Dock icons instead.
+    for(const [x,y] of [[33,803],[186,803],[339,803],[492,803]])
         for(let row=y;row<y+112;row+=4) for(let col=x;col<x+112;col+=4)
             for(let c=0;c<3;c++) { const p=(row*640+col)*4+c;error+=Math.abs(pixels[p]-reference[p]);count++; }
     return error/count;

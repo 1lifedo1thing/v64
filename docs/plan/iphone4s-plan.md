@@ -1078,10 +1078,14 @@ S24 的游戏声音与音量功能通过后，收尾读取原生 `stacks+mediase
 
 13G37 原版 `AppleIOFSNANDConfigAccess` 只报告两个 8192 字节区域，诊断客户端仍探测第三个 `AppleDiagnosticDataDisplay`。区域 2 的描述符容量为零、提供者指针为空，客户端却执行 `IOMalloc(0)` 并调用读取方法。该方法在任何 NAND I/O 之前返回 `kIOReturnError`（`0xe00002bc`），随后打印 `Failed to diags data region 2`。它不是下载固件文件时的 HTTP 404，也没有证据把首次迁移的数分钟归因于这次立即失败。
 
-启动加载器现在只对 UUID `955c1a97d83f37e0a8e677bc374baded`、诊断 kext 原始 SHA-256 `5c6837620be60c67a03c8750d2c1ea1e4851f5e9ca62fa7e40087dd8bb3ab716` 均匹配的内核，向已加载 RAM 中的客户端方法加入空容量检查。空区沿原方法的空结果返回，有容量的区域继续原有分配、读取及错误处理。原始内核、IPSW 和 NAND 不改写，iOS 6 及其他内核不匹配此补丁。`tests/ios/n94-diagnostics.mjs` 执行实际 Thumb 检查并核对 ABI；本地 `s28-diag-lockscreen/native-region-test.json` 还执行了原版方法，确认区域 0/1 的成功和真正的读取错误保留，区域 2 不再分配、读取或报错。最终无轮询实验的构建正在 `s28-ios9-first-boot-diagnostics/` 从从未开机的独立 S26 副本验证首启。
+启动加载器现在只对 UUID `955c1a97d83f37e0a8e677bc374baded`、诊断 kext 原始 SHA-256 `5c6837620be60c67a03c8750d2c1ea1e4851f5e9ca62fa7e40087dd8bb3ab716` 均匹配的内核，向已加载 RAM 中的客户端方法加入空容量检查。空区沿原方法的空结果返回，有容量的区域继续原有分配、读取及错误处理。原始内核、IPSW 和 NAND 不改写，iOS 6 及其他内核不匹配此补丁。`tests/ios/n94-diagnostics.mjs` 执行实际 Thumb 检查并核对 ABI；本地 `s28-diag-lockscreen/native-region-test.json` 还执行了原版方法，确认区域 0/1 的成功和真正的读取错误保留，区域 2 不再分配、读取或报错。最终无轮询实验的构建在 `s28-ios9-first-boot-diagnostics/` 从从未开机的独立 S26 副本完成首启：仍出现 65 条初始化 `set 4`，但只读取区域 0/1，没有区域 2 失败，最后通过原生 PMU 关机。
 
 双核检查另外复现旧的 TLBI 合并问题：AP0 已处理一次全刷新、随后可重新填入转换时，AP1 的下一次页失效仍可能被旧批次丢弃，DSB 因先前 ACK 提前结束。现在每个失效请求均推进等待序列，密集请求仅在接收端合并成本地全刷新；IC 的代码失效也在对应 ACK 之前处理。旧 Wasm 在第二次请求回归中失败，修复后的 CP15/原生 DSB × 解释器/JIT 四组均通过。此为一致性修复，不宣称它解释所有历史 UI 卡住或收尾失败。
 
 锁屏文字与滑动解锁均纳入实际屏幕更新计数，正常 1×、双核 parallel、无时间丢弃；每轮检查锁屏控件与时钟像素，再确认原生桌面图标。一次八秒诊断曾采到 51,916 次跨核 GLES 空读预检，因此尝试过共享就绪状态和 0.25ms 可唤醒宿主等待。`s28-lockscreen-bounded/ab-completed.json` 的同机预热后六轮交替对照全部通过窗口有效性检查：原路径/候选的文字 FPS 中位数为 **23.178 / 24.381**，解锁为 **13.357 / 12.633**，触控到桌面为 **3502 / 3609 ms**。候选对两类操作的收益不一致，已完整撤销所有共享就绪和等待实现及其专用测试，不发布为帧率优化。没有实测到稳定的锁屏 FPS 提升。
 
 该隔离测试盘已通过原生 PMU 关机并刷新关闭 NAND。此前 S28 control、旧 Wasm candidate 及 coherent 轮次的原生关机/返回桌面失败仍各自保留，不计通过；用户 localhost:8000 的运行 VM 没有被重载或改写。最终代码的 Closure、`make app-check`、ESLint、完整 `make ios-tests` 及 AArch64 Rust 八项测试通过；本机 AArch64 Rust 有原有 `smp.rs:500` unused-unsafe 警告，额外的 `-D warnings` 调用因此失败，正常测试不屏蔽该警告。
+
+新盘诊断轮首次可见锁屏为 **616,529 ms**，未消除首启过慢；本轮中途做了只读诊断，不是与历史 510–524 秒轮次交错的性能对照。360–390 秒的 30 组等待栈中，SpringBoard 均等待 BackBoardServices/FrontBoard，backboardd 有线程等待 `__DMPerformMigration`，DataMigrator 同时有 DataMigration 和 MobileBackup 等待。采样器累计宿主观察耗时约 71ms；其他进程仍在执行，不能据等待栈把 30 秒全部视为可节省的空等。实际待机 PID 后续变化，须结合该盘的原生报告确认 UI 重启原因。
+
+本轮还发现桌面验收的参考图问题：新盘保留 Messages，已准备种子的上半屏布局不同。真实新盘桌面对旧图的四区域误差为 21.068，超过阈值 12，导致桌面时间未记录，不能把测试继续运行时长当作实际启动耗时。现改比对四个固定 Dock 图标，同一真实桌面误差为 0.989、锁屏为 101.356；锁屏仍被拒绝。图像重放回执为 `dock-classification-replay.json`。已有实际桌面截图和原生关机，但本轮没有合格的首次桌面触控计时，不追认一个精确成绩。
