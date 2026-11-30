@@ -284,6 +284,23 @@ export class BCMWLANControl
             this.variables.set(variable, body.slice(end + 1));
             payload = new Uint8Array(0);
         }
+        if(variable === "mcast_list")
+        {
+            // wl_maclist: a little-endian count followed by six bytes per
+            // address. Preserve only the list, excluding transfer padding.
+            if(command === WLC_GET_VAR) payload = this.variables.get(variable) ?? words_le(0);
+            else if(body.length < end + 5) error = BCME_BADARG;
+            else
+            {
+                const size = 4 + input.getUint32(CDC_HEADER_BYTES + end + 1, true) * 6;
+                if(size > body.length - end - 1) error = BCME_BADARG;
+                else
+                {
+                    this.variables.set(variable, body.slice(end + 1, end + 1 + size));
+                    payload = new Uint8Array(0);
+                }
+            }
+        }
         const success = payload !== null;
         const result = new Uint8Array(success ? Math.min(length, maximum - CDC_HEADER_BYTES) : 0);
         if(payload) result.set(payload.subarray(0, result.length));
