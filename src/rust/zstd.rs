@@ -29,26 +29,42 @@ const MALLOC_ALIGN: usize = 16;
 // malloc and free are needed by the zstd library
 #[no_mangle]
 pub unsafe fn v86_malloc(size: u32) -> u32 {
-    let Some(total) = (size as usize).checked_add(MALLOC_ALIGN) else { return 0 };
-    let Ok(layout) = alloc::Layout::from_size_align(total, MALLOC_ALIGN) else { return 0 };
+    let Some(total) = (size as usize).checked_add(MALLOC_ALIGN)
+    else {
+        return 0;
+    };
+    let Ok(layout) = alloc::Layout::from_size_align(total, MALLOC_ALIGN)
+    else {
+        return 0;
+    };
     let addr = alloc::alloc(layout);
-    if addr.is_null() { return 0; }
+    if addr.is_null() {
+        return 0;
+    }
     *(addr as *mut u32) = size;
     addr.add(MALLOC_ALIGN) as u32
 }
 #[no_mangle]
 pub unsafe fn v86_calloc(count: u32, size: u32) -> u32 {
-    let Some(length) = count.checked_mul(size) else { return 0 };
+    let Some(length) = count.checked_mul(size)
+    else {
+        return 0;
+    };
     let ptr = v86_malloc(length);
-    if ptr != 0 { std::ptr::write_bytes(ptr as *mut u8, 0, length as usize); }
+    if ptr != 0 {
+        std::ptr::write_bytes(ptr as *mut u8, 0, length as usize);
+    }
     ptr
 }
 #[no_mangle]
 pub unsafe fn v86_free(addr: u32) {
-    if addr == 0 { return; }
+    if addr == 0 {
+        return;
+    }
     let base = (addr as *mut u8).sub(MALLOC_ALIGN);
     let size = *(base as *const u32);
-    let layout = alloc::Layout::from_size_align(size as usize + MALLOC_ALIGN, MALLOC_ALIGN).unwrap();
+    let layout =
+        alloc::Layout::from_size_align(size as usize + MALLOC_ALIGN, MALLOC_ALIGN).unwrap();
     alloc::dealloc(base, layout)
 }
 
@@ -61,12 +77,19 @@ pub struct ZstdContext {
 
 #[no_mangle]
 pub unsafe fn zstd_create_ctx(src_size: u32) -> *mut ZstdContext {
-    if src_size == 0 { return std::ptr::null_mut(); }
+    if src_size == 0 {
+        return std::ptr::null_mut();
+    }
     let src = alloc::alloc(alloc::Layout::from_size_align(src_size as usize, 1).unwrap());
-    if src.is_null() { return std::ptr::null_mut(); }
+    if src.is_null() {
+        return std::ptr::null_mut();
+    }
     let ctx = ZSTD_createDStream();
     if ctx == 0 {
-        alloc::dealloc(src, alloc::Layout::from_size_align(src_size as usize, 1).unwrap());
+        alloc::dealloc(
+            src,
+            alloc::Layout::from_size_align(src_size as usize, 1).unwrap(),
+        );
         return std::ptr::null_mut();
     }
     Box::into_raw(Box::new(ZstdContext {
@@ -98,7 +121,9 @@ pub unsafe fn zstd_content_size(ctx: *mut ZstdContext) -> u32 {
 #[no_mangle]
 pub unsafe fn zstd_read(ctx: *mut ZstdContext, length: u32) -> *mut u8 {
     let dst = alloc::alloc(alloc::Layout::from_size_align(length.max(1) as usize, 1).unwrap());
-    if dst.is_null() { return dst; }
+    if dst.is_null() {
+        return dst;
+    }
     let mut dst_pos = 0;
     let result = ZSTD_decompressStream_simpleArgs(
         (*ctx).ctx,
@@ -140,6 +165,10 @@ pub unsafe fn snapshot_zstd_input(codec: u32) -> *mut u8 { state_zstd_input(code
 #[no_mangle]
 pub unsafe fn snapshot_zstd_output(codec: u32) -> *const u8 { state_zstd_output(codec) }
 #[no_mangle]
-pub unsafe fn snapshot_zstd_encode(codec: u32, length: u32) -> u32 { state_zstd_encode(codec, length) }
+pub unsafe fn snapshot_zstd_encode(codec: u32, length: u32) -> u32 {
+    state_zstd_encode(codec, length)
+}
 #[no_mangle]
-pub unsafe fn snapshot_zstd_decode(codec: u32, encoded: u32, raw: u32) -> u32 { state_zstd_decode(codec, encoded, raw) }
+pub unsafe fn snapshot_zstd_decode(codec: u32, encoded: u32, raw: u32) -> u32 {
+    state_zstd_decode(codec, encoded, raw)
+}

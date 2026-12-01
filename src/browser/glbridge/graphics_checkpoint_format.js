@@ -56,7 +56,7 @@
     }
 
     async function inspect(saved) {
-        if (saved == null || saved instanceof Uint8Array && !saved.length) return null;
+        if (saved === null || saved === undefined || saved instanceof Uint8Array && !saved.length) return null;
         if (Array.isArray(saved)) {
             if (saved.length !== 5 || saved[0] !== TAG || saved[1] !== VERSION ||
                     saved[2] !== null && !Array.isArray(saved[2]) || saved[3] !== null && !Array.isArray(saved[3]) ||

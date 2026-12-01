@@ -493,7 +493,7 @@
                 return [slot[1], [2, slot[2], slot[3], slot[4], slot[5], slot[6]], slot[8]];
             },
             validate_host_state(checkpoint) {
-                if (checkpoint == null || checkpoint instanceof Uint8Array && !checkpoint.length) return;
+                if (checkpoint === null || checkpoint === undefined || checkpoint instanceof Uint8Array && !checkpoint.length) return;
                 if (!checkpointFormat) throw new Error("The graphics checkpoint codec is unavailable");
                 return checkpointFormat.validate(checkpoint);
             },

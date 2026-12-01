@@ -12,7 +12,7 @@
 
 import assert from "assert/strict";
 import url from "node:url";
-import { zstdDecompressSync } from "node:zlib";
+import { zstdDecompressSync as zstd_decompress_sync } from "node:zlib";
 
 const __dirname = url.fileURLToPath(new URL(".", import.meta.url));
 process.on("unhandledRejection", exn => { throw exn; });
@@ -67,7 +67,7 @@ function as_before_m1(snapshot)
     {
         const [kind, id, offset, encoded, codec] = [0, 4, 8, 20, 24].map(field => bytes.readUInt32LE(at + field));
         let data = bytes.subarray(at + 32, at + 32 + encoded);
-        if(codec) data = zstdDecompressSync(data);
+        if(codec) data = zstd_decompress_sync(data);
         if(kind === 4) data.copy(bitmaps.get(id), offset);
         else if(kind === 2) data.copy(ram, offset);
         else if(bitmaps.has(id))

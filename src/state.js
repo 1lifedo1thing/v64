@@ -148,7 +148,7 @@ export async function save_state(cpu)
 {
     const chunks = [];
     let size = 0;
-    for await(const chunk of create_state_stream(cpu))
+    for await (const chunk of create_state_stream(cpu))
     {
         size += chunk.byteLength;
         if(size > STATE_MAX_SINGLE_BUFFER)
@@ -597,7 +597,7 @@ async function* create_state_stream(cpu)
 export async function save_state_stream(cpu, write)
 {
     if(typeof write !== "function") throw new TypeError("Snapshot writer must be a function");
-    for await(const chunk of create_state_stream(cpu)) await write(chunk);
+    for await (const chunk of create_state_stream(cpu)) await write(chunk);
 }
 
 export function state_stream_source(source)
