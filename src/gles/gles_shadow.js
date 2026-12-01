@@ -1857,7 +1857,7 @@ GLESShadow.prototype.bind_color_buffer = function(handle, color_buffer, texture)
     const c = this.contexts.get(handle);
     const cb = this.rc && this.rc.color_buffers.get(color_buffer);
     if(!c || !cb) return false;
-    const format = cb.format === GL.RGB ? GL.RGB : GL.RGBA;
+    const format = cb.format === GL.LUMINANCE_ALPHA ? GL.LUMINANCE_ALPHA : cb.format === GL.RGB ? GL.RGB : GL.RGBA;
     if(texture)
     {
         const t = bound_texture(c, GL.TEXTURE_2D);
@@ -1865,6 +1865,7 @@ GLESShadow.prototype.bind_color_buffer = function(handle, color_buffer, texture)
         t.images.set(0, { width: cb.width, height: cb.height, format, type: GL.UNSIGNED_BYTE, compressed: false, color_buffer });
         return true;
     }
+    if(format === GL.LUMINANCE_ALPHA) return false;
     const rb = c.group.renderbuffers.get(c.renderbuffer);
     if(!rb) return false;
     Object.assign(rb, { width: cb.width, height: cb.height, format: format === GL.RGB ? GL.RGB8_OES : GL.RGBA8_OES, image: 0, color_buffer, samples: 0 });

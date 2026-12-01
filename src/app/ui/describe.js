@@ -3,6 +3,7 @@
 // and the hardware table of the library's summary and the settings list.
 
 import { format_size } from "./dom.js";
+import { ios_restore, ios_saved_label } from "../../ios/catalog.js";
 import { SYBORG_DEVICE } from "../../symbian/catalog.js";
 import { SYBORG_MIB, SYBORG_PROFILE } from "../../symbian/syborg_profile.js";
 import { NIC_LABELS, SOUND_LABELS } from "./panels/devices.js";
@@ -47,14 +48,19 @@ export function hardware_rows(c)
         ["Phone memory (C:)", describe_image(c.symbian.media.phone)],
         ["Transfer card (E:)", c.symbian.sd ? describe_image(c.symbian.sd) : "Temporary blank card"],
     ];
-    if(c.ios) return [
-        ["iPhone", "iPhone 4 (GSM) · iOS 6.1.3 (" + c.ios.build + ")"],
-        ["Processor", "Apple A4 (Cortex-A8)"],
-        ["Memory", "512 MB"],
-        ["Display", "640 × 960" + (c.ios.gles_proxy ? ", WebGPU" : ", boot diagnostics")],
-        ["NAND", describe_image(c.ios.nand)],
-        ["Network", c.ios.network ? "Virtual IP tunnel · " + c.ios.network_relay : "Offline"],
-    ];
+    if(c.ios)
+    {
+        const profile = ios_restore(c.ios.model, c.ios.build);
+        return [
+            ["iPhone", ios_saved_label(c.ios)],
+            ["Processor", profile?.processor || c.cpu.profile],
+            ["Memory", c.memory.mb + " MB"],
+            ["Display", "640 × 960" + (c.ios.boot_media ? "" : c.ios.gles_proxy ? ", WebGPU" : ", boot diagnostics")],
+            [c.ios.boot_media ? "Boot media" : "NAND", describe_image(c.ios.boot_media || c.ios.nand)],
+            ...(c.ios.boot_media ? [/** @type {[string, string]} */ (["NAND", describe_image(c.ios.nand)])] : []),
+            ["Network", c.ios.cellular ? "Virtual 3G · " + c.ios.network_relay : "Offline"],
+        ];
+    }
     /** @type {Array<[string, string]>} */
     const rows = [
         ["Memory", c.memory.mb + " MB"],

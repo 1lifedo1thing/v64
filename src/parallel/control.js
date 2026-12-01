@@ -48,8 +48,11 @@ export const JIT_ENTRIES = 19;      // entries into compiled code (the x64 page 
 export const REFUSED = 20;          // code installations given up: the other cores had not acknowledged in time
 export const IO_RESULT_HI = 21;     // the high 32 bits of a 64-bit result (OP_A64_MMIO_READ)
 export const STEPS_HI = 22;         // retired instructions, high bits (the ARM core's workers)
-export const RING_STATS = 23;       // (the ARM core's workers, 3 words) TLB maintenance posted, DSBs that waited, entries taken
+export const RING_STATS = 23;       // (the ARM core's workers, 3 words) TLB maintenance posted, unsatisfied ACK polls, entries taken
 export const KICKED = 26;           // (the ARM core's workers) runs a kick ended early
+export const DSB_WAIT_US = 27;      // elapsed time inside bounded acknowledgement waits
+export const DSB_WAIT_INTERVALS = 28;
+export const DSB_WAIT_MAX_US = 29;
 
 export const CONTROL_WORDS = CORE_BASE + CORE_STRIDE * MAX_CORES;
 
@@ -82,6 +85,10 @@ export const OP_RESET = 15;            // triple fault of the BSP is handled by 
 // the ARM core (P8.2): a device register of the virt machine (src/virt/io.js),
 // IO_ADDR the owner | width << 24, IO_V0/IO_V1 the offset, IO_V2/IO_V3 the value
 export const OP_A64_MMIO_READ = 16, OP_A64_MMIO_WRITE = 17;
+// AArch32 user transport: IO_ADDR r0, IO_V0..2 r1..3, IO_V3 points
+// to physical page bases translated and checked by the calling core.
+export const OP_A32_BACKDOOR = 18;
+export const OP_A32_BACKDOOR_READ_READY = 19;
 
 // commands for parked cores (the machine writes them before RESUME)
 export const COMMAND_NONE = 0;

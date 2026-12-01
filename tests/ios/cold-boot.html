@@ -6,11 +6,17 @@
 <script src="/build/glbridge/libv86-webgpu.js"></script>
 <script type="module">
 import { V86 } from "/build/libv86.mjs";
-import { reserve_disk, finish_disk } from "../../src/app/browser_disks.js";
+import { delete_disk, reserve_disk, finish_disk } from "../../src/app/browser_disks.js";
 import { new_ios_config, config_to_options } from "../../src/app/vm_config.js";
 import { NAND_BYTES } from "../../src/apple/nand_geometry.js";
+import { N90_RESTORE, N94_IOS9_RESTORE, ios_restore } from "../../src/ios/catalog.js";
+import { ios_media_size } from "../../src/ios/boot_media.js";
+import { sparse_ppn_size } from "../../src/ios/sparse_nand.js";
 import { VMStore } from "../../src/app/vm_store.js";
 const query = new URLSearchParams(location.search), probe = query.get("probe");
+const n94 = query.get("device") === "n94";
+const firmware = n94 ? ios_restore(N94_IOS9_RESTORE.model, query.get("build") || N94_IOS9_RESTORE.build) : N90_RESTORE;
+const desktop_limit = Number(query.get("max_desktop_ms") || 0);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const log = s => document.getElementById("log").textContent += s + "\n";
 const artifact = async (name, body) => {
@@ -21,6 +27,9 @@ let emulator, serial = "", line = "", power_on, samples = [], milestones = [];
 let options, config, frame, cycle = 0, first_frame = false, desktop = null, matched = 0, reference;
 let last_unlock = -10000, last_wake = -20000;
 let screen_asleep = false;
+let desktop_candidate = false;
+let lock_reference, lock_matched = 0, lock_ready = false;
+let unlock_attempts = 0;
 const cycles = [];
 const interval = Math.max(1000, Number(query.get("sample_ms") || 10000));
 window.boot_test = { get emulator() { return emulator; }, samples, milestones };
@@ -28,17 +37,156 @@ const elapsed = () => performance.now() - power_on;
 const console_closed = () => !!frame?.contentDocument.body.textContent.includes("Powered off.");
 async function capture(name)
 {
+    await refresh_frame();
     const image = emulator.screen_make_screenshot();
     if(image?.src) await artifact(name + ".png", await (await fetch(image.src)).blob());
 }
+async function refresh_frame()
+{
+    emulator.worker_controller?.request_frame(true);
+    const deadline = performance.now() + 5000;
+    while(emulator.worker_controller?.frame_pending)
+    {
+        if(performance.now() >= deadline) throw Error("Panel repaint timed out");
+        await sleep(10);
+    }
+}
+function desktop_score(pixels)
+{
+    if(!reference) return Infinity;
+    let error = 0, count = 0;
+    // Fresh imports retain Messages while some prepared seeds omit it,
+    // shifting upper icons. Compare the four native Dock icons instead.
+    for(const [x,y] of [[33,803],[186,803],[339,803],[492,803]])
+        for(let row=y;row<y+112;row+=4) for(let col=x;col<x+112;col+=4)
+            for(let c=0;c<3;c++) { const p=(row*640+col)*4+c;error+=Math.abs(pixels[p]-reference[p]);count++; }
+    return error/count;
+}
+function native_pixels()
+{
+    return emulator.screen_adapter.get_graphics_canvas().getContext("2d").getImageData(0,0,640,960).data;
+}
+function lock_controls_score(pixels)
+{
+    if(!lock_reference) return Infinity;
+    // Actual native controls, excluding clock, date and carrier text.
+    // A bright wallpaper or a SpringBoard zoom is not an unlock target.
+    const boxes = firmware.build === "13G37" ? [[284,19,72,14],[110,777,380,48]] :
+        [[52,825,108,76],[550,842,46,44]];
+    return Math.max(...boxes.map(([x,y,w,h]) => {
+        let error=0,count=0;
+        for(let row=y;row<y+h;row+=2) for(let col=x;col<x+w;col+=2)
+            for(let c=0;c<3;c++) {const at=(row*640+col)*4+c;error+=Math.abs(pixels[at]-lock_reference[at]);count++;}
+        return error/count;
+    }));
+}
+async function prepare_native_shutdown()
+{
+    // A first pixel response may precede the Phone application's cold load.
+    // Return to an observed responsive SpringBoard before holding Power.
+    let deadline = performance.now()+120000, last_home = -Infinity, stable_since = null;
+    do
+    {
+        if(performance.now()-last_home>5000)
+        {
+            // Use the console's normal short Home press rather than a
+            // separately timed hold while the launched app is settling.
+            frame.contentDocument.getElementById("iphone_home").click();
+            last_home=performance.now();await sleep(1500);stable_since=null;
+        }
+        await sleep(500);await refresh_frame();
+        const d=await emulator.get_diagnostics(false);
+        const pixels=native_pixels();
+        if(d.graphics?.panel?.awake && (!reference || desktop_score(pixels)<12 ||
+            lock_reference && lock_controls_score(pixels)<(firmware.build==="13G37"?18:12)))
+        {
+            stable_since ??= performance.now();
+            if(performance.now()-stable_since>=1000) break;
+        }
+        else stable_since=null;
+        if(performance.now()>deadline) throw Error("Native Home did not return to the desktop before shutdown");
+    } while(true);
+    const doc=frame.contentDocument;
+    doc.getElementById("menu_power").click();doc.getElementById("menu_iphone_shutdown").click();
+    // The menu action holds Power asynchronously. A visible slider alone
+    // does not mean the button was released; dragging while it is still held
+    // can cancel the native menu when that release finally arrives.
+    deadline=performance.now()+10000;
+    while(!doc.body.textContent.includes("Slide to power off on the iPhone"))
+    {
+        if(performance.now()>deadline) throw Error("Console did not release the native Power button");
+        await sleep(50);
+    }
+    await sleep(1500);
+    deadline=performance.now()+45000;
+    while(true)
+    {
+        await sleep(500);await refresh_frame();
+        const pixels=native_pixels(), ios9=firmware.build==="13G37", center=ios9?155:135;
+        let red=0,white=0,total=0;
+        for(let y=center-30;y<center+30;y+=2) for(let x=70;x<140;x+=2)
+        {
+            const p=(y*640+x)*4;total++;
+            if(pixels[p]>130&&pixels[p+1]<120&&pixels[p+2]<120)red++;
+            if(pixels[p]>245&&pixels[p+1]>245&&pixels[p+2]>245)white++;
+        }
+        // iOS 6 uses a red button; iOS 9 uses a white circle with a red glyph.
+        if(ios9 ? red>total*.025&&white>total*.5 : red>total*.2) break;
+        if(performance.now()>deadline)
+        { await capture("native-power-menu-not-present");throw Error("Native power slider was not presented"); }
+    }
+    milestones.push({cycle,ms:elapsed(),event:"native-power-slider-observed"});
+}
+async function native_shutdown(prefix = "native-shutdown")
+{
+    if(!frame) throw Error("Native shutdown uses the actual console");
+    if(console_closed()) return;
+    await prepare_native_shutdown();await capture(prefix+"-slider-"+cycle);
+    const ios9=firmware.build==="13G37";
+    // Release over the native iOS 9 slider's right endpoint, inside its
+    // control. Releasing at the panel edge can leave it fully dragged
+    // without issuing the native shutdown request.
+    // A busy first-boot HID consumer may sample the final movement late.
+    // Hold inside the full travel range before sending the release.
+    await slide(ios9?118:105,ios9?550:605,ios9?155:135,ios9?3500:2100,ios9?1500:100);
+    const deadline=performance.now()+120000;
+    while(!console_closed())
+    {
+        const panic=serial.match(/panic\(cpu[^\r\n]*/i);
+        if(panic) throw Error(panic[0]);
+        if(performance.now()>deadline) {await capture(prefix+"-timeout");throw Error("Native shutdown did not remove power");}
+        await sleep(250);
+    }
+    await artifact(prefix+"-"+cycle+".txt",serial);
+    if(/panic\(cpu/i.test(serial)) throw Error("Native shutdown panicked");
+    cycles[cycle].native_shutdown_ms=elapsed();
+    milestones.push({cycle,ms:cycles[cycle].native_shutdown_ms,event:"native-shutdown"});
+    await artifact("profile.json",JSON.stringify({vm:config.id,cycles,milestones,samples},null,2));
+    await artifact("progress.json",JSON.stringify({vm:config.id,cycles,milestones}));
+    log("Native PMU removed power; console flushed and closed NAND");
+}
+window.boot_test.native_shutdown = native_shutdown;
 async function sample()
 {
     const diagnostics = await emulator.get_diagnostics(query.has("deep"));
+    if(n94 && !diagnostics.graphics?.native)
+        throw Error("Native UI timing requires an active guest GLES bridge");
+    if((desktop_limit || query.has("expect_parallel")) && (diagnostics.clock?.mode !== "normal" || diagnostics.clock.rate !== 1 ||
+        diagnostics.clock.paused || diagnostics.clock.discarded_host_ms !== 0))
+        throw Error("Cold boot timing requires a running normal rate-1 clock without discarded host time");
+    if(query.has("expect_parallel") && (diagnostics.execution?.mode !== "parallel" ||
+        diagnostics.execution.fallback || diagnostics.parallel?.failure))
+        throw Error("Cold boot timing did not retain the requested parallel execution");
     const value = { cycle, ms: elapsed(), ...diagnostics };
     samples.push(value);
-    await artifact("profile.json", JSON.stringify({ cycles, milestones, samples }, null, 2));
+    // Persist each sample once. Keep the full profile for shutdown/finalization;
+    // repeatedly serializing it here made work per tick grow with the run.
+    await artifact("sample-" + cycle + "-" + (samples.length - 1) + ".json", JSON.stringify(value));
+    await artifact("progress.json", JSON.stringify({ vm: config.id, cycles, milestones, sample_ms: value.ms }));
     await artifact("serial.txt", serial);
     await capture("current");
+    const panic = serial.match(/panic\(cpu[^\r\n]*/i);
+    if(panic) throw Error(panic[0]);
     const canvas = emulator.screen_adapter.get_graphics_canvas();
     const context = canvas.getContext("2d");
     if(context && canvas.width === 640 && canvas.height === 960)
@@ -46,21 +194,30 @@ async function sample()
         const pixels = context.getImageData(0,0,640,960).data;
         let lit = 0, total = 0;
         for(let p=0;p<pixels.length;p+=64) { total++; if(pixels[p]+pixels[p+1]+pixels[p+2]>90) lit++; }
-        if(!first_frame && lit > total * 0.6)
+        const lock_score=lock_reference&&!desktop?lock_controls_score(pixels):Infinity;
+        const lock_threshold=firmware.build==="13G37"?18:12;
+        // Fresh iOS 9 can use a black wallpaper. Observed native controls
+        // establish a visible frame even when most pixels remain dark.
+        if(!first_frame && (lit > total * 0.6 || lock_score<lock_threshold))
         {
             first_frame = true;
             milestones.push({ cycle, ms: elapsed(), event: "first-visible-frame" });
             await capture("first-visible-"+cycle);
         }
+        if(lock_reference && !desktop)
+        {
+            const score=lock_score, threshold=lock_threshold;
+            lock_matched=score<threshold?lock_matched+1:0;
+            const ready=lock_matched>=2;
+            if(ready && !lock_ready) milestones.push({cycle,ms:elapsed(),event:"native-lock-controls-ready",score});
+            lock_ready=ready;
+        }
         if(reference && !desktop)
         {
             // Compare only four native app icons, excluding the changing
             // clock/calendar. A lock screen or boot console cannot match.
-            let error = 0, count = 0;
-            for(const [x,y] of [[33,67],[492,595],[33,803],[492,803]])
-                for(let row=y;row<y+112;row+=4) for(let col=x;col<x+112;col+=4)
-                    for(let c=0;c<3;c++) { const p=(row*640+col)*4+c; error+=Math.abs(pixels[p]-reference[p]);count++; }
-            const score = error/count;
+            const score = desktop_score(pixels);
+            desktop_candidate = score < 40;
             matched = score < 12 ? matched+1 : 0;
             if(matched >= 2)
             {
@@ -78,7 +235,8 @@ async function sample()
 async function start()
 {
     power_on = performance.now();
-    first_frame = false; desktop = null; matched = 0; screen_asleep = false; last_unlock = -10000; last_wake = -20000;
+    first_frame = false; desktop = null; matched = 0; desktop_candidate = false; screen_asleep = false; last_unlock = -10000; last_wake = -20000;
+    lock_matched=0;lock_ready=false;unlock_attempts=0;
     cycles.push({ cycle, power_on: new Date(performance.timeOrigin + power_on).toISOString() });
     if(query.has("console"))
     {
@@ -95,7 +253,7 @@ async function start()
     emulator.add_listener("serial0-output-byte", byte => {
         const ch = String.fromCharCode(byte); serial += ch;
         if(ch !== "\n") { line += ch; return; }
-        if(/Darwin Kernel|BSD root:|mounted|QUICKCHECK|FIPS USER|install helper started|AppleMultitouch.*downloaded|syncdefaultsd|SpringBoard|DataMigrator/.test(line))
+        if(/Darwin Kernel|BSD root:|mounted|QUICKCHECK|FIPS USER|System Keybag loaded|install helper started|AppleMultitouch.*downloaded|syncdefaultsd|SpringBoard|DataMigrator/.test(line))
         { const m = { cycle, ms: elapsed(), event: line.trim() }; milestones.push(m); log(Math.round(m.ms / 1000) + "s " + m.event); }
         line = "";
     });
@@ -112,36 +270,186 @@ async function start()
     if(!query.has("console")) emulator.run();
 }
 const touch = points => emulator.bus.send("touch", { width: 640, height: 960, touches: points });
+async function slide(from, to, y, duration = 1100, end_hold_ms = 100)
+{
+    // Use native-ui-probe's touch channel so host mouse movement cannot
+    // move/release the scripted finger. Keep the same Down/Move/Up timing.
+    const position = x => touch([[1,x,y]]);
+    position(from);
+    try
+    {
+        await sleep(150);
+        const begin=performance.now();
+        for(;;)
+        {
+            const t=Math.min(1,(performance.now()-begin)/duration);
+            position(from+(to-from)*t);
+            if(t===1) break;
+            await sleep(16);
+        }
+        await sleep(end_hold_ms);
+    }
+    finally { touch([]); }
+}
+async function measure_touch({ x, y, observe })
+{
+    if(!desktop || screen_asleep || document.hidden) throw Error("Touch latency requires a visible, verified desktop");
+    const [left, top, width, height] = observe || [];
+    if(![x,y,left,top,width,height].every(Number.isInteger) || x < 0 || x >= 640 || y < 0 || y >= 960 ||
+        left < 0 || top < 0 || width < 1 || height < 1 || width > 128 || height > 128 || left + width > 640 || top + height > 960)
+        throw Error("Choose a small, stable panel region for touch latency");
+    const canvas = emulator.screen_adapter.get_graphics_canvas(), context = canvas.getContext("2d");
+    if(!context || canvas.width !== 640 || canvas.height !== 960) throw Error("The iPhone panel capture is unavailable");
+    const pixels = () => context.getImageData(left, top, width, height).data;
+    let previous = pixels();
+    const changed = sample => sample.some((byte, index) => byte !== previous[index]);
+    // Unlock animation may briefly match the icon reference. Wait for a
+    // quiet icon region before attributing a later change to this touch.
+    const settle_deadline=performance.now()+10000;
+    let quiet_since=performance.now();
+    while(performance.now()-quiet_since<500)
+    {
+        await sleep(100);
+        const current=pixels();
+        if(changed(current)) { previous=current;quiet_since=performance.now(); }
+        if(performance.now()>settle_deadline) throw Error("The sampled panel area did not settle before touch");
+    }
+    const start = performance.now();
+    const release = setTimeout(() => touch([]), 400);
+    touch([[1,x,y]]);
+    let animation = 0, timer;
+    try
+    {
+        const ms = await new Promise((resolve, reject) => {
+            const sample = () => {
+                if(document.hidden || screen_asleep) reject(Error("The panel stopped being visible during touch latency measurement"));
+                else if(changed(pixels())) resolve(performance.now() - start);
+                else animation = requestAnimationFrame(sample);
+            };
+            animation = requestAnimationFrame(sample);
+            timer = setTimeout(() => reject(Error("Touch did not change the sampled panel area")), 10000);
+        });
+        const response_ms = start - power_on + ms;
+        cycles[cycle].first_desktop_response_ms ??= response_ms;
+        milestones.push({ cycle, ms: response_ms, event: "touch-to-panel", x, y, observe, latency_ms: ms });
+        await capture("touch-after-"+cycle);
+        log("Touch changed panel pixels after " + Math.round(ms) + "ms");
+    }
+    finally
+    {
+        cancelAnimationFrame(animation);
+        clearTimeout(timer);
+        clearTimeout(release);
+        touch([]);
+    }
+}
 document.getElementById("home").onclick = async () => {
     emulator.ios_send_button("home", true); await sleep(100); emulator.ios_send_button("home", false);
 };
 document.getElementById("unlock").onclick = async () => {
-    for(let i=0;i<=20;i++) { touch([[1,100+450*i/20,860]]); await sleep(40); } touch([]);
-    milestones.push({ cycle, ms: elapsed(), event: "user-unlock" });
+    if(lock_reference && !lock_ready) return;
+    const ios9 = firmware.build === "13G37";
+    lock_ready=false;lock_matched=0;
+    const attempt=++unlock_attempts;
+    if(lock_reference) await capture("native-unlock-controls-"+cycle+"-"+attempt);
+    const began_ms=elapsed();
+    await slide(103, ios9 ? 639 : 480, ios9 ? 803 : 862);
+    milestones.push({ cycle, ms: elapsed(), event: "user-unlock", attempt, began_ms,
+        input_channel:"touch", down_ms:150, movement_ms:1100, up_hold_ms:100, movement_sample_ms:16 });
+    last_unlock=elapsed();
 };
+async function copy_input(name, size, reserve, packed)
+{
+    const response = await fetch("/" + probe + "/" + name);
+    if(!response.ok || !response.body) throw Error("Missing local fixture: " + name);
+    const disk = await reserve_disk(reserve);
+    try
+    {
+        let dir = await navigator.storage.getDirectory();
+        for(const part of ["v86", "disks"]) dir = await dir.getDirectoryHandle(part, { create: true });
+        const handle = await dir.getFileHandle(disk.id + ".img", { create: true });
+        await response.body.pipeTo(await handle.createWritable());
+        const file = await handle.getFile();
+        if(packed && n94)
+        {
+            size = sparse_ppn_size(new Uint8Array(await file.slice(0, 8).arrayBuffer()));
+            if(!size) throw Error("Incorrect NAND header");
+        }
+        if(!packed && file.size !== size) throw Error("Incorrect size for " + name);
+        await finish_disk(disk.id, "Cold boot timing · " + name, { size, ios: { model: firmware.model, build: firmware.build } });
+        return { kind: "browser", path: disk.path, size };
+    }
+    catch(error)
+    {
+        await delete_disk(disk.id).catch(() => {});
+        throw error;
+    }
+}
 try
 {
-    if(!probe || !/^build\/ios\/[a-zA-Z0-9_-]+$/.test(probe)) throw Error("Use a disposable local NAND probe");
+    if(!probe || !/^build\/(?:ios|iphone4s)\/[a-zA-Z0-9_-]+$/.test(probe)) throw Error("Use a disposable local NAND probe");
+    if(!firmware) throw Error("Unknown iPhone firmware build");
+    if(n94 && query.has("profile")) throw Error("Use the production CPU Worker for N94");
+    if(!Number.isFinite(desktop_limit) || desktop_limit < 0) throw Error("Invalid desktop time limit");
+    if(desktop_limit && query.has("auto_unlock") && !query.has("lock_reference"))
+        throw Error("Automatic cold-boot acceptance requires an observed native lock-control reference");
+    if(n94 && desktop_limit && (!query.has("console") || !query.has("reference")))
+        throw Error("N94 desktop acceptance requires the production console and an observed desktop reference");
     if(query.has("reference"))
     {
         const name = query.get("reference");
-        if(!/^build\/ios\/[a-zA-Z0-9_/-]+\.png$/.test(name) || name.includes("..")) throw Error("Use an observed local native desktop reference");
+        if(!/^build\/(?:ios|iphone4s)\/[a-zA-Z0-9_/-]+\.png$/.test(name) || name.includes("..")) throw Error("Use an observed local native desktop reference");
         const image = await createImageBitmap(await(await fetch("/"+name)).blob());
         if(image.width!==640 || image.height!==960) throw Error("Wrong native desktop reference geometry");
         const canvas = new OffscreenCanvas(640,960), context = canvas.getContext("2d");
         context.drawImage(image,0,0); reference = context.getImageData(0,0,640,960).data; image.close();
     }
-    const imported = performance.now(), disk = await reserve_disk(4 * 1024 ** 3);
-    let dir = await navigator.storage.getDirectory();
-    for(const name of ["v86", "disks"]) dir = await dir.getDirectoryHandle(name, { create: true });
-    const file = await dir.getFileHandle(disk.id + ".img", { create: true });
-    const response = await fetch("/" + probe + "/flash.packed");
-    if(!response.ok) throw Error("Missing disposable NAND");
-    await response.body.pipeTo(await file.createWritable());
-    await finish_disk(disk.id, "Cold boot timing", { size: NAND_BYTES, ios: { model: "iPhone3,1", build: "10B329" } });
-    log("NAND copy (excluded from power-on): " + Math.round(performance.now() - imported) + "ms");
-    config = new_ios_config("Cold boot timing", { kind: "browser", id: disk.id, path: disk.path, size: NAND_BYTES, disk_option: "read_write" }, true);
-    if(query.has("console")) { const store=await VMStore.open();config=await store.put(config);store.close(); }
+    if(query.has("lock_reference"))
+    {
+        const name=query.get("lock_reference");
+        if(!/^build\/(?:ios|iphone4s)\/[a-zA-Z0-9_/-]+\.png$/.test(name)||name.includes("..")) throw Error("Use an observed native lock reference");
+        const image=await createImageBitmap(await(await fetch("/"+name)).blob());
+        if(image.width!==640||image.height!==960) throw Error("Wrong native lock reference geometry");
+        const canvas=new OffscreenCanvas(640,960),context=canvas.getContext("2d");context.drawImage(image,0,0);
+        lock_reference=context.getImageData(0,0,640,960).data;image.close();
+    }
+    if(query.has("vm"))
+    {
+        if(!query.has("console")) throw Error("Reopen an existing test VM through the console");
+        const store = await VMStore.open();
+        try
+        {
+            config = await store.get(query.get("vm"));
+            if(config?.name !== "Cold boot timing" || config.ios?.model !== firmware.model || config.ios.build !== firmware.build || config.suspended)
+                throw Error("Expected a local cold-boot test VM without a suspended snapshot");
+            if(query.has("cellular") && !config.ios.cellular)
+            {
+                config.ios.cellular = true;
+                config = await store.put(config);
+            }
+        }
+        finally { store.close(); }
+        log("Reopening the existing test VM and its NAND");
+    }
+    else
+    {
+        const imported = performance.now();
+        const disk = await copy_input("flash.packed", NAND_BYTES, 4 * 1024 ** 3, true);
+        const size = ios_media_size(firmware);
+        const boot_media = n94 ? await copy_input("boot-media.img", size, size, false) : disk;
+        log("Image copy (excluded from power-on): " + Math.round(performance.now() - imported) + "ms");
+        // This harness measures native UI startup. browser_runner consumes
+        // webgpu=1 as a host flag; it is not a guest URL option.
+        config = new_ios_config("Cold boot timing", boot_media, true, firmware);
+        config.ios.cellular = query.has("cellular");
+        if(n94)
+        {
+            config.ios.nand = disk;
+            config.ios.cellular = query.has("cellular");
+        }
+        if(query.has("console")) { const store=await VMStore.open();config=await store.put(config);store.close(); }
+    }
+    if(!config.ios.gles_proxy) throw Error("Native UI timing requires the guest GLES bridge");
     options = config_to_options(config, { debug: false, query_append: "", screen_container: document.getElementById("screen") });
     options.wasm_path = "/build/v86-arm64.wasm";
     options.cpu_worker_url = query.has("profile") ? "/build/ios-boot-profile-worker.js" : "/build/cpu-worker.js";
@@ -154,7 +462,7 @@ try
         if(!closed) await sample();
         if(!closed && query.has("keepawake") && !first_frame && elapsed()-last_wake>20000)
         { document.getElementById("home").click(); last_wake=elapsed(); }
-        if(!closed && query.has("auto_wake") && first_frame && !desktop && screen_asleep && elapsed()-last_wake>5000)
+        if(!closed && query.has("auto_wake") && !desktop && screen_asleep && elapsed()-last_wake>5000)
         {
             if(frame)
             {
@@ -164,8 +472,11 @@ try
             else { emulator.ios_send_button("power",true);await sleep(100);emulator.ios_send_button("power",false); }
             last_wake=elapsed();milestones.push({cycle,ms:elapsed(),event:"user-Lock-wakes-sleeping-screen"});
         }
-        if(!closed && query.has("auto_unlock") && first_frame && !desktop && elapsed()-last_unlock>5000)
-        { await document.getElementById("unlock").onclick(); last_unlock=elapsed(); }
+        if(!closed && query.has("auto_unlock") && first_frame && !desktop && !desktop_candidate &&
+            (!lock_reference || lock_ready) && elapsed()-last_unlock>5000)
+        { await document.getElementById("unlock").onclick(); }
+        if(!closed && query.has("auto_touch") && desktop && cycles[cycle].first_desktop_response_ms === undefined)
+            await measure_touch({ x:95, y:860, observe:[70,830,60,60] });
         const commands = await fetch("/" + probe + "/boot-command.json", { cache: "no-store" });
         if(commands.ok)
         {
@@ -175,22 +486,15 @@ try
                 window.boot_test.last_command = command.id;
                 if(command.op === "home" || command.op === "unlock") document.getElementById(command.op).click();
                 else if(command.op === "tap") { touch([[1,command.x,command.y]]); await sleep(100); touch([]); }
+                else if(command.op === "touch-latency") { await capture("touch-before-"+cycle); await measure_touch(command); }
                 else if(command.op === "shutdown")
                 {
-                    if(!frame)throw Error("Shutdown acceptance uses the actual console");
-                    const doc=frame.contentDocument;doc.getElementById("menu_power").click();
-                    doc.getElementById("menu_iphone_shutdown").click();
-                    await sleep(4600);await capture("native-shutdown-slider");
-                    for(let i=0;i<=24;i++){touch([[1,100+490*i/24,140]]);await sleep(40);}touch([]);
-                    const deadline=performance.now()+120000;
-                    while(!doc.body.textContent.includes("Powered off."))
-                    {if(performance.now()>deadline)throw Error("Native shutdown did not remove power");await sleep(250);}
-                    await artifact("native-shutdown.txt",serial);
-                    if(serial.includes("panic(cpu"))throw Error("Native shutdown panicked");
-                    log("Native PMU removed power; console flushed and closed NAND");
+                    await native_shutdown();
                 }
                 else if(command.op === "cold")
                 {
+                    if(n94 && desktop_limit && (!closed || cycles[cycle].native_shutdown_ms === undefined))
+                        throw Error("N94 acceptance requires a native shutdown before starting the next cold boot");
                     if(!closed) { await capture("before-cold"); await emulator.stop(); await emulator.destroy(); }
                     cycle++; serial += "\n--- POWER OFF; NEW MACHINE, SAME NAND; NO SNAPSHOT ---\n";
                     if(frame) { const container=document.createElement("div");container.id="screen";frame.replaceWith(container);frame=null; }
@@ -202,16 +506,48 @@ try
             }
         }
     }
-    if(!console_closed()) { await sample(); await emulator.stop(); }
-    const limit=Number(query.get("max_desktop_ms") || 0);
-    if(limit && cycles.some(c => c.desktop_ms === undefined || c.desktop_ms > limit))
-        throw Error("Native desktop missed "+limit+"ms: "+cycles.map(c=>c.desktop_ms ?? "not observed").join(", "));
-    document.getElementById("result").textContent = limit ? "PASS: native cold desktops in "+cycles.map(c=>Math.round(c.desktop_ms)).join(", ")+"ms" :
+    if(!console_closed()) { if(frame) throw Error("Console test ended without native shutdown"); await sample(); await emulator.stop(); }
+    await artifact("profile.json", JSON.stringify({ vm: config.id, cycles, milestones, samples }, null, 2));
+    const userspace_marker = firmware.build === "13G37" ? "System Keybag loaded" : "FIPS USER Space POST Success";
+    if(n94 && cycles.some(run => !milestones.some(mark => mark.cycle === run.cycle && mark.event.includes(userspace_marker))))
+        throw Error("An N94 cold boot did not reach native userspace: " + userspace_marker);
+    if(n94 && desktop_limit && cycles.length < 3) throw Error("N94 acceptance needs three cold boots");
+    const desktop_times = cycles.map(c => n94 || query.has("auto_touch") ? c.first_desktop_response_ms : c.desktop_ms);
+    if(desktop_limit && desktop_times.some(ms => ms === undefined || ms > desktop_limit))
+        throw Error("Native desktop missed "+desktop_limit+"ms: "+desktop_times.map(ms=>ms ?? "not observed").join(", "));
+    document.getElementById("result").textContent = desktop_limit ? "PASS: native cold desktops in "+desktop_times.map(Math.round).join(", ")+"ms" :
+        n94 ? "PASS: N94 cold boot reached native userspace. Desktop acceptance is pending." :
         "PASS: measured cold boot; inspect screenshots to establish desktop readiness";
 }
 catch(error)
 {
-    log(error.stack); await artifact("serial.txt", serial).catch(()=>{});
-    document.getElementById("result").textContent = "FAIL: " + error.stack;
+    const detail = String(error.stack || error);
+    if(emulator && !console_closed() && (query.has("manual_cleanup") || frame))
+    {
+        window.boot_test.failure=detail;
+        await artifact("failure.json",JSON.stringify({error:detail,cycles,native_shutdown_required:!console_closed()}));
+        log(detail);
+        document.getElementById("result").textContent="Running: acceptance failed; awaiting native shutdown cleanup";
+        if(!query.has("manual_cleanup"))
+        {
+            try
+            {
+                await native_shutdown("failed-native-shutdown");
+                await artifact("failure.json",JSON.stringify({error:detail,cycles,native_shutdown_required:false,native_cleanup_completed:true}));
+                document.getElementById("result").textContent="FAIL: "+detail+"; native shutdown cleanup completed";
+            }
+            catch(cleanup)
+            {
+                await artifact("failure.json",JSON.stringify({error:detail,cleanup_error:String(cleanup.stack),cycles,native_shutdown_required:!console_closed()}));
+                log("Native cleanup needs attention: "+cleanup.stack);
+            }
+        }
+    }
+    else
+    {
+    await emulator?.stop().catch(()=>{});
+    log(detail); await artifact("serial.txt", serial).catch(()=>{});
+    document.getElementById("result").textContent = "FAIL: " + detail;
+    }
 }
 </script>

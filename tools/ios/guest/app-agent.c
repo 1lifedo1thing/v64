@@ -1,5 +1,4 @@
-// The native iOS 6 installation entry point. The service loop is added
-// separately; this CLI also makes the real installation path reproducible.
+// Native iOS installation entry points. The CLI also exercises them directly.
 #include "app-native.h"
 #include "app-code-hash.h"
 typedef int (*install_fn)(CFStringRef, CFDictionaryRef, void (*)(CFDictionaryRef), CFStringRef);
@@ -9,25 +8,39 @@ extern void *CFBundleCreate(CFAllocatorRef,void *),*CFBundleCopyExecutableURL(vo
 extern Boolean CFURLGetFileSystemRepresentation(void *,Boolean,unsigned char *,long);
 static install_fn native_install;
 static lookup_fn native_lookup;
-int app_native_load(void)
-{
-    void *mi=dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation",1);
-    native_install=mi?(install_fn)dlsym(mi,"MobileInstallationInstall"):0;
-    native_lookup=mi?(lookup_fn)dlsym(mi,"MobileInstallationLookup"):0;
-    return native_install && native_lookup;
-}
 static CFMutableDictionaryRef user_options(void)
 {
     CFMutableDictionaryRef options=CFDictionaryCreateMutable(0,0,kCFTypeDictionaryKeyCallBacks,kCFTypeDictionaryValueCallBacks);
     CFStringRef key=string("ApplicationType"),value=string("User");CFDictionarySetValue(options,key,value);CFRelease(key);CFRelease(value);return options;
 }
+#include "app-native-ios9.h"
+
+int app_native_load(void)
+{
+#ifdef V86_NATIVE_IOS9
+    return ios9_load_installer();
+#else
+    void *mi=dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation",1);
+    native_install=mi?(install_fn)dlsym(mi,"MobileInstallationInstall"):0;
+    native_lookup=mi?(lookup_fn)dlsym(mi,"MobileInstallationLookup"):0;
+    return (native_install && native_lookup) || ios9_load_installer();
+#endif
+}
 int app_native_ready(void)
 {
+    if(workspace)
+    {
+        void *pool = objc_autoreleasePoolPush();
+        int ready = send0(workspace, "allInstalledApplications") != 0;
+        objc_autoreleasePoolPop(pool);
+        return ready;
+    }
     void *pool=objc_autoreleasePoolPush();CFMutableDictionaryRef options=user_options();CFDictionaryRef apps=native_lookup(options);
     int ready=apps!=0;if(apps)CFRelease(apps);CFRelease(options);objc_autoreleasePoolPop(pool);return ready;
 }
 int app_native_install(const char *filename,void (*callback)(CFDictionaryRef))
 {
+    if(workspace) return ios9_install(filename, callback);
     void *pool=objc_autoreleasePoolPush();CFStringRef path=string(filename);CFMutableDictionaryRef options=user_options();
     int result=native_install(path,options,callback,path);CFRelease(options);CFRelease(path);objc_autoreleasePoolPop(pool);return result;
 }
@@ -38,6 +51,7 @@ static int property(CFDictionaryRef dict,const char *name,char *out,unsigned cap
 int app_native_lookup(const char *bundle,struct app_identity *identity)
 {
     memset(identity,0,sizeof(*identity));
+    if(workspace) return ios9_lookup(bundle, identity);
     void *pool=objc_autoreleasePoolPush();CFMutableDictionaryRef options=user_options();CFDictionaryRef apps=native_lookup(options);
     CFStringRef key=string(bundle);CFDictionaryRef app=apps?CFDictionaryGetValue(apps,key):0;int ok=0;
     if(app)
@@ -223,24 +237,33 @@ int main(int argc, char **argv)
         printf("usage: v86-app-agent --install-test /absolute/path.ipa\n"); return 2;
     }
     trace("V86 install loading framework\n");
-    void *mi = dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", 1);
-    trace("V86 install resolving API\n");
-    install_fn install = mi ? (install_fn)dlsym(mi, "MobileInstallationInstall") : 0;
-    lookup_fn lookup = mi ? (lookup_fn)dlsym(mi, "MobileInstallationLookup") : 0;
-    if(!install || !lookup) { printf("V86 install unavailable: %s\n", dlerror()); return 3; }
+    if(!app_native_load())
+    {
+        const char *detail = dlerror();
+        printf("V86 install unavailable: %s\n", detail ? detail : "Native installation entry points unavailable");
+        return 3;
+    }
+    if(workspace)
+    {
+        const int result = app_native_install(argv[2], status);
+        dump_install_log();
+        printf("V86 install result: %d callback_failed=%d\n", result, callback_failed);
+        sync();
+        return result || callback_failed ? 1 : 0;
+    }
     trace("V86 install preparing options\n");
     CFMutableDictionaryRef options = CFDictionaryCreateMutable(0, 0, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks);
     CFStringRef key = string("ApplicationType"), value = string("User"), path = string(argv[2]);
     CFDictionarySetValue(options, key, value);
     trace("V86 install querying applications before installation\n");
-    CFDictionaryRef before = lookup(options);
+    CFDictionaryRef before = native_lookup(options);
     if(before) CFRelease(before);
     trace("V86 install initial lookup answered\n");
     trace("V86 install calling native installer\n");
-    int result = install(path, options, status, path);
+    int result = native_install(path, options, status, path);
     dump_install_log();
     trace("V86 install querying installed applications\n");
-    CFDictionaryRef apps = lookup(options);
+    CFDictionaryRef apps = native_lookup(options);
     long count = apps ? CFDictionaryGetCount(apps) : -1;
     printf("V86 install result: %d callback_failed=%d user_apps=%ld\n", result, callback_failed, count);
     syslog(5, "V86 install result: %d callback_failed=%d user_apps=%ld", result, callback_failed, count);

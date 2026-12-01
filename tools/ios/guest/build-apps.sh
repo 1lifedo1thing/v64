@@ -22,13 +22,12 @@ stub System /usr/lib/libSystem.B.dylib '_printf, _snprintf, _strcmp, _memcmp, _s
 stub objc /usr/lib/libobjc.A.dylib '_objc_getClass, _object_getClass, _sel_registerName, _objc_allocateClassPair, _objc_registerClassPair, _class_addMethod, _objc_msgSend, _objc_autoreleasePoolPush, _objc_autoreleasePoolPop'
 stub CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation '_CFStringCreateWithCString, _CFStringGetCString, _CFDictionaryCreateMutable, _CFDictionaryCreateMutableCopy, _CFDictionarySetValue, _CFDictionaryGetValue, _CFDictionaryGetCount, _CFURLCreateWithFileSystemPath, _CFBundleCreate, _CFBundleCopyExecutableURL, _CFURLGetFileSystemRepresentation, _CFRelease, _CFShow, _CFDataCreate, _CFPropertyListCreateWithData, _kCFBooleanTrue, _kCFTypeDictionaryKeyCallBacks, _kCFTypeDictionaryValueCallBacks'
 stub UIKit /System/Library/Frameworks/UIKit.framework/UIKit '_UIApplicationMain'
-stub OpenGLES /System/Library/Frameworks/OpenGLES.framework/OpenGLES '_glGetActiveAttrib, _glGetActiveUniform, _glGetUniformLocation, _glUniform4fv, _kEAGLDrawablePropertyColorFormat, _kEAGLColorFormatRGB565, _glCheckFramebufferStatus, _glGenRenderbuffers, _glBindRenderbuffer, _glGenFramebuffers, _glBindFramebuffer, _glFramebufferRenderbuffer, _glGetRenderbufferParameteriv, _glViewport, _glClearColor, _glClear, _glCreateShader, _glShaderSource, _glCompileShader, _glCreateProgram, _glAttachShader, _glBindAttribLocation, _glLinkProgram, _glUseProgram, _glVertexAttribPointer, _glEnableVertexAttribArray, _glDrawArrays, _glGetError, _glEnable, _glMatrixMode, _glLoadIdentity, _glOrthof, _glTranslatex, _glPushMatrix, _glPopMatrix, _glGetFloatv, _glGetFixedv, _glGetIntegerv, _glVertexPointer, _glTexCoordPointer, _glColorPointer, _glEnableClientState, _glDisableClientState, _glColor4ub, _glDrawElements, _glGenBuffers, _glBindBuffer, _glBufferData, _glDeleteBuffers, _glGenTextures, _glBindTexture, _glTexImage2D, _glTexParameteri, _glTexParameteriv, _glTexEnvi, _glDisable, _glDrawTexivOES, _glReadPixels, _glLightfv, _glGetLightxv, _glCompressedTexImage2D'
+stub OpenGLES /System/Library/Frameworks/OpenGLES.framework/OpenGLES '_glGetActiveAttrib, _glGetActiveUniform, _glGetUniformLocation, _glUniform4fv, _kEAGLDrawablePropertyColorFormat, _kEAGLColorFormatRGB565, _glCheckFramebufferStatus, _glGenRenderbuffers, _glBindRenderbuffer, _glGenFramebuffers, _glBindFramebuffer, _glFramebufferRenderbuffer, _glGetRenderbufferParameteriv, _glViewport, _glClearColor, _glClear, _glCreateShader, _glShaderSource, _glCompileShader, _glCreateProgram, _glAttachShader, _glBindAttribLocation, _glLinkProgram, _glUseProgram, _glVertexAttribPointer, _glEnableVertexAttribArray, _glDrawArrays, _glGetError, _glEnable, _glMatrixMode, _glLoadIdentity, _glOrthof, _glTranslatex, _glPushMatrix, _glPopMatrix, _glGetFloatv, _glGetFixedv, _glGetIntegerv, _glVertexPointer, _glTexCoordPointer, _glColorPointer, _glEnableClientState, _glDisableClientState, _glColor4ub, _glDrawElements, _glGenBuffers, _glBindBuffer, _glBufferData, _glDeleteBuffers, _glGenTextures, _glBindTexture, _glTexImage2D, _glTexParameteri, _glTexParameteriv, _glTexEnvi, _glDisable, _glDrawTexivOES, _glReadPixels, _glLightfv, _glGetLightxv, _glCompressedTexImage2D, _glDeleteRenderbuffers, _glDeleteFramebuffers, _glDeleteProgram, _glDeleteShader, _glFinish'
 compile() { xcrun clang -target armv7-apple-ios6.0 -marm -Os -fPIC -ffreestanding -fno-stack-protector -I "$src" "$@"; }
 link() { xcrun ld -arch armv7 -segalign 0x1000 -headerpad 0x400 -platform_version ios 6.0 6.1 -L "$out" -lSystem -lobjc -lCoreFoundation "$@"; }
 compile -c "$src/app-agent.c" -o "$out/app-agent.o"
 compile -c "$src/app-service.c" -o "$out/app-service.o"
-compile ${V86_NETWORK_PROBE:+-DV86_NETWORK_PROBE} -c "$src/app-network.c" -o "$out/app-network.o"
-link -o "$out/v86-app-agent" "$out/app-agent.o" "$out/app-service.o" "$out/app-network.o"
+link -o "$out/v86-app-agent" "$out/app-agent.o" "$out/app-service.o"
 codesign -f -s - --identifier org.v86.app-agent --entitlements "$src/app-agent.entitlements.plist" --digest-algorithm=sha1,sha256 "$out/v86-app-agent"
 compile -c "$src/app-bootstrap.c" -o "$out/app-bootstrap.o"
 link -dylib -install_name /usr/lib/libv86appbootstrap.dylib -o "$out/libv86appbootstrap.dylib" "$out/app-bootstrap.o"
@@ -36,7 +35,23 @@ codesign -f -s - --identifier org.v86.app-bootstrap --digest-algorithm=sha1,sha2
 compile -c "$src/install-policy.c" -o "$out/install-policy.o"
 link -dylib -install_name /usr/lib/libv86install.dylib -o "$out/libv86install.dylib" "$out/install-policy.o"
 codesign -f -s - --identifier org.v86.install-policy --digest-algorithm=sha1,sha256 "$out/libv86install.dylib"
-for variant in Install GLES1 GLES2 GLES565 Network Volume; do
+compile -DV86_NATIVE_IOS9 -c "$src/app-agent.c" -o "$out/app-agent-ios9.o"
+compile '-DV86_IOS_BUILD="13G37"' -c "$src/app-service.c" -o "$out/app-service-ios9.o"
+link -o "$out/v86-app-agent-ios9" "$out/app-agent-ios9.o" "$out/app-service-ios9.o"
+codesign -f -s - --identifier org.v86.app-agent --entitlements "$src/app-agent.entitlements.plist" --digest-algorithm=sha1,sha256 "$out/v86-app-agent-ios9"
+compile -DV86_NATIVE_IOS9 -c "$src/install-policy.c" -o "$out/install-policy-ios9.o"
+link -dylib -install_name /usr/lib/libv86install.dylib -o "$out/libv86install-ios9.dylib" "$out/install-policy-ios9.o"
+codesign -f -s - --identifier org.v86.install-policy --digest-algorithm=sha1,sha256 "$out/libv86install-ios9.dylib"
+stub IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit '_IOServiceGetMatchingService, _IOServiceMatching, _IORegistryEntrySetCFProperty, _IOObjectRelease'
+compile -c "$src/n94-platform.c" -o "$out/n94-platform.o"
+for ios in 6 9; do
+    if [ "$ios" = 6 ]; then minimum=6.0; sdk=6.1; else minimum=9.0; sdk=9.3; fi
+    xcrun ld -dylib -install_name /usr/lib/libv86n94platform.dylib -arch armv7 -segalign 0x1000 -platform_version ios "$minimum" "$sdk" -L "$out" \
+        -lSystem -lCoreFoundation -lIOKit -o "$out/v86-n94-platform-ios$ios" "$out/n94-platform.o"
+    codesign -f -s - --identifier org.v86.n94-platform \
+        --digest-algorithm=sha1,sha256 "$out/v86-n94-platform-ios$ios"
+done
+for variant in Install GLES1 GLES2 GLES565 Network Volume Tiles; do
     app="$out/Payload/V86${variant}Test.app"
     mkdir -p "$app"
     flag=
@@ -45,7 +60,9 @@ for variant in Install GLES1 GLES2 GLES565 Network Volume; do
     if [ "$variant" = GLES565 ]; then flag="-DV86_GLES_TEST -DV86_RGB565_TEST"; fi
     if [ "$variant" = Network ]; then flag=-DV86_NETWORK_TEST; fi
     if [ "$variant" = Volume ]; then flag=-DV86_VOLUME_TEST; fi
-    compile $flag -DV86_FIXTURE_VERSION="$version" -c "$src/test-app.c" -o "$out/test-$variant.o"
+    test_source=test-app.c
+    if [ "$variant" = Tiles ]; then test_source=test-tiles.c; fi
+    compile $flag -DV86_FIXTURE_VERSION="$version" -c "$src/$test_source" -o "$out/test-$variant.o"
     link -o "$app/V86Test" "$out/test-$variant.o" -lUIKit -lOpenGLES
     cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

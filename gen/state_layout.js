@@ -314,14 +314,17 @@ export const STATICS = {
     // instance's progress through it and the entry its DSB waits for, its
     // batch since the last DSB, the kicks it sent; its counters)
     "aarch64/tlb.rs": { TLBS: "core", GENERATION: "cache", RING_NEXT: "machine", RING_ENTRIES: "machine", RING_ACKED: "machine",
-        RING_SEEN: "core", PENDING: "core", BATCH: "core", BATCH_CODE: "core", BATCH_ALL: "core", KICKED_FOR: "cache", RING_STATS: "debug" },
+        RING_SEEN: "core", PENDING: "core", KICKED_FOR: "cache", RING_STATS: "debug" },
     // the cooperative cores (P3.9): the saved state of the cores not
     // running, their pending events, the round robin, the global monitor
     // (P3.7); each core's event stream (P4.3)
     // (cores in workers: a kick ended the run, their count; a WFE's deadline;
     // the highest counter value any core read)
     "aarch64/smp.rs": { SAVED: "core", EVENTS: "machine", ROUND: "machine", MONITORS: "machine", MONITOR_GRANULE: "machine",
-        KICKED: "debug", KICKED_NOW: "scratch", WFE_UNTIL: "core", IOP_NATIVE: "debug" },
+        KICKED: "debug", KICKED_NOW: "scratch", WFE_UNTIL: "core", IOP_NATIVE: "debug", DSB_WAIT_STATS: "debug",
+        // The IOP device snapshots its register bank separately from AP cores.
+        // Its return bookmark and interrupt inputs are refreshed for each slice.
+        IOP_SAVED: "core", IOP_RETURN_CORE: "scratch", IOP_INTERRUPT_LINES: "scratch" },
     "aarch64/timer.rs": { EVENT_STREAM_LAST: "core", COUNTER_LAST: "machine" },
     // the A64 page tier (J2): its switches, functions and code pages, the
     // access caches and chaining tables per core (derived from the TLBs),
@@ -356,7 +359,9 @@ export const STATICS = {
     "aarch64/bus.rs": { BUS: "machine", MEM8: "machine", MEM8_SIZE: "machine", MAP_CHANGED: "machine", STATUS: "scratch", LAST_WRITE: "debug",
         DEVICE_START: "machine", DEVICE_DIRTY: "machine", DEVICE_TAKEN: "scratch", MAP_SEQ: "machine", WORKER_SEQ: "cache",
         // Device-owned IO-processor alias window, restored by apple/iop.js.
-        IOP_BASE: "machine", IOP_SIZE: "machine" },
+        IOP_BASE: "machine", IOP_SIZE: "machine",
+        // Instance-local posted transport, drained before a worker parks.
+        POSTED_IO: "scratch" },
     // (extended RAM, P8.5: the instructions run from it)
     "aarch64/extended.rs": { RETIRED: "debug" },
     "cpu/apic.rs": { APICS: "core", APIC_AUX: "core", CURRENT_CORE: "machine", CORE_COUNT: "machine", CORE_EVENTS: "machine", NMI_PENDING: "machine", SMI_PENDING: "machine" },

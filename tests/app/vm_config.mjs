@@ -9,9 +9,14 @@
 import assert from "node:assert/strict";
 import { DEFAULT_FORM, settings_to_options } from "../../src/browser/vm_options.js";
 import { start_settings } from "../../src/browser/query_compat.js";
-import { FORMAT, VERSION, new_config, new_ios_config, with_defaults, migrate, validate_config, check_config, config_to_options, uefi_vars_template } from "../../src/app/vm_config.js";
+import { FORMAT, VERSION, new_config, new_ios_config, ios_cold_config, with_defaults, migrate, validate_config, check_config, config_to_options, uefi_vars_template } from "../../src/app/vm_config.js";
 import { PRESETS, preset_config } from "../../src/app/guest_presets.js";
-import { N90_RESTORE } from "../../src/ios/catalog.js";
+import { N90_RESTORE, N94_IOS6_RESTORE, N94_IOS9_RESTORE } from "../../src/ios/catalog.js";
+import { ios_media_size } from "../../src/ios/boot_media.js";
+import { N94_PPN } from "../../src/apple/ppn_geometry.js";
+import { encode_worker_options } from "../../src/browser/cpu_worker.js";
+import { change } from "../../src/app/vm_model.js";
+import { config_images } from "../../src/app/vm_store.js";
 
 let passed = 0;
 function test(name, fn)
@@ -490,17 +495,21 @@ test("iPhone virtual networking keeps old configurations offline and validates i
     const c = new_ios_config("Network iPhone", { kind: "browser", path: "v86/disks/network.img", size: N90_RESTORE.nand_bytes }, true);
     assert.deepEqual(validate_config(c), []);
     const options = config_to_options(c, ENV);
-    assert.equal(options.ios.network, true);
-    assert.equal(options.net_device.type, "none", "the IP tunnel does not add an unsupported hardware NIC");
+    assert.equal(options.ios.cellular, true);
+    assert.equal(options.net_device.type, "none", "the baseband supplies the guest's native network interface");
     assert.match(options.network_relay_url, /^wisps:\/\//);
-    delete c.ios.network; delete c.ios.network_relay;
+    delete c.ios.cellular; delete c.ios.network_relay;
     const legacy = with_defaults(c);
-    assert.equal(legacy.ios.network, false);
+    assert.equal(legacy.ios.cellular, false);
     assert.equal(config_to_options(legacy, ENV).network_relay_url, undefined);
-    legacy.ios.network = true; legacy.ios.network_relay = "javascript:bad";
-    assert.ok(validate_config(legacy).some(p => p.path === "ios.network_relay"));
-    legacy.ios.network_relay = "fetch";
-    assert.deepEqual(validate_config(legacy), []);
+    const cellular = with_defaults({ ...c, ios: { ...c.ios, network: true, network_relay: "fetch" } });
+    assert.deepEqual(validate_config(cellular), []);
+    assert.equal("network" in cellular.ios, false);
+    const cellular_options = config_to_options(cellular, ENV);
+    assert.equal(cellular_options.ios.cellular, true);
+    assert.equal(cellular_options.network_relay_url, cellular.ios.network_relay);
+    cellular.ios.network_relay = "fetch";
+    assert.deepEqual(validate_config(cellular).map(problem => problem.path), ["ios.network_relay"]);
 });
 
 test("iPhone 4 enables the ARM32 JIT by default and honors an explicit opt-out", () =>
@@ -517,6 +526,96 @@ test("iPhone 4 enables the ARM32 JIT by default and honors an explicit opt-out",
     assert.deepEqual(config_to_options(migrate(c), ENV).jit_switches, { a64_page: 1, a64_page_hot: 32768, a64_step_stats: 0 });
     c.cpu.jit = "false";
     assert.equal(validate_config(c)[0].path, "cpu.jit");
+});
+
+test("A5 upgrades to parallel only at cold start, retaining saved RAM configuration digests", () =>
+{
+    const media={kind:"browser",path:"v86/disks/a5.img",size:ios_media_size(N94_IOS6_RESTORE)};
+    const old=new_ios_config("Legacy A5",media,true,N94_IOS6_RESTORE);
+    old.cpu.parallel=false;
+    assert.equal(ios_cold_config(migrate(structuredClone(old))).cpu.parallel,true);
+    const paused=structuredClone(old);paused.suspended={name:"matching-state"};
+    const paused_bytes=JSON.stringify(paused);
+    assert.equal(ios_cold_config(paused),paused);
+    assert.equal(JSON.stringify(migrate(paused)),paused_bytes);
+    const snapshot=structuredClone(old);snapshot.initial_state={kind:"url",url:"state.v86"};
+    assert.equal(ios_cold_config(snapshot),snapshot);
+    assert.equal(migrate(structuredClone(old)).cpu.parallel,false,"reading a configuration never changes the runtime mode");
+    assert.deepEqual(validate_config(migrate(structuredClone(old))),[]);
+});
+
+test("both iPhone 4s builds retain their own media and options when saved and reopened", () =>
+{
+    for(const profile of [N94_IOS6_RESTORE, N94_IOS9_RESTORE])
+    {
+        const media = { kind: "browser", path: `v86/disks/${profile.build}.img`, size: ios_media_size(profile) };
+        const created = new_ios_config(profile.name, media, true, profile);
+        const edited = change(created, "ios.orientation", 90).config;
+        const reopened = migrate(JSON.parse(JSON.stringify(edited)));
+        assert.deepEqual(validate_config(reopened), []);
+        assert.deepEqual(config_images(reopened), [media]);
+        assert.equal(reopened.ios.orientation, 90);
+        assert.equal(reopened.ios.gles_proxy, true);
+        const options = config_to_options(reopened, ENV);
+        assert.equal(options.machine_type, "s5l8940");
+        assert.equal(options.cpu_profile, "cortex-a9");
+        assert.equal(options.cpu_cores, 2);
+        assert.equal(reopened.cpu.parallel, true);
+        assert.equal(options.parallel, true);
+        assert.equal(options.experimental_smp_jit, true);
+        assert.equal(options.parallel_wasm_path, "build/v86-arm64-parallel.wasm?v");
+        assert.equal(options.apple_build, profile.build);
+        assert.equal(options.gles_backdoor, true);
+        assert.equal(options.ios.cellular, true);
+        assert.equal(options.network_relay_url, reopened.ios.network_relay);
+        assert.equal(config_to_options(change(reopened, "ios.gles_proxy", false).config, ENV).gles_backdoor, false);
+        assert.match(options.ios.boot_media.url, new RegExp(profile.build));
+        const nand = { kind: "browser", path: `v86/disks/${profile.build}-nand.img`, size: N94_PPN.bytes };
+        reopened.ios.nand = nand;
+        reopened.ios.cellular = true;
+        assert.deepEqual(validate_config(reopened), []);
+        assert.deepEqual(config_images(reopened), [nand, media]);
+        const with_nand = config_to_options(reopened, ENV);
+        assert.equal(with_nand.network_relay_url, reopened.ios.network_relay);
+        const location = globalThis.location;
+        try
+        {
+            globalThis.location = new URL("https://v86.test/");
+            const wire = encode_worker_options(with_nand);
+            assert.equal(wire.parallel, true);
+            assert.equal(wire.experimental_smp_jit, true);
+            assert.equal(wire.parallel_wasm_path, "https://v86.test/build/v86-arm64-parallel.wasm?v");
+            assert.equal(wire.vcpu_worker_url, "https://v86.test/build/vcpu-worker.js?v");
+            assert.equal(encode_worker_options({...with_nand,cpu_worker_url:"https://v86.test/assets/cpu-worker.js?rev=2"}).vcpu_worker_url,
+                "https://v86.test/assets/vcpu-worker.js?rev=2");
+            assert.equal(encode_worker_options({...with_nand,vcpu_worker_url:"https://v86.test/custom/thread.js?x"}).vcpu_worker_url,
+                "https://v86.test/custom/thread.js?x");
+            assert.equal(wire.apple_build, profile.build);
+            assert.equal(wire.ios.boot_media.url, "opfs:" + media.path);
+            assert.equal(wire.ios.nand.url, "opfs:" + nand.path);
+            assert.equal(wire.ios.nand.disk_option, "read_write");
+            assert.equal(wire.ios.display, true);
+            assert.equal(wire.ios.cellular, true);
+            assert.equal(encode_worker_options({ ...with_nand, net_device: undefined }).net_device.type, "none");
+            const cellular = migrate(JSON.parse(JSON.stringify(change(reopened, "ios.cellular", true).config)));
+            assert.deepEqual(validate_config(cellular), []);
+            const cellular_options = config_to_options(cellular, ENV);
+            assert.equal(cellular_options.network_relay_url, reopened.ios.network_relay);
+            const cellular_wire = encode_worker_options(cellular_options);
+            assert.equal(cellular_wire.ios.cellular, true);
+            assert.equal(cellular_wire.ios.nand.url, "opfs:" + nand.path);
+        }
+        finally { globalThis.location = location; }
+        if(profile === N94_IOS9_RESTORE)
+        {
+            const invalid_relay = { ...reopened, ios: { ...reopened.ios, network_relay: "fetch" } };
+            assert.deepEqual(validate_config(invalid_relay).map(problem => problem.path), ["ios.network_relay"]);
+        }
+        reopened.ios.nand = { ...nand, path: media.path };
+        assert.ok(validate_config(reopened).some(problem => problem.path === "ios.nand"));
+        reopened.ios.model = "iPhone3,1";
+        assert.ok(validate_config(reopened).some(problem => problem.path === "ios"));
+    }
 });
 
 test("UEFI: OVMF's images in place of the BIOS images; on i440FX with QEMU's layout; the library accepts both machines", () =>

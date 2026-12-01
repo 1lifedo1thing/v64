@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { AppleMultitouch } from "../../src/apple/multitouch.js";
 import { AppleGPIO } from "../../src/apple/s5l8930.js";
 const touch = new AppleMultitouch();
-const transact = bytes => Uint8Array.from(bytes, (byte, i) => touch.exchange(byte, i === 0, bytes.length));
+const transact = (bytes, device = touch) => Uint8Array.from(bytes, (byte, i) => device.exchange(byte, i === 0, bytes.length));
 const encode = value => [value >>> 8 & 255, value & 255, value >>> 24, value >>> 16 & 255];
 const checked = bytes => {
     const sum = bytes.slice(2).reduce((a, b) => a + b, 0) & 65535;
@@ -43,10 +43,10 @@ transact(packet); transact([0x1F, 1]);
 assert.equal(touch.running, true);
 console.log("PASS: N1 bootloader checksums, masked registers, read-only ID, execution gating and streaming snapshot");
 
-function runtime(command, id, sequence = 0)
+function runtime(command, id, sequence = 0, device = touch)
 {
     const request = new Array(16).fill(0); request[0] = command; request[1] = id; request[2] = sequence;
-    const reply = transact(request), sum = reply.slice(0, 14).reduce((a, b) => a + b, 0);
+    const reply = transact(request, device), sum = reply.slice(0, 14).reduce((a, b) => a + b, 0);
     assert.equal(reply[14] | reply[15] << 8, sum);
     assert.equal(reply[0], command);
     return reply;
@@ -54,6 +54,10 @@ function runtime(command, id, sequence = 0)
 const version = runtime(0xE2, 0);
 assert.deepEqual([...version.slice(2, 5)], [2, 0, 2]);
 assert.deepEqual([...runtime(0xE6, 0xD1, 1).slice(3, 7)], [0x55, 0, 0, 0], "N1F55 family report");
+const n94 = new AppleMultitouch(undefined, undefined, undefined, 0x56);
+transact(packet, n94);
+transact([0x1F, 1], n94);
+assert.deepEqual([...runtime(0xE6, 0xD1, 1, n94).slice(3, 7)], [0x56, 0, 0, 0], "N94 N1F56 family report");
 assert.deepEqual([...runtime(0xE6, 0xD3, 1).slice(3, 8)], [1, 15, 10, 1, 0],
     "sensor report separates byte order, rows, columns and BCD version from the family");
 for(const [id, length] of [[0xD1, 4], [0xD3, 8], [0xD0, 4], [0xA1, 4], [0xD9, 8]])
@@ -130,6 +134,33 @@ assert.deepEqual(two.slice(28, 32), [0xAD, 0xFF, 0xB4, 0xFF], "clipped edges are
 assert.equal(touch.get_state()[11][0].length, 80);
 touch.reset(); assert.equal(touch.frames.length, 0); assert.equal(touch.contacts.size, 0);
 console.log("PASS: N1 down/move/up frames, two contacts, clipping, CRC, retry, queued IRQs and partial-frame snapshots");
+
+// A wake reload starts a fresh firmware session, without a former contact
+// or cached response even when the driver reuses sequence one.
+for(const family of [0x55,0x56])
+{
+    const device = new AppleMultitouch(undefined, undefined, undefined, family);
+    transact(packet,device); transact([0x1F,1],device);
+    device.set_contacts([[2,160,240]],180);
+    transact(frame_request(1),device); transact(frame_request(1,59),device);
+    device.set_contacts([[2,320,480]],190);
+    assert.ok(device.last_frame && device.frames.length);
+    transact([0x19,0xC1],device);
+    assert.equal(device.running,false); assert.equal(device.loaded,false);
+    assert.equal(device.frames.length,0); assert.equal(device.contacts.size,0);
+    assert.equal(device.last_frame,null); assert.equal(device.last_sequence,0);
+    device.click([true,false,false]);
+    assert.equal(device.frames.length,0,"bootloader input cannot become stale firmware input");
+    const saved = device.get_state(); device.reset(); device.set_state(saved);
+    transact([0x1F,1],device);
+    assert.equal(device.running,false,"wake still requires a valid firmware upload");
+    transact(packet,device); transact([0x1F,1],device);
+    device.set_contacts([[2,320,480]],200);
+    const reply = transact(frame_request(1,59),device);
+    assert.equal(reply[5+25],3,"a reused sequence begins a new contact after reload");
+    assert.equal(device.frames.length,0);
+}
+console.log("PASS: N1F55/N1F56 wake reload resets old contacts, queued frames and replay state");
 
 const enabled = [];
 const input = new AppleMultitouch(() => {}, ready => enabled.push(ready), () => 123456);

@@ -8,17 +8,43 @@ results.
 
 ## Import in the VM manager
 
-1. Open **New virtual machine…** and choose **iPhone 4 (GSM) · iOS 6.1.3 (.ipsw)**
-   in **Source**. Choose or drop your original `iPhone3,1_6.1.3_10B329_Restore.ipsw`.
-2. In **Keys**, follow the link to [The Apple Wiki’s iPhone3,1 (10B329) keys page](https://theapplewiki.com/wiki/Keys:BrightonMaps_10B329_(iPhone3,1)).
-   Click **Keys** in the **JSON** row, save the file, and select it in the wizard.
-   The browser verifies it against your IPSW. You can also paste the full JSON
-   and click **Verify keys**. Existing `v86-ios-keys` files are supported.
+1. Open **New virtual machine…** and choose **iOS (.ipsw)** in **Source**.
+   Select **iPhone 4 (GSM) · iOS 6.1.3 (10B329)** from the dropdown, then choose
+   or drop your original `iPhone3,1_6.1.3_10B329_Restore.ipsw`.
+2. The browser checks the archive's size, device, build, board and SHA-1,
+   then verifies its decrypted components using bundled public firmware keys.
+   No keys file or paste step is needed. Sources are recorded in
+   [the firmware key catalog](../src/ios/firmware_keys.js).
 3. Name the machine and review its NAND settings and summary. Finish the
-   import. The browser verifies the package, builds the data
-   volume, and saves a NAND disk in this site's private storage. The keys
-   are discarded. The NAND holds its own boot files; the original system
-   volume is kept separately so data can be reset without the keys.
+   import. The browser builds the data volume and saves a NAND disk in this
+   site's private storage. The NAND holds its own boot files; the original
+   system volume is kept separately for data resets.
+
+For **iPhone 4s**, the iOS 6.1.3 (10B329) and iOS 9.3.6 (13G37) entries
+follow iPhone 4 in the same selector. Both use the Source, Name, NAND
+and Summary steps and create separate boot media and packed PPN NAND.
+Cold starts on iPhone 4s use parallel execution by default, including older
+saved configurations. Resuming saved RAM keeps the execution mode that made
+that state. Cooperative execution is retained for local diagnostic comparisons.
+13G37 uses its own original recovery kernel for System writes and protected
+Data formatting, including a native system keybag. Its first start performs
+migration and device key generation, which can take several minutes.
+If the first migration exits while the Apple logo remains, stop and reopen
+the saved VM; lock-screen acceptance currently uses that second cold boot.
+The original preinstalled voice archive is stored as ordinary file data
+with its exact content fingerprint checked, avoiding native decmpfs errors
+encountered during its first migration. Its migration remains enabled.
+Both builds support local 32-bit application installation through the console;
+ARM64-only applications are rejected before transfer. N94 data reset is not
+supported yet.
+
+The 13G37 preparation uses fingerprint-checked local Lockdown state wrappers
+and native Setup Assistant preferences for the offline interface. Its native
+`.hactivateoff` opt-out remains available. This creates no Apple activation
+record or device identity and does not resolve Apple's Device Unknown response.
+The local platform helper disables full system sleep with the native power
+policy; screen dimming and button wake remain enabled. The virtual A5 does
+not implement the reset-based wake used after full system sleep.
 
 Pages deployments include v86's signed ARMv7 graphics adapter. `make pages`
 verifies the release binary and its source manifest, so Linux CI requires no
@@ -189,44 +215,31 @@ GL calls or GL errors remained in that run.
 
 ## Networking
 
-New iPhones offer an Internet connection through a virtual IP tunnel. The
-native helper opens iOS 6's `utun` interface and configures IPv4, a default
-route and DNS; packets use the browser's existing Wisp backend. Configure
-the relay in the VM's iPhone settings. The default is
-`wisps://wisp.mercurywork.shop/v86/`; Internet traffic passes through that
-server. Turn the virtual network off to keep the VM offline. The `fetch`
-backend is also available for HTTP endpoints that permit CORS.
+The iPhone's virtual 3G modem uses the browser's Wisp relay. Enable virtual
+3G in the VM settings, then use the guest's Cellular Data and Airplane Mode
+settings to control the connection. The default relay is
+`wisps://wisp.mercurywork.shop/v86/`. Relay changes take effect at the next
+power-on. Older network snapshots require a cold boot from the same NAND.
 
-This does not emulate a cellular modem or a Wi-Fi access point. Imported
-phones seed the native airplane-mode preference independently of the IP
-tunnel. Guest applications use
-their normal sockets and resolver, including Safari. Old iOS TLS, trust
-stores and WebKit still limit which modern HTTPS sites can be displayed.
+On system boots, WLAN hardware is present independently of the virtual 3G setting: the
+iPhone 4 has an SDHCI/SDIO BCM4329 card driven by the original IOP firmware,
+and the iPhone 4s has a BCM4330 on HSIC port 3, alongside the optional
+3G modem on port 2. These WLAN models provide firmware loading, local
+radio controls and empty scans. They advertise no access point, reject
+association, and have no Wisp or `net0` connection. Internet access uses
+virtual 3G. The disconnected cards and pending hardware transactions are
+included in snapshots; snapshots from the former virtual Wi-Fi backend
+still require a cold boot.
 
-The networking helper is included in newly imported NAND images. An older
-VM's on-disk helper does not acquire new code when the website is updated;
-keep that VM and its data, and import a new iPhone to use this helper.
-Changing the relay or disabling networking takes effect at the next power-on.
-The tunnel reconnects after restoring a memory snapshot; existing TCP
-sessions may need to be reloaded. DNS uses the existing DoH backend, with
-Google as a fallback when the default Cloudflare endpoint fails. An
-explicitly configured DoH server is used without a fallback provider.
-
-For owner-firmware acceptance, build the helper with
-`V86_NETWORK_PROBE=1 sh tools/ios/guest/build-apps.sh build/ios-network-probe`,
-prepare a disposable NAND using that directory, and run
-`node tests/ios/network-native.mjs <probe-directory>`. The test requires
-native DNS resolution and an HTTP 200 response from `example.com`.
-Release helpers are built without `V86_NETWORK_PROBE`.
-
-The iOS 6 Safari UI was also verified loading `http://example.com/` through
-this tunnel on 2026-11-16. Since there is no associated Wi-Fi or cellular
-radio, Safari can initially show its native airplane-mode data warning;
-dismiss it with OK to continue using the tunnel.
+The iPhone 4 accepts native 3G and has loaded HTTPS in Safari over Wisp.
+Both iPhone 4s modem transports pass the device-level relay check. The
+full iPhone 4s browser checks are tracked in the [iPhone 4s plan](plan/iphone4s-plan.md).
 
 ## Local tools and checks
 
-`tools/ios/ipsw.mjs` checks and extracts the supplied firmware.
+`tools/ios/ipsw.mjs` checks and extracts the supplied firmware using the same
+bundled keys. `--keys <file>` or `IPHONE4_KEYS` optionally overrides them
+with The Apple Wiki JSON or a `v86-ios-keys` file.
 `system-volume.mjs` prepares a copy of its HFSX system volume,
 `data-volume.mjs` builds its matching data volume, and
 `nand_build.mjs volumes` writes a raw sparse NAND image. The data volume
@@ -241,12 +254,20 @@ tests in `tests/ios` take the owner's locally prepared firmware and NAND.
 With a graphics-enabled system, `tests/ios/system.mjs` accepts
 `--panel-power` to check two cycles of Lock and Home against the LCD
 pixels.
-The VM manager's `ios_dialog` browser test checks the experimental
-entry, firmware rejection and fixed hardware settings.
+The VM manager's `ios_dialog` browser test checks the iOS entry, firmware
+rejection and fixed hardware settings. The local `ios_firmware` test accepts
+an original IPSW through its file picker and checks automatic verification
+and the four wizard steps without creating a VM or disk.
 
-The model does not emulate the boot ROM or iBoot, the cellular modem,
-Wi-Fi, Bluetooth or the SGX hardware. Native audio control is present;
-PCM output is not implemented. A NAND cold boot has displayed the
+The model does not emulate the boot ROM, iBoot, Bluetooth or the
+SGX hardware. WLAN has an offline hardware model as described above.
+Native iPhone 4s iOS 6.1.3 system sounds reach the browser speaker through
+the CS42L63, AE2 control transport and I2S/CDMA stereo S16 path at 44.1 kHz.
+AE2 firmware execution and its protected AAC decoder are not implemented;
+unknown DSP endpoint requests fail explicitly. New iOS 6 installations retain
+the original VirtualAudio plugin. Earlier installations prepared with that
+plugin disabled need a fresh IPSW import to receive the audio preparation.
+A NAND cold boot has displayed the
 original iOS lock screen and accepted a touch swipe to SpringBoard's
 home screen on the simulated LCD. The plan tracks app interactions and
 guest rotation separately.

@@ -25,7 +25,7 @@ export class IOSInstallService
     }
     status()
     {
-        return { ...this.peer, available: !!this.connection?.authenticated, protocol: 1, build: "10B329", generation: this.state.generation,
+        return { ...this.peer, available: !!this.connection?.authenticated, protocol: 1, build: this.state.build, generation: this.state.generation,
             phase: this.peer?.phase || "waiting" };
     }
     progress(value)
@@ -73,7 +73,7 @@ export class IOSInstallService
             {
                 if(op !== OP.HELLO || sequence !== 0) throw new Error("iPhone installer did not authenticate");
                 const hello = JSON.parse(new TextDecoder().decode(body));
-                if(hello.protocol !== 1 || hello.build !== "10B329") throw new Error("Unsupported native installer version");
+                if(hello.protocol !== 1 || hello.build !== this.state.build) throw new Error("Unsupported native installer version");
                 session.authenticated = true;
                 const ready = new Uint8Array(4); new DataView(ready.buffer).setUint32(0, this.state.generation, true);
                 session.send(install_frame(OP.READY, 0, ready)); this.progress(hello); return;
@@ -115,7 +115,7 @@ export class IOSInstallService
             state = finish_install_trust(state, this.peer.phase === "installed");
         const next = stage_install_trust(this.boot.kernel, state, manifest, install_id);
         const added = install_hashes(next.state).filter(h => !this.trusted.has(h));
-        if(added.length) runtime_trust_node(this.arena, added); // Reserve capacity before touching guest files.
+        if(added.length) runtime_trust_node(this.arena, added, this.state); // Reserve capacity before touching guest files.
         this.next_boot = { ...this.boot, ...next, install: next.state };
         const result = await this.request(OP.BEGIN, install_job(manifest, next.state, install_id));
         return { ...result, install_id, target_generation: next.state.generation };
@@ -176,7 +176,7 @@ export class IOSInstallService
             throw new Error("Finish or cancel the IPA installation before loading a snapshot");
         if(!saved || ![1,2].includes(saved[0]) || saved[1] !== this.state.generation)
             throw new Error("The snapshot belongs to a different iPhone application generation");
-        const arena=snapshot_arena(saved);if(arena!==null)validate_runtime_arena(arena);
+        const arena=snapshot_arena(saved);if(arena!==null)validate_runtime_arena(arena, this.state);
         if(!Array.isArray(saved[3]) || saved[3].length > 189 + Math.floor(IOS_TRUST_ARENA_BYTES / 20) || saved[3].some(h => !/^[0-9a-f]{40}$/.test(h)))
             throw new Error("Invalid iPhone snapshot code trust state");
     }
@@ -187,13 +187,13 @@ export class IOSInstallService
     }
     set_arena(arena)
     {
-        this.arena = validate_runtime_arena(arena); this.trusted = new Set(install_hashes(this.state));
+        this.arena = validate_runtime_arena(arena, this.state); this.trusted = new Set(install_hashes(this.state));
     }
     publish_trust(cpu)
     {
         if(!this.next_boot) throw new Error("No staged iPhone code trust update");
         const hashes = install_hashes(this.next_boot.install), added = hashes.filter(h => !this.trusted.has(h));
-        if(added.length) publish_runtime_trust(cpu, this.arena, added);
+        if(added.length) publish_runtime_trust(cpu, this.arena, added, this.state);
         hashes.forEach(h => this.trusted.add(h));
         this.boot = this.next_boot; this.state = this.next_boot.install; this.next_boot = null;
         const generation = new Uint8Array(4); new DataView(generation.buffer).setUint32(0, this.state.generation, true);

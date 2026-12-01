@@ -380,6 +380,10 @@ pub fn vfp_system(register: u32, rt: u32, to_core: bool) -> Result<Flow, Excepti
         5 if cpu::cortex_a8() => 0,
         6 if cpu::cortex_a8() => 0x0001_1111,
         7 if cpu::cortex_a8() => 0x1111_0222,
+        0 if cpu::cortex_a9() => 0x4103_3090,
+        5 if cpu::cortex_a9() => 0,
+        6 if cpu::cortex_a9() => 0x0111_1111,
+        7 if cpu::cortex_a9() => 0x1111_0222,
         0 => FPSID,
         5 => id(2),
         6 => id(1),
@@ -549,7 +553,15 @@ pub fn reset(entry: u64, context: u64) {
         if cpu::arm1136_r2() {
             set_nzcv(NZCV_Z);
         }
-        *sctlr_el1 = if cpu::arm1136() { SCTLR_RESET_ARM1136 } else { SCTLR_RESET_A32 };
+        *sctlr_el1 = if cpu::arm1136() {
+            SCTLR_RESET_ARM1136
+        }
+        else if cpu::cortex_a9() {
+            0x00C5_0078
+        }
+        else {
+            SCTLR_RESET_A32
+        };
         for i in 0..12 {
             *a32_bank.add(i) = 0;
         }
@@ -679,6 +691,7 @@ pub fn cp15(
         Ok(Flow::Next)
     };
     let a8 = cpu::cortex_a8();
+    let a9 = cpu::cortex_a9();
     let arm1136 = cpu::arm1136();
     match (opc1, crn, crm, opc2) {
         (0, 0, 0, 0 | 4 | 7) if arm1136 => {
@@ -780,6 +793,63 @@ pub fn cp15(
         (0, 1, 0, 1) if a8 => half(actlr_el1, false),
         (1, 9, 0, 2) if a8 => half(actlr_el1, true),
         (0, 14, _, _) if a8 => Err(Exception::Undefined),
+        // Cortex-A9 MPCore's short-descriptor MMU and ARMv7 VFP/NEON IDs.
+        (0, 0, 0, 0 | 4 | 7) if a9 => constant(0x410F_C090),
+        (0, 0, 0, 1) if a9 => constant(0x8003_8003),
+        (0, 0, 0, 5) if a9 => constant(0x8000_0900 | crate::isa::current_core() as u32),
+        (4, 15, 0, 0) if a9 && read => constant(0x3E10_0000),
+        (0, 0, 1, n) if a9 => constant(
+            [
+                0x1031,
+                0x11,
+                0,
+                0,
+                0x0010_0103,
+                0x2000_0000,
+                0x0123_0000,
+                0x2111,
+            ][n as usize],
+        ),
+        (0, 0, 2, n) if a9 => constant(
+            [
+                0x0010_1111,
+                0x1311_2111,
+                0x2123_2041,
+                0x1111_2131,
+                0x0011_1142,
+                0,
+                0,
+                0,
+            ][n as usize],
+        ),
+        (1, 0, 0, 0) if a9 => constant(match unsafe { *csselr_el1 } {
+            0 => 0xE00F_E019,
+            1 => 0x200F_E019,
+            _ => 0,
+        }),
+        (1, 0, 0, 1) if a9 => constant(0x0900_0003),
+        (0, 1, 0, 1) if a9 => half(actlr_el1, false),
+        (0, 14, _, _) if a9 => Err(Exception::Undefined),
+        // A9 power control (DDI 0388, §4.2.30). Clock gating is saved per PE.
+        (0, 15, 0, 0) if a9 => {
+            if read {
+                set_reg(rt, (unsafe { *actlr_el1 } >> 32) as u32);
+            }
+            else {
+                unsafe { *actlr_el1 = (*actlr_el1 & 0xFFFF_FFFF) | (u64::from(value & 1) << 32) };
+            }
+            Ok(Flow::Next)
+        },
+        // The A9 erratum workarounds use a per-PE diagnostic register.
+        (0, 15, 0, 1) if a9 => {
+            if read {
+                set_reg(rt, unsafe { *a32_mem_remap });
+            }
+            else {
+                unsafe { *a32_mem_remap = value };
+            }
+            Ok(Flow::Next)
+        },
         // MIDR, CTR, TCMTR, TLBTR, MPIDR, REVIDR
         (0, 0, 0, 0) | (0, 0, 0, 4) | (0, 0, 0, 7) => constant(MIDR_A15),
         (0, 0, 0, 1) => constant(CTR_A15),
@@ -853,12 +923,15 @@ pub fn cp15(
             a32::clear_prefetch();
             Ok(Flow::Next)
         },
-        // cache maintenance and the CP15 barriers; the branch predictor
-        (0, 7, 5, 4) | (0, 7, 10, 4) | (0, 7, 10, 5) if !read => Ok(Flow::Next),
+        // CP15 ISB, DSB and DMB use the same ordering as their ARMv7 encodings.
+        (0, 7, 5, 4) | (0, 7, 10, 4) | (0, 7, 10, 5) if !read => {
+            a32::barrier(crm == 10 && opc2 == 4)
+        },
+        // cache maintenance; the branch predictor
         (0, 7, 1 | 5 | 6 | 10 | 11 | 14, _) if !read => Ok(Flow::Next),
         // Short-descriptor ATS1CPR/CPW/CUR/CUW and PAR.
-        (0, 7, 4, 0) if a8 => half(par_el1, false),
-        (0, 7, 8, op @ 0..=3) if a8 && !read => {
+        (0, 7, 4, 0) if a8 || a9 => half(par_el1, false),
+        (0, 7, 8, op @ 0..=3) if (a8 || a9) && !read => {
             use crate::aarch64::mmu::{translate, Access};
             let access = if op & 1 == 0 { Access::Read } else { Access::Write };
             let par = if cpu::sctlr() & SCTLR_M == 0 {
@@ -951,7 +1024,7 @@ pub fn cp15_64(
         set_reg(rt, got as u32);
         set_reg(rt2, (got >> 32) as u32);
     };
-    if cpu::arm1136() || cpu::cortex_a8() && matches!(crm, 2 | 12 | 14) {
+    if cpu::arm1136() || (cpu::cortex_a8() || cpu::cortex_a9()) && matches!(crm, 2 | 12 | 14) {
         return Err(Exception::Undefined);
     }
     match (opc1, crm) {

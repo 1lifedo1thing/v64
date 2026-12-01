@@ -199,8 +199,33 @@ function specialize(c)
     return { programs };
 }
 
-// ---- this file's own cases: GLSL ES 3.10 and 3.20 that dEQP's library does not cover
+// ---- own cases, including native GLES sampler arguments and newer stages
 const OWN = [
+    { name: "own.es100_sampler_parameter_matrix", expect: "pass", shaders: [
+        { stage: "vertex", source: "attribute vec4 position; varying vec2 uv; void main(){ uv = position.xy; gl_Position = position; }" },
+        { stage: "fragment", source: `precision highp float;
+uniform sampler2D source;
+uniform mat3 transform;
+varying vec2 uv;
+vec4 sample_image(sampler2D image, vec2 point, mat3 matrix) {
+    return texture2D(image, (vec3(point, 1.0) * matrix).xy);
+}
+void main(){ gl_FragColor = sample_image(source, uv, transform); }` },
+    ] },
+    { name: "own.es300_sampler_parameters_nested_array_elements", expect: "pass", shaders: [
+        { stage: "vertex", source: "#version 300 es\nin vec4 position; out vec2 uv; void main(){ uv = position.xy; gl_Position = position; }" },
+        { stage: "fragment", source: `#version 300 es
+precision highp float;
+uniform sampler2D sources[2];
+in vec2 uv;
+out vec4 color;
+vec4 sample_first(sampler2D image, vec2 point){ return texture(image, point); }
+vec4 sample_second(sampler2D image, vec2 point){ return sample_first(image, point); }
+vec4 combine(sampler2D first, sampler2D second, vec2 point) {
+    return sample_first(first, point) + sample_second(second, point);
+}
+void main(){ color = combine(sources[0], sources[1], uv); }` },
+    ] },
     { name: "own.compute_ssbo_atomics_images", expect: "pass", shaders: [{ stage: "compute", source: `#version 310 es
 layout(local_size_x = 8, local_size_y = 4) in;
 layout(std430, binding = 1) buffer B { uint n; int m; float v[]; } b;
@@ -366,4 +391,4 @@ fs.rmSync(scratch, { recursive: true, force: true });
 const deqp_programs = stats.programs - OWN.length;
 const regressed = own_failures || stats.wgsl_errors || deqp_programs > 0 && (stats.agree < 0.98 * stats.programs || stats.naga_errors > 2);
 if(regressed) console.log("FAIL: below L5's results (own cases, 98% agreement with dEQP, 2 vx_naga errors, no WGSL errors)");
-process.exit(regressed ? 1 : 0);
+process.exitCode = regressed ? 1 : 0;

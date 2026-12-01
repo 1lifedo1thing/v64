@@ -114,6 +114,19 @@ SHA256.prototype.digest = function()
     return out;
 };
 
+SHA256.prototype.get_state = function()
+{
+    return [this.h.slice(), this.block.slice(0, this.block_length), this.total];
+};
+
+SHA256.prototype.set_state = function(state)
+{
+    this.h.set(state[0]);
+    this.block.set(state[1]);
+    this.block_length = state[1].length;
+    this.total = state[2];
+};
+
 /**
  * @param {...!Uint8Array} parts
  * @return {string}

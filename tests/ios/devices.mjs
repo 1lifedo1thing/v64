@@ -4,12 +4,14 @@ import { AppleVIC } from "../../src/apple/vic.js";
 import { AppleTimer } from "../../src/apple/timer.js";
 import { AppleCLCD } from "../../src/apple/clcd.js";
 import { AppleCDMA } from "../../src/apple/cdma.js";
-import { AppleI2C } from "../../src/apple/i2c.js";
+import { AppleDWI } from "../../src/apple/dwi.js";
+import { AppleD1881, AppleFifoI2C, AppleI2C } from "../../src/apple/i2c.js";
 import { AppleIOP } from "../../src/apple/iop.js";
-import { AppleGPIO, N90_BUTTONS } from "../../src/apple/s5l8930.js";
+import { AppleDSIClock, AppleGPIO, N90_BUTTONS } from "../../src/apple/s5l8930.js";
 import { AppleUART } from "../../src/apple/uart.js";
 import { AppleI2S } from "../../src/apple/audio.js";
 import { AppleSPI } from "../../src/apple/spi.js";
+import { N94_UID } from "../../src/apple/uid.js";
 
 let now = 0, signals = 0;
 const ports = new Map(), output = [], inputs = new Map();
@@ -281,6 +283,134 @@ panel.on_vblank();
 assert.equal(signals, 1);
 console.log("PASS: CLCD retrace through chained VIC1, guest status acknowledgement and next frame");
 
+const n94Panel = new AppleCLCD(cpu, hub, { set_line() {} }, {
+    base: 0x3A100000, color: 0x39200000, dsi: 0x39500000, color_status_w1c: true, h4p_window: true,
+});
+const n94Display = ports.get(0x3A100000);
+assert.equal(n94Display.read(0x4060), 0, "The H4P window starts at the panel origin");
+assert.equal(n94Display.read(0x4070), 640 << 16 | 960, "The H4P window ends at the panel dimensions");
+assert.equal(display.read(0x4060), 640 << 16 | 960, "The N90 boot window retains its original geometry");
+const n94Color = ports.get(0x39200000);
+n94Color.write(0, 4, 0x300);
+assert.equal(n94Color.read(0), 0x200, "the color block clears its soft-reset strobe and preserves control");
+const oldResetState = n94Panel.get_state();
+oldResetState[3][0] = 0x300;
+n94Panel.set_state(oldResetState);
+assert.equal(n94Color.read(0), 0x200, "a snapshot made during wake resumes after the reset strobe");
+n94Color.write(0x68, 4, 0xF);
+assert.equal(n94Color.read(0x68), 0, "the native initialization must not leave pending events");
+n94Panel.color[0x68 >>> 2] = 5;
+n94Color.write(0x68, 4, 4);
+assert.equal(n94Color.read(0x68), 1);
+n94Color.write(0x68, 4, 1);
+assert.equal(n94Color.read(0x68), 0);
+console.log("PASS: N94 color controller acknowledges status without setting other events");
+
+const dsiClock = new AppleDSIClock(cpu);
+const n94DsiClock = ports.get(0x3F110000);
+n94DsiClock.write(0, 4, 0x101);
+assert.equal(n94DsiClock.read(0), 0x101, "the N94 PLL reports ready when enabled");
+n94DsiClock.write(0, 4, 3);
+assert.equal(n94DsiClock.read(0), 0x103, "enabling the output leaves the PLL ready");
+const dsiClockState = dsiClock.get_state();
+n94DsiClock.write(0, 4, 0x100);
+assert.equal(n94DsiClock.read(0), 0, "a guest write cannot assert the ready bit with the PLL disabled");
+dsiClock.set_state(dsiClockState);
+assert.equal(n94DsiClock.read(0), 0x103, "the clock's ready state follows the restored control register");
+console.log("PASS: N94 native display wake PLL control, status and snapshot");
+
+new AppleDWI(cpu, level => n94Panel.set_backlight(level));
+const n94Dwi = ports.get(0x3F700000);
+n94Dwi.write(0x44, 4, 0xA0000000);
+assert.equal(n94Panel.backlight, 2047, "A staged backlight argument has no effect until the command is sent");
+n94Dwi.write(0x40, 4, 0x71);
+assert.equal(n94Dwi.read(0x40), 0x70, "A completed DWI command clears its busy bit");
+assert.equal(n94Panel.backlight, 0);
+const n94DarkPanel = n94Panel.get_state();
+n94Dwi.write(0x14, 4, 0xA0000456);
+n94Dwi.write(0x10, 4, 0x71);
+assert.equal(n94Panel.backlight, 0x456);
+n94Dwi.write(0x14, 4, 0x30000000);
+n94Dwi.write(0x10, 4, 0x71);
+assert.equal(n94Panel.backlight, 0x456, "A DWI voltage command leaves the backlight level alone");
+n94Panel.set_state(n94DarkPanel);
+assert.equal(n94Panel.backlight, 0);
+n94Panel.set_state(n94DarkPanel.slice(0, 7));
+assert.equal(n94Panel.backlight, 2047, "A pre-backlight N94 snapshot starts at its original full brightness");
+console.log("PASS: N94 AAB backlight commands blank, relight and restore the panel");
+
+const scanoutRAM = new Uint8Array(0x5000);
+const scanoutPhysical = 0x80000000;
+const scanoutCPU = {
+    io: { register_mmio() {} }, mem8: scanoutRAM,
+    ram_offset(address, length) {
+        const offset = address - scanoutPhysical;
+        return offset >= 0 && offset + length <= scanoutRAM.length ? offset : -1;
+    },
+};
+const h4p = new AppleCLCD(scanoutCPU, hub, { set_line() {} }, { frame: scanoutPhysical + 0x2000, h4p_window: true });
+const pageWords = new DataView(scanoutRAM.buffer);
+pageWords.setUint32(1023 * 4, scanoutPhysical + 0x4001, true);
+pageWords.setUint32(0x1000, scanoutPhysical + 0x2001, true);
+pageWords.setUint32(0x4FFC, 0x00123456, true);
+pageWords.setUint32(0x2000, 0x00654321, true);
+h4p.write(0x4098, scanoutPhysical);
+h4p.write(0x409C, scanoutPhysical + 0x1000);
+assert.deepEqual(Array.from(h4p.surface_words(scanoutPhysical + 0x2000, null, 1)), [0x00654321]);
+h4p.write(0x4090, 1);
+assert.deepEqual(Array.from(h4p.surface_words(0x3FFFFC, null, 2)), [0x00123456, 0x00654321]);
+assert.equal(h4p.surface_words(0, null, 1), null, "An invalid page cannot be scanned out");
+h4p.write(0x5090, 1);
+assert.equal(h4p.surface_words(0x3FFFFC, null, 2, 1), null, "The second window has a separate translation table");
+console.log("PASS: H4P scanout reads window-local page tables across a 4 MiB boundary");
+
+// The stock N94 CAEAGLLayer path submits a 320 by 300 surface scaled
+// below a separate full-panel UIKit plane. Its H4P rectangles differ
+// from N90: source corners are at 0x60/0x70 and destination size at 0x58.
+const layeredRAM = new Uint8Array(0x400000), layeredBase = 0x80000000;
+const layeredCPU = {
+    io: { register_mmio() {} }, mem8: layeredRAM,
+    ram_offset(address, length) {
+        const offset = address - layeredBase;
+        return offset >= 0 && offset + length <= layeredRAM.length ? offset : -1;
+    },
+};
+const layeredPanel = new AppleCLCD(layeredCPU, hub, { set_line() {} }, { frame: layeredBase, h4p_window: true });
+const glPixels = new Uint32Array(layeredRAM.buffer, 0x10000, 320 * 300);
+for(let y = 0; y < 300; y++) for(let x = 0; x < 320; x++)
+    glPixels[y * 320 + x] = x < 160 ? 0xFFFF0000 : y < 150 ? 0xFF00FFFF : 0xFF0000FF;
+const uiPixels = new Uint32Array(layeredRAM.buffer, 0x100000, 640 * 960);
+uiPixels.fill(0xFFFFFFFF, 0, 640 * 360);
+for(const [offset, value] of [
+    [0x4040, 0x1000], [0x4044, layeredBase + 0x10000], [0x4048, 0x5002],
+    [0x4050, 320 << 16 | 300], [0x4054, 360], [0x4058, 640 << 16 | 600],
+    [0x4060, 0], [0x4070, 320 << 16 | 300],
+    [0x5040, 0x1000], [0x5044, layeredBase + 0x100000], [0x5048, 0xA002],
+    [0x5050, 640 << 16 | 960], [0x5054, 0], [0x5058, 640 << 16 | 960],
+    [0x5060, 0], [0x5070, 640 << 16 | 960], [0x1038, 0x300],
+]) layeredPanel.write(offset, value);
+layeredPanel.render();
+for(let y = 0; y < 960; y++) for(let x = 0; x < 640; x++)
+{
+    const expected = y < 360 ? 0xFFFFFFFF : x < 320 ? 0xFF0000FF : y < 660 ? 0xFFFFFF00 : 0xFFFF0000;
+    assert.equal(layeredPanel.rgba32[y * 640 + x], expected, `H4P native composed pixel ${x},${y}`);
+}
+layeredPanel.write(0x1038, 0x100);
+layeredPanel.render();
+assert.equal(layeredPanel.rgba32[100 * 640 + 100], 0xFF000000, "a disabled UIKit plane cannot cover the drawable");
+assert.equal(layeredPanel.rgba32[900 * 640 + 500], 0xFFFF0000, "a lone H4P drawable still uses its native scaling");
+layeredPanel.write(0x1038, 0x200);
+layeredPanel.render();
+assert.equal(layeredPanel.rgba32[100 * 640 + 100], 0xFFFFFFFF);
+assert.equal(layeredPanel.rgba32[900 * 640 + 500], 0xFF000000, "a disabled drawable cannot leak into the UIKit plane");
+for(const [offset, value] of [[0x4040, 0x1001], [0x4044, layeredBase + 0x100000], [0x4048, 0],
+    [0x4050, 640 << 16 | 960], [0x4054, 0], [0x4058, 640 << 16 | 960], [0x4060, 0], [0x4070, 0], [0x1038, 0x100]])
+    layeredPanel.write(offset, value);
+layeredPanel.render();
+assert.equal(layeredPanel.rgba32[100 * 640 + 100], 0xFFFFFFFF, "iOS 9's linear full-panel configuration retains implicit stride");
+assert.equal(layeredPanel.rgba32[900 * 640 + 500], 0xFF000000);
+console.log("PASS: native H4P drawable scaling, UIKit alpha composition and independent plane enables");
+
 panel.reset();
 display.write(0x1028, 4, 1);
 const lcd_fifo = value => display.write(0x103C, 4, value);
@@ -351,7 +481,21 @@ adc.write(0x24, 4);
 assert.equal(adc.fifo[1], 0x20);
 adc.write(0x24, 4);
 assert.equal(adc.fifo[1], 0);
-console.log("PASS: PMU ADC status, masked GPIO event, VIC3 delivery and snapshot restore");
+for(const [channel, bytes] of [[1, [0, 0]], [8, [8, 0x42]], [10, [3, 0x33]]])
+{
+    adc.write(0x10, 0x30);
+    adc.write(0x18, 1);
+    adc.write(0x20, channel);
+    adc.write(0x24, 5);
+    adc.write(0x20, 0x10 | channel);
+    adc.write(0x24, 5);
+    adc.set_state(adc.get_state());
+    adc.write(0x10, 0x31);
+    adc.write(0x18, 2);
+    adc.write(0x24, 4);
+    assert.deepEqual(adc.fifo, bytes);
+}
+console.log("PASS: D1815 room-temperature ADC readings, masked GPIO event, VIC3 delivery and snapshot restore");
 
 let rtc_seconds = 0x12345678;
 const rtc = new AppleI2C({ ...cpu, clock: { wall_time: () => rtc_seconds * 1000 } },
@@ -504,6 +648,216 @@ seq.write(12, 4, 2);
 seq.write(0x10, 4, 9);
 assert.equal(fifo.read(0x14), 0xFFFFFFFF);
 console.log("PASS: H2FMI chip select, READ ID, absent CE and completion acknowledgement");
+
+let ppn_irq = false;
+const ppn = new AppleH2FMI(cpu, 0x31200000, 0, null, level => ppn_irq = level, null, null, true);
+const ppn_ids = new Uint8Array(256);
+ppn_ids.set([0x98, 0, 4, 0x16, 0x14, 1]);
+ppn.configure(ppn_ids, 0);
+const ppn_fifo = ports.get(0x31200000), ppn_seq = ports.get(0x31240000);
+const ppn_write = (offset, value) => ppn_seq.write(offset, 4, value);
+const ppn_cmd = (command, control) => {
+    ppn_write(0x14, command);
+    ppn_write(0x10, control);
+    assert.equal(ppn_seq.read(0x44) & control, control);
+    ppn_write(0x44, control);
+};
+ppn_write(0xC, 1);
+ppn_write(0x18, 0x30);
+ppn_cmd(0x90, 9);
+ppn_fifo.write(0x34, 4, 0x801);
+ppn_fifo.write(4, 4, 3);
+assert.equal(ppn_fifo.read(0x1C), 0x18);
+assert.equal(ppn_fifo.read(0x14), 0x16040098);
+const ppn_read_state = ppn.get_state();
+assert.equal(ppn_fifo.read(0x14) & 0xFFFF, 0x0114);
+assert.equal(ppn_fifo.read(0x1C), 0);
+ppn.set_state(ppn_read_state);
+assert.equal(ppn_fifo.read(0x14) & 0xFFFF, 0x0114);
+ppn_write(0x18, 0);
+ppn_cmd(0x9792, 0xB);
+ppn_cmd(0x7D77, 3);
+ppn_fifo.write(0x10, 4, 0x100);
+ppn_write(0x40, 0x20);
+ppn_write(0x10, 0x50);
+assert.equal(ppn_seq.read(0x48), 0x40);
+assert.equal(ppn_irq, true);
+ppn_write(0x44, 0x20);
+assert.equal(ppn_irq, false);
+ppn_cmd(0x7A, 1);
+ppn_fifo.write(0x34, 4, 0x20001);
+ppn_fifo.write(4, 4, 3);
+const params = Uint32Array.from({ length: 128 }, () => ppn_fifo.read(0x14));
+assert.deepEqual(Array.from(params.slice(4, 14)), [2, 4, 1064, 11, 256, 128, 8, 1, 2, 16448]);
+assert.equal(params[0xEC / 4], 64, "PPN prepare buffer holds the addresses for a 1 MiB write");
+assert.equal(ppn_fifo.read(0x1C), 0);
+let complete_ppn_read;
+ppn.nand = { read(bus, ce, row, done) {
+    assert.deepEqual([bus, ce, row], [0, 0, 0x840123]);
+    complete_ppn_read = done;
+} };
+ppn_write(0x18, 0x840123);
+ppn_write(0x20, 2);
+ppn_cmd(0x370A, 0xB);
+ppn_cmd(0x7D77, 3);
+ppn_write(0x10, 0x50);
+assert.equal(ppn_irq, false, "status remains busy until the backing read completes");
+complete_ppn_read(new Uint8Array([0x6E, 0x64, 0x72, 0x47]));
+assert.equal(ppn_irq, true);
+ppn_write(0x44, 0x20);
+ppn_cmd(0x7A, 1);
+ppn_fifo.write(0x34, 4, 0x401);
+ppn_fifo.write(4, 4, 3);
+assert.equal(ppn_fifo.read(0x14), 0x4772646E);
+console.log("PASS: A5 PPN chip ID, status interrupt, parameters, FIFO snapshot and asynchronous boot-page read");
+
+{
+    const erases = [];
+    ppn.nand = { erase(bus, ce, row, done, fail) { erases.push({ bus, ce, row, done, fail }); } };
+    ppn_write(0x18, 0x9900);
+    ppn_cmd(0xD767, 0xB);
+    assert.equal(erases.length, 0);
+    ppn.set_state(ppn.get_state());
+    ppn_write(0x18, 0x89900);
+    ppn_cmd(0xD76A, 0xB);
+    assert.deepEqual(erases.map(({ bus, ce, row }) => [bus, ce, row]), [[0, 0, 0x9900], [0, 0, 0x89900]]);
+    ppn_write(0x14, 0x7D77);
+    ppn_write(0x10, 0x50);
+    assert.equal(ppn_irq, false);
+    erases[0].done();
+    assert.equal(ppn_irq, false, "the second CAU is still erasing");
+    erases[1].done();
+    assert.equal(ppn_irq, true);
+    assert.equal(ppn_seq.read(0x48), 0x40);
+    ppn_write(0x44, 0x20);
+
+    ppn_write(0x18, 0x9B00);
+    ppn_cmd(0xD767, 0xB);
+    ppn_write(0x18, 0x89B00);
+    ppn_cmd(0xD76A, 0xB);
+    ppn_write(0x14, 0x7D77);
+    ppn_write(0x10, 0x50);
+    erases[2].fail(new Error("first CAU erase failed"));
+    assert.equal(ppn_irq, false);
+    erases[3].done();
+    assert.equal(ppn_irq, true);
+    assert.equal(ppn_seq.read(0x48), 0x51);
+    console.log("PASS: PPN paired CAU erase completes both rows and retains the first failure");
+}
+
+{
+    let address_dma;
+    const ppn_dma = { ports: new Map(), transfer(port, bytes, to_ram) {
+        if(to_ram) dma_reads.push([port, bytes.slice()]);
+        else if(bytes.length === 8) { address_dma = bytes; bytes.set([0x23, 1, 4, 0, 0x24, 1, 4, 0]); }
+        else bytes.fill(port === 0x31300014 ? 0xA5 : 0x3C);
+        return 0;
+    } };
+    const dma_reads = [];
+    let programmed, complete_program, complete_page;
+    const ppn_storage = {
+        read(bus, ce, row, done) {
+            assert.deepEqual([bus, ce, row], [1, 0, 0x840123]);
+            complete_page = done;
+        },
+        program(bus, ce, row, page, done) {
+            assert.deepEqual([bus, ce, row], [1, 0, 0x40123]);
+            programmed = page;
+            complete_program = done;
+        },
+    };
+    const ppn_macro = new AppleH2FMI(cpu, 0x31300000, 1, ppn_storage, undefined, ppn_dma, null, true);
+    ppn_ids.set(ppn_ids.subarray(0, 8), 128);
+    ppn_macro.configure(ppn_ids, 1);
+    const macro = (offset, value) => ppn_macro.write(0x3000 + offset, value);
+    const issue_macro = command => macro(0, command);
+    ppn_macro.write(0x4018, 0x08000079);
+    ppn_macro.write(0x402C, 0x10040020);
+    ppn_macro.write(0x405C, 0x10040018);
+    issue_macro(0x09000001);
+    macro(0x14, 0x40123);
+    macro(0x14, 0x8A);
+    issue_macro(0x11001709);
+    for(let sector = 0; sector < 4; sector++) issue_macro(0x0B000000);
+    issue_macro(0x08000017);
+    issue_macro(0x11000605);
+    assert.equal(ppn_macro.read(0x3020), 0, "program status waits for the medium");
+    assert.equal(programmed.length, 16448);
+    assert.ok(programmed.subarray(0, 16384).every(byte => byte === 0xA5));
+    assert.ok(programmed.subarray(16384).every(byte => byte === 0x3C));
+    complete_program();
+    assert.equal(ppn_macro.read(0x3020), 1);
+    assert.equal(ppn_macro.read(0x1048), 0x40);
+    macro(0x20, 1);
+    for(const value of [6, 0x4040, 0x840123, 0x370A]) macro(0x14, value);
+    issue_macro(0x11000B0C);
+    issue_macro(0x11000605);
+    assert.equal(ppn_macro.read(0x3020), 0, "macro waits for the pending page");
+    complete_page(programmed);
+    assert.equal(ppn_macro.read(0x3020), 1);
+    issue_macro(0x0800007A);
+    for(let sector = 0; sector < 4; sector++) issue_macro(0x0B000000);
+    assert.deepEqual(dma_reads, [[0x31300014, programmed.slice(0, 16384)], [0x31300018, programmed.slice(16384)]]);
+    macro(0x20, 1);
+
+    // A 0x1010 column starts after the first 4 KiB sector and its 16 B OOB.
+    // The single-sector DMA must return both parts from the second sector.
+    const distinct = programmed.slice();
+    distinct.fill(0x5B, 4096, 8192);
+    distinct.fill(0x69, 16400, 16416);
+    for(const value of [6, 0x10101010, 0x840123, 0x370A]) macro(0x14, value);
+    issue_macro(0x11000B0C);
+    issue_macro(0x11000605);
+    complete_page(distinct);
+    assert.equal(ppn_macro.read(0x3020), 1);
+    ppn_macro.set_state(ppn_macro.get_state());
+    issue_macro(0x0800007A);
+    issue_macro(0x0B000000);
+    assert.deepEqual(dma_reads.slice(2), [[0x31300014, distinct.slice(4096, 8192)],
+        [0x31300018, distinct.slice(16400, 16416)]]);
+    macro(0x20, 1);
+    ppn_macro.write(0x4080, 0x0F040014);
+    ppn_macro.write(0x4084, 0xB0);
+    macro(0x14, 0x287);
+    issue_macro(0x1100200C);
+    issue_macro(0x0F000034);
+    issue_macro(0x801);
+    issue_macro(0x10000004);
+    macro(0x14, 0x1104);
+    assert.equal(ppn_macro.read(0x34), 0x801);
+    assert.equal(ppn_macro.read(4), 0x1104);
+    ppn_macro.set_state(ppn_macro.get_state());
+    issue_macro(0x0B000000);
+    issue_macro(0x080000B8);
+    issue_macro(0x11000605);
+    assert.deepEqual(Array.from(address_dma), [0x23, 1, 4, 0, 0x24, 1, 4, 0]);
+    assert.equal(ppn_macro.read(0x3020), 1);
+    assert.equal(ppn_macro.read(0x1048), 0x40);
+
+    let boot_page;
+    ppn_macro.nand = { program(bus, ce, row, bytes, done) {
+        assert.deepEqual([bus, ce, row], [1, 0, 0x800410]);
+        boot_page = bytes;
+        done();
+    } };
+    ppn_macro.write(0x1018, 0x800410);
+    ppn_macro.write(0x1014, 0x8A);
+    ppn_macro.write(0x1010, 9);
+    assert.equal(ppn_macro.read(0x1044) & 9, 9);
+    ppn_macro.write(0, 0xF5);
+    ppn_macro.write(0x34, 0x20001);
+    for(let sector = 0; sector < 3; sector++)
+    {
+        ppn_macro.write(4, 5);
+        assert.equal(ppn_macro.read(0xC) & 2, 2);
+        ppn_macro.write(0xC, 2);
+    }
+    ppn_macro.write(0x1014, 0x17);
+    ppn_macro.write(0x1010, 1);
+    assert.ok(boot_page.subarray(0, 1536).every(byte => byte === 0xA5));
+    assert.ok(boot_page.subarray(1536).every(byte => byte === 255));
+    console.log("PASS: A5 per-page DMA, deferred program status and separate PPN data and metadata");
+}
 
 let presented, displayUpdates = 0;
 const frameBytes = 640 * 960 * 4, displayRAM = new Uint8Array(frameBytes * 2);
@@ -709,6 +1063,53 @@ channelDMA.transfer(port, Uint8Array.of(5, 6, 7, 8), true);
 assert.equal(channelDMA.read(0x5000), 0x80008);
 assert.deepEqual([...memory.subarray(0x200, 0x206), ...memory.subarray(0x220, 0x222)], [1, 2, 3, 4, 5, 6, 7, 8]);
 console.log("PASS: CDMA burst resumes inside a scatterlist descriptor after snapshot restore");
+
+// The 13G37 SPI1 transmit driver uses a ring with a zero channel byte count.
+const ringDma = new AppleCDMA(controllerCPU);
+const spiDmaBank = 17 * 0x1000, spiTxFifo = 0x32100010;
+descriptor.setUint32(0x600, 0x620, true);
+descriptor.setUint32(0x604, 0x02000303, true);
+descriptor.setUint32(0x608, 0x800, true);
+descriptor.setUint32(0x60C, 0x400, true);
+descriptor.setUint32(0x628, 0, true); // the next descriptor has not been queued
+const txData = Uint8Array.from({ length: 0x400 }, (_, i) => i ^ (i >>> 8));
+memory.set(txData, 0x800);
+ringDma.write(spiDmaBank + 4, 0x20082);
+ringDma.write(spiDmaBank + 8, spiTxFifo);
+ringDma.write(spiDmaBank + 0x14, 0x600);
+ringDma.write(spiDmaBank, 0x02000019);
+const transmitted = new Uint8Array(txData.length);
+assert.equal(ringDma.transfer(spiTxFifo, transmitted.subarray(0, 128), false), 0);
+assert.equal(ringDma.read(spiDmaBank + 0x10), 0x880);
+assert.equal(ringDma.read(spiDmaBank + 0x14), 0x600);
+assert.equal(ringDma.transfer(spiTxFifo, transmitted.subarray(128), false), 0);
+assert.equal(ringDma.read(spiDmaBank + 0x0C), 0);
+assert.equal(ringDma.read(spiDmaBank + 0x14), 0x620);
+assert.equal(ringDma.read(spiDmaBank), 0x80018);
+assert.deepEqual(transmitted, txData);
+console.log("PASS: N94 SPI1 CDMA follows a zero-count ring and advances its cursor");
+
+const panelPort = 0x3A20103C, panelBank = 43 * 0x1000;
+const panelDMA = new AppleCDMA(controllerCPU, (channel, level) => received.push([channel, level]), { channels: 44 });
+const dmaPanel = new AppleCLCD(controllerCPU, hub, { set_line() {} }, { dma: panelDMA, command_port: panelPort });
+descriptor.setUint32(0xA04, 0x103, true);
+descriptor.setUint32(0xA08, 0xA40, true);
+descriptor.setUint32(0xA0C, 12, true);
+descriptor.setUint32(0xA40, 0x80020012, true); // swap tag 0x12 followed by two words
+descriptor.setUint32(0xA44, 0x00014044, true); // one write to the scanout address
+descriptor.setUint32(0xA48, 0x80004000, true);
+panelDMA.write(panelBank + 8, panelPort);
+panelDMA.write(panelBank + 0x0C, 12);
+panelDMA.write(panelBank + 0x14, 0xA00);
+panelDMA.write(panelBank, 9);
+assert.deepEqual(received.at(-1), [43, true]);
+assert.equal(dmaPanel.dma_command_bytes, 12);
+assert.notEqual(dmaPanel.regs[0x4044 >>> 2], 0x80004000, "The queued address only changes at retrace");
+dmaPanel.on_vblank();
+assert.equal(dmaPanel.regs[0x4044 >>> 2], 0x80004000);
+assert.equal(dmaPanel.regs[0x1048 >>> 2], 0x12);
+assert.equal(dmaPanel.performance.swaps, 1);
+console.log("PASS: N94 CLCD channel 43 feeds the panel command FIFO and applies the swap at retrace");
 
 // The IOP refills a descriptor list when it receives the completion IRQ
 // with bytes still outstanding. Place that boundary inside one FIFO read.
@@ -958,9 +1359,55 @@ const clear = Buffer.from("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76
 const encrypted = Buffer.from("7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2", "hex");
 assert.deepEqual(pairTransfer(0x130100, blockKey, blockIV, clear), encrypted);
 assert.deepEqual(pairTransfer(0x120100, blockKey, blockIV, encrypted), clear);
+const ecb = Buffer.from("3ad77bb40d7a3660a89ecaf32466ef97f5d3d58503b9699de785895a96fdbaaf", "hex");
+const ecb_clear = Buffer.concat(Array(32).fill(clear));
+const ecb_ciphertext = Buffer.concat(Array(32).fill(ecb));
+assert.deepEqual(pairTransfer(0x110100, blockKey, blockIV, ecb_clear), ecb_ciphertext);
+assert.deepEqual(pairTransfer(0x100100, blockKey, blockIV, ecb_ciphertext), ecb_clear);
+assert.deepEqual(pair.aes_bytes(0x404, 16), Uint8Array.from(blockIV), "ECB does not use or advance the context IV");
 const uid835 = pairTransfer(0x030100, Buffer.alloc(0), Buffer.alloc(16), Buffer.alloc(16, 1));
 assert.equal(uid835.toString("hex"), "75cbb019857f831fffd9e66d0110f2a9");
-console.log("PASS: paired CDMA AES-CBC encrypt/decrypt, fixed N90 UID derivation and both completion interrupts");
+console.log("PASS: paired CDMA AES-CBC and AES-ECB, fixed N90 UID derivation and both completion interrupts");
+pair.uid = N94_UID;
+const a5_keybag_key = pairTransfer(0x4B0100, Buffer.alloc(0), Buffer.alloc(16), Buffer.alloc(16, 1));
+assert.equal(a5_keybag_key.toString("hex"), "1fc30699f8826751136018428680cfb8");
+console.log("PASS: A5 CDMA AES-CBC 256-bit hardware key used by the 13G37 kernel");
+
+const fifoAes = new AppleCDMA({ ...controllerCPU, io: { register_mmio() {} } }, undefined, { inline_aes: true });
+const fifoAddress = 0x31200014, fifoChannel = 5 * 4096, fifoIV = 0x800, fifoData = 0x820;
+const aes256Key = Buffer.from("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", "hex");
+const aes256Ciphertext = Buffer.from("f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d", "hex");
+function startProtectedFifo(setup)
+{
+    fifoAes.aes[0x800] = setup;
+    for(let i = 0; i < aes256Key.length; i += 4) fifoAes.aes[0x808 + i / 4] = aes256Key.readUInt32LE(i);
+    descriptor.setUint32(fifoIV, fifoData, true);
+    descriptor.setUint32(fifoIV + 4, 2, true);
+    memory.set(blockIV, fifoIV + 16);
+    descriptor.setUint32(fifoData, 0, true);
+    descriptor.setUint32(fifoData + 4, 0x103, true);
+    descriptor.setUint32(fifoData + 8, 0xA00, true);
+    descriptor.setUint32(fifoData + 12, clear.length, true);
+    fifoAes.write(fifoChannel + 8, fifoAddress);
+    fifoAes.write(fifoChannel + 12, clear.length);
+    fifoAes.write(fifoChannel + 20, fifoIV);
+    fifoAes.write(fifoChannel, 0x209);
+}
+startProtectedFifo(0x1A0500);
+const nandCiphertext = Uint8Array.from(aes256Ciphertext);
+assert.equal(fifoAes.transfer(fifoAddress, nandCiphertext.subarray(0, 16), true), 0);
+assert.equal(fifoAes.read(fifoChannel + 12), 16);
+const fifoAesState = fifoAes.get_state();
+fifoAes.reset(); fifoAes.set_state(fifoAesState);
+assert.equal(fifoAes.transfer(fifoAddress, nandCiphertext.subarray(16), true), 0);
+assert.deepEqual(Buffer.from(memory.subarray(0xA00, 0xA00 + clear.length)), clear);
+assert.deepEqual(Buffer.from(nandCiphertext), aes256Ciphertext, "the NAND cache retains ciphertext");
+assert.ok(fifoAes.read(fifoChannel) & 0x80000);
+startProtectedFifo(0x1B0500);
+const fifoWrite = new Uint8Array(clear.length);
+assert.equal(fifoAes.transfer(fifoAddress, fifoWrite, false), 0);
+assert.deepEqual(Buffer.from(fifoWrite), aes256Ciphertext);
+console.log("PASS: N94 protected NAND DMA reads, writes and snapshot during an AES-CBC stream");
 
 let nativeOff = 0;
 const offPMU = new AppleI2C(cpu,0x83200000,19,vic,true,null,null,null,()=>nativeOff++);
@@ -976,3 +1423,88 @@ const offState=offPMU.get_state();offPMU.reset();offPMU.set_state(offState);
 assert.equal(nativeOff,1,"restoring registers does not replay a hardware write");
 offPMU.reset();offRegister(0x11);assert.equal(nativeOff,2);
 console.log("PASS: D1815 native shutdown edge, ordinary control writes and snapshot without replay");
+
+let n94PowerOff = 0;
+let rtcSeconds = 0x1234FFFF;
+let pmuTime = 1000;
+let adcInterrupts = 0;
+const pmu = new AppleD1881(() => n94PowerOff++, { now: () => pmuTime, wall_time: () => rtcSeconds * 1000 },
+    () => adcInterrupts++);
+let fifoIRQ = false;
+const n94Fifo = new AppleFifoI2C(cpu, 0x33200000, 0x12, { set_line(irq, level) {
+    assert.equal(irq, 0x12);
+    fifoIRQ = level;
+} }, new Map([[0x74, pmu]]));
+n94Fifo.write(0x18, 0x08000000);
+n94Fifo.write(0, 0x1E8);
+n94Fifo.write(0, 0x16);
+n94Fifo.write(0, 0x201);
+assert.equal(pmu.read(0x16), 1);
+assert.equal(fifoIRQ, true);
+n94Fifo.write(0x14, 0x08000000);
+assert.equal(fifoIRQ, false);
+// Sequence captured from the stock D1881 driver. The STOP after its index
+// write and the following read address leave the selected register intact.
+for(const word of [0x1E8, 0x216, 0x1E9, 0x601]) n94Fifo.write(0, word);
+const fifoState = n94Fifo.get_state(), pmuState = pmu.get_state();
+n94Fifo.reset(); pmu.reset();
+assert.equal(n94Fifo.read(4), 0x100);
+n94Fifo.set_state(fifoState); pmu.set_state(pmuState);
+assert.equal(fifoIRQ, true);
+assert.equal(n94Fifo.read(4), 1);
+assert.equal(n94Fifo.read(4), 0x100);
+n94Fifo.write(0x14, 0xFFFFFFFF);
+n94Fifo.write(0, 0x192); n94Fifo.write(0, 0x200);
+assert.equal(n94Fifo.read(0x14), 0x08200018, "missing slave latches NAK, with both bus pins high");
+n94Fifo.write(0x14, 0xFFFFFFFF);
+for(const word of [0x1E8, 0x216, 0x1E9, 0x601]) n94Fifo.write(0, word);
+n94Fifo.write(0x2C, 0x100);
+n94Fifo.write(0x18, 0x00B00040);
+assert.equal(fifoIRQ, true, "10B329 can wait for the receive threshold instead of STOP");
+assert.equal(n94Fifo.read(0x08), 0x100);
+assert.equal(n94Fifo.read(4), 1);
+assert.equal(fifoIRQ, false);
+for(const word of [0x1E8, 0x25D, 0x1E9, 0x401]) n94Fifo.write(0, word);
+assert.equal(n94Fifo.read(4), 0xFF);
+rtcSeconds++;
+const rtcState = pmu.get_state();
+pmu.reset(); pmu.set_state(rtcState);
+n94Fifo.write(0, 0x603);
+assert.deepEqual(Array.from({ length: 3 }, () => n94Fifo.read(4)), [0xFF, 0x34, 0x12],
+    "the remaining bytes of a D1881 read must retain the original RTC sample");
+for(const word of [0x1E8, 0x25D, 0x1E9, 0x604]) n94Fifo.write(0, word);
+assert.deepEqual(Array.from({ length: 4 }, () => n94Fifo.read(4)), [0, 0, 0x35, 0x12],
+    "a new I2C transaction latches the next RTC second");
+for(const word of [0x1E8, 0x15, 0x202]) n94Fifo.write(0, word);
+assert.equal(n94PowerOff, 0);
+for(let i = 0; i < 2; i++) for(const word of [0x1E8, 0x15, 0x201]) n94Fifo.write(0, word);
+assert.equal(n94PowerOff, 1, "Only the D1881 power off edge removes power");
+pmu.set_state(pmu.get_state());
+assert.equal(n94PowerOff, 1, "Restoring D1881 state does not remove power again");
+console.log("PASS: N94 I2C command FIFO, D1881 RTC and native shutdown, NAK, receive threshold and snapshot");
+
+pmu.write(0x0F, 0x20);
+pmu.write(0x43, 0x43);
+assert.equal(pmu.timer(pmuTime), 100, "ADC power alone does not start the conversion");
+pmu.write(0x43, 0x63);
+const adcState = pmu.get_state();
+pmu.reset();
+pmu.set_state(adcState);
+pmuTime += 19;
+assert.equal(pmu.timer(pmuTime), 1);
+assert.equal(pmu.read(0x02) & 0x20, 0);
+pmu.timer(++pmuTime);
+assert.equal(pmu.irq_pin_level(), true);
+assert.equal(adcInterrupts, 0, "completion respects the event mask");
+pmu.write(0x0F, 0);
+assert.equal(adcInterrupts, 1);
+assert.equal(pmu.irq_pin_level(), false);
+for(const word of [0x1E8, 0x202, 0x1E9, 0x601]) n94Fifo.write(0, word);
+assert.equal(n94Fifo.read(4), 0x20);
+assert.equal(pmu.irq_pin_level(), true);
+assert.equal(pmu.read(0x02) & 0x20, 0, "reading the interrupt status clears completion");
+assert.equal(pmu.read(0x44), 0);
+assert.equal(pmu.read(0x45), 2);
+pmu.set_state(adcState.slice(0, 2));
+assert.equal(pmu.timer(pmuTime), 100, "an older snapshot has no pending ADC conversion");
+console.log("PASS: D1881 ADC delay, snapshot, masked completion and native event bank");

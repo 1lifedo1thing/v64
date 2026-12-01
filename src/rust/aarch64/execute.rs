@@ -469,6 +469,7 @@ pub fn execute(inst: &Inst, address: u64) -> Result<Flow, Exception> {
             Ok(Flow::Next)
         },
         Op::Barrier => {
+            crate::aarch64::bus::posted_io_fence();
             crate::parallel::full_fence();
             // (DSB: with cores in workers, the TLB maintenance and IC this
             // core posted are done on the others first, P8.3)

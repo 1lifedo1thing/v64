@@ -170,6 +170,38 @@ pub fn read(va: u64, size: u32, unprivileged: bool, syndrome: Syndrome) -> Resul
     unsafe { bus::read(pa, size) }.map_err(|f| abort(Access::Read, va, bus_fault(f), syndrome))
 }
 
+/// A32 SWP/SWPB's aligned byte or word exchange. Check both permissions
+/// before changing RAM, then commit with one host atomic in the parallel build.
+pub fn swap(va: u64, size: u32, value: u64, syndrome: Syndrome) -> Result<u64, Exception> {
+    debug_assert!(size == 1 || size == 4 && va & 3 == 0);
+    let pa = translate(va, size, Access::Read, false, syndrome)?;
+    let store = prepare_write(va, size, false, syndrome)?;
+    match bus::bus().lookup(pa) {
+        Lookup::Ram {
+            backing,
+            writable: true,
+            ..
+        } => {
+            let previous =
+                unsafe { crate::parallel::exchange(bus::MEM8.add(backing as usize), size, value) };
+            bus::written(backing, size);
+            Ok(previous)
+        },
+        Lookup::Extended { .. } => {
+            let _guard = unsafe { crate::extended::Guard::new() };
+            let previous = unsafe { crate::aarch64::extended::read(pa, size) };
+            store.commit(value)?;
+            Ok(previous)
+        },
+        _ => {
+            let previous = unsafe { bus::read(pa, size) }
+                .map_err(|f| abort(Access::Read, va, bus_fault(f), syndrome))?;
+            store.commit(value)?;
+            Ok(previous)
+        },
+    }
+}
+
 /// A write, translated (and checked) before anything is written
 #[derive(Clone, Copy)]
 pub struct Store {

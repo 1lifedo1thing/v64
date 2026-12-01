@@ -11,10 +11,29 @@ import { parse_jit_switches, set_jit_switches } from "../jit_switches.js";
 import { relaxed_fma_fused } from "../cpu.js";
 import { view, Bitmap } from "../lib.js";
 import { v86 } from "../main.js";
-import { create_n90_devices, N90_DEVICE_ORDER } from "../apple/s5l8930.js";
+import { AppleDSIClock, AppleGPIO, AppleRegisterWindow, create_n90_devices, N90_DEVICE_ORDER } from "../apple/s5l8930.js";
 import { draw_n90_logo } from "../apple/bootlogo.js";
-import { N90_VIDEO } from "../apple/clcd.js";
+import { AppleCLCD, N90_VIDEO } from "../apple/clcd.js";
 import { load_n90_kernel } from "../apple/boot.js";
+import { N94_RAM_BASE, load_n94_kernel } from "../apple/n94_boot.js";
+import { N94USBHost } from "../apple/n94_usb_host.js";
+import { A5Smp } from "../apple/a5_smp.js";
+import { AppleIOP } from "../apple/iop.js";
+import { AppleAE2 } from "../apple/ae2.js";
+import { AppleH2FMI } from "../apple/h2fmi.js";
+import { AppleNAND } from "../apple/nand.js";
+import { N94_PPN, n94_ppn_geometry } from "../apple/ppn_geometry.js";
+import { AppleDWI } from "../apple/dwi.js";
+import { AppleCS42L63, AppleTS3A8235, AppleI2S, n94_i2s_rate } from "../apple/audio.js";
+import { AppleCDMA } from "../apple/cdma.js";
+import { AppleDART } from "../apple/dart.js";
+import { AppleUART } from "../apple/uart.js";
+import { AppleSPI } from "../apple/spi.js";
+import { AppleMultitouch } from "../apple/multitouch.js";
+import { AppleD1881, AppleFifoI2C } from "../apple/i2c.js";
+import { AppleAK8975B, AppleL3GD20, AppleLIS331DLH } from "../apple/sensors.js";
+import { ApplePL310 } from "../apple/pl310.js";
+import { N94_UID } from "../apple/uid.js";
 import { MachineClock } from "../machine_clock.js";
 import { check_disk_state } from "../disk_writeback.js";
 import { check_machine_options } from "../machine_options.js";
@@ -32,7 +51,6 @@ import { PL031 } from "../virt/pl031.js";
 import { GoldfishFb, GoldfishEvents, GoldfishBattery, GoldfishAudio, GoldfishPipe } from "../virt/goldfish.js";
 import { BackdoorA32, BACKDOOR_NOT_HANDLED } from "./backdoor_a32.js";
 import { IOSInstallService } from "../ios/install_service.js";
-import { IOSNetwork } from "../ios/network.js";
 import { create_syborg_board, load_syborg_rom, SYBORG_LAYOUT_VERSION } from "../symbian/syborg_board.js";
 import { SYBORG_MACHINE, SYBORG_PROFILE } from "../symbian/syborg_profile.js";
 import {
@@ -55,11 +73,14 @@ import { GLES_PLUGINS, PluginDevice, plugin_of_state } from "../device_plugin.js
 import { ParallelMachine } from "../parallel/machine.js";
 import { COMMAND_RELOAD, COMMAND_RESET } from "../parallel/control.js";
 
+const LEGACY_IOS_NETWORK_SLOT = 7 + N90_DEVICE_ORDER.length;
 /** The devices in a snapshot's state[4], in this order */
 const DEVICE_ORDER = ["pl011", "pl031", "goldfish_fb", "goldfish_events", "goldfish_battery", "goldfish_audio", "goldfish_pipe",
-    ...N90_DEVICE_ORDER, "ios_network",
+    ...N90_DEVICE_ORDER, null,
     // Reserved snapshot slots. Keep the Syborg device at its original index.
-    ...Array(28).fill(null), "syborg"];
+    ...Array(28).fill(null), "syborg", "apple_a5_smp", "apple_pl310", "apple_l2_control", "apple_miu_secondary", "apple_dwi",
+    "apple_clcd_aux", "apple_dsi_clock", "apple_i2c1", "apple_d1881", "apple_n94_usb_host", "apple_n90_baseband", "apple_spi2", "apple_n90_sdio",
+    "apple_audio_codec", "apple_i2s_switch", "apple_headset_switch", "apple_ae2", "apple_i2s3"];
 const machine_layout = machine => machine === SYBORG_MACHINE ? SYBORG_LAYOUT_VERSION :
     machine === "ranchu" ? RANCHU_LAYOUT_VERSION : VIRT_LAYOUT_VERSION;
 
@@ -100,6 +121,7 @@ export function A64CPU(bus, wm, stop_idling)
 
     /** cores in vCPU workers: P8.2 */
     this.parallel = null;
+    this.parallel_clock_started = false;
     this.parallel_fallback = "";
     // extended RAM (configure_extended_memory)
     this.extended_pages = 0;
@@ -115,6 +137,8 @@ export function A64CPU(bus, wm, stop_idling)
 
     /** @type {!Object} */
     this.devices = {};
+    /** @type {!Array<{slot: number, name: string, device: !Object}>} */
+    this.virtio_devices = [];
     /** @type {?VirtioSnd} the sound device (virtio_sound), its timer the machine's */
     this.virtio_sound = null;
     // (src/main.js: a snapshot waits while host I/O a device started is in
@@ -278,8 +302,8 @@ A64CPU.prototype.init = function(settings, device_bus)
     const adapter = this.graphics_adapter_descriptor;
     this.create_memory(memory_size, adapter ? Math.max(DEVICE_MEMORY_SIZE,
         adapter["device_memory_size"]?.({ "test": settings.graphics_adapter_test }) || 0) :
-        syborg ? syborg.profile.rofs_window_size : machine_type === "s5l8930" ? 1 << 20 : 0,
-        syborg ? 0 : VIRT_RAM_BASE);
+        syborg ? syborg.profile.rofs_window_size : ["s5l8930", "s5l8940"].includes(machine_type) ? 1 << 20 : 0,
+        syborg ? 0 : machine_type === "s5l8940" ? N94_RAM_BASE : VIRT_RAM_BASE);
     this.configure_extended_memory(settings.extended_memory_size || 0, settings.extended_memory_cache);
     this.device_bus = device_bus;
     if(syborg)
@@ -303,7 +327,7 @@ A64CPU.prototype.init = function(settings, device_bus)
     }
     if(machine_type === "s5l8930")
     {
-        this.devices = create_n90_devices(this, device_bus, settings.screen, settings.ios_nand);
+        this.devices = create_n90_devices(this, device_bus, settings.screen, settings.ios_nand, settings.ios_cellular && !settings.initrd);
         this.init_gles_backdoor(settings, { "width": N90_VIDEO.width, "height": N90_VIDEO.height, "dpi": 326 },
             (rgba, width, height) => this.devices.apple_clcd.present(rgba, width, height));
         this.virtio_devices = [];
@@ -312,6 +336,107 @@ A64CPU.prototype.init = function(settings, device_bus)
         this.booted = false;
         this.boot_files = settings.kernel ? { kernel: settings.kernel, dtb: settings.dtb, initrd: settings.initrd, cmdline: settings.cmdline, logo: settings.ios_bootlogo } : null;
         if(this.boot_files) this.load_boot_files();
+        return;
+    }
+    if(machine_type === "s5l8940")
+    {
+        this.ios_boot_media = settings.ios_boot_media || null;
+        const iop = new AppleIOP(this, true);
+        const smp = new A5Smp(this, iop);
+        const dma = new AppleCDMA(this, (channel, level) => smp.set_line(0x32 + channel, level),
+            { base: 0x37000000, channels: 44, uid: N94_UID, inline_aes: true });
+        const wait_for_io = pending => iop.wait_for_io(pending);
+        const nand = settings.ios_nand ?
+            new AppleNAND(this, settings.ios_nand, n94_ppn_geometry(settings.ios_nand.byteLength) || N94_PPN) : null;
+        this.devices = {
+            apple_a5_smp: smp,
+            apple_iop: iop,
+            apple_cdma: dma,
+            apple_fmi0: new AppleH2FMI(this, 0x31200000, 0, nand, level => smp.set_line(0x21, level), dma, wait_for_io, true),
+            apple_fmi1: new AppleH2FMI(this, 0x31300000, 1, nand, level => smp.set_line(0x22, level), dma, wait_for_io, true),
+            apple_dart1: new AppleDART(this, "dart-nrt", 0x38B00000),
+            apple_dart2: new AppleDART(this, "dart-rt", 0x3A400000),
+            apple_gpio: new AppleGPIO(this, smp, { base: 0x3FA00000, irq: 0x77, ports: 28, groups: 8,
+                buttons: !!settings.ios_display, button_names: ["home", "power", "volume-down", "volume-up", "mute"] }),
+            apple_pl310: new ApplePL310(this, 0x3E000000),
+            apple_l2_control: new AppleRegisterWindow(this, "a5-l2-control", 0x3FD00000, 0x2000),
+            apple_miu: new AppleRegisterWindow(this, "miu", 0x3FB00000, 0x1000),
+            apple_miu_secondary: new AppleRegisterWindow(this, "miu-secondary", 0x3FC00000, 0x1000),
+            apple_uart: new AppleUART(this, device_bus, 0, 0x32500000),
+            apple_dwi: new AppleDWI(this, level => this.devices.apple_clcd?.set_backlight(level)),
+        };
+        if(nand) this.devices.apple_nand = nand;
+        const gpio = this.devices.apple_gpio;
+        this.devices.apple_audio_codec = new AppleCS42L63();
+        this.devices.apple_headset_switch = new AppleTS3A8235();
+        this.devices.apple_ae2 = new AppleAE2(this, level => smp.set_line(0x61, level));
+        for(let n = 0; n < 4; n++)
+            this.devices["apple_i2s" + n] = new AppleI2S(this, n, device_bus, dma, { base: 0x34190000 + n * 0x1000, registers: 0,
+                clock_rate: regs => n94_i2s_rate(regs, smp.pmgr, n),
+                receive_port: 0x34190038 + n * 0x1000,
+                output_gain: () => this.devices.apple_audio_codec.speaker_gain() });
+        this.devices.apple_i2s_switch = new AppleRegisterWindow(this, "i2s-switch", 0x3FA01000, 0x1000);
+        const cellular = settings.ios_cellular && !settings.initrd;
+        if(!settings.initrd)
+            this.devices.apple_n94_usb_host = new N94USBHost(this, smp, device_bus, gpio, settings.ios_cellular_cdc, !!cellular);
+        // The PMU also serves RTC reads and shutdown on serial-only N94 boots.
+        // I2C0/1 use port 21 and I2C2 uses port 20. The native driver checks
+        // idle SDA/SCL levels in GPIO before queuing commands.
+        for(const pin of [160, 161, 170, 171, 172, 173]) gpio.inputs.set(pin, () => true);
+        const pmu = this.devices.apple_d1881 = new AppleD1881(() => this.wm.exports["a64_request_power_off"](),
+            this.clock, () => gpio.pulse(13), released => this.devices.apple_n94_usb_host?.set_wlan_reset(released));
+        gpio.inputs.set(13, () => pmu.irq_pin_level());
+        const compass = this.devices.apple_compass = new AppleAK8975B(() => gpio.pulse(34), () => this.clock.now());
+        // N94's mounting matrix maps sensor +Y to portrait gravity (N90 uses +X).
+        const accel = this.devices.apple_accelerometer = new AppleLIS331DLH((line, level) => { if(level) gpio.pulse(line ? 37 : 36); }, 90);
+        gpio.inputs.set(36, () => accel.lines[0]);
+        gpio.inputs.set(37, () => accel.lines[1]);
+        const gyro = this.devices.apple_gyroscope = new AppleL3GD20(() => gpio.pulse(32));
+        gpio.inputs.set(32, () => gyro.pin_level());
+        this.devices.apple_i2c0 = new AppleFifoI2C(this, 0x33200000, 0x12, smp,
+            new Map([[0x74, pmu], [0x4A, this.devices.apple_audio_codec], [0x3B, this.devices.apple_headset_switch]]));
+        this.devices.apple_i2c1 = new AppleFifoI2C(this, 0x33300000, 0x13, smp, new Map([[0x0D, compass]]));
+        this.devices.apple_i2c2 = new AppleFifoI2C(this, 0x33400000, 0x14, smp, new Map([[0x19, {
+            transfer_register: (reg, i) => (reg & 0x80 ? reg + i : reg) & 0x7F,
+            read: reg => accel.read(reg), write: (reg, value) => accel.write(reg, value),
+        }], [0x6A, gyro]]));
+        device_bus.register("ios-orientation", angle => accel.set_orientation(angle));
+        if(settings.ios_display)
+        {
+            const display = this.devices.display = new DisplayHub(device_bus, settings.screen);
+            const frame = N94_RAM_BASE + this.mem8.length - N90_VIDEO.stride * N90_VIDEO.height;
+            const panel = this.devices.apple_clcd = new AppleCLCD(this, display, smp, {
+                // The first interrupt in N94's CLCD node carries retrace and swap completion.
+                base: 0x3A100000, color: 0x39200000, dsi: 0x39500000, irq: 43, frame, color_status_w1c: true,
+                // N94's clcd device-tree node assigns channel 43 to this command FIFO.
+                h4p_window: true, dma, command_port: 0x3A20103C,
+            });
+            this.devices.apple_clcd_aux = new AppleRegisterWindow(this, "clcd-aux", 0x39300000, 0x1000);
+            this.devices.apple_dsi_clock = new AppleDSIClock(this);
+            panel.translate = address => this.devices.apple_dart2.translate(address, 0);
+            // 13G37 MultitouchSupport converts this millisecond field to seconds.
+            const touch = this.devices.apple_multitouch = new AppleMultitouch(() => gpio.pulse(21), ready => {
+                device_bus.send("mouse-enable", ready);
+                device_bus.send("absolute-pointer", [ready, false]);
+            }, () => Math.floor(this.clock.now()), 0x56);
+            this.devices.apple_spi1 = new AppleSPI(this, 1, level => smp.set_line(0x1D, level),
+                (byte, first, length) => touch.exchange(byte, first, length), dma, 0x32100000);
+            gpio.outputs.set(39, level => { if(!level) touch.reset(); });
+            device_bus.register("ios-button", event => gpio.queue_button(event[0], event[1]));
+            device_bus.register("mouse-absolute", event => touch.absolute(event));
+            device_bus.register("mouse-click", event => touch.click(event));
+            device_bus.register("touch", event => touch.touch_input(event));
+            this.init_gles_backdoor(settings, { "width": N90_VIDEO.width, "height": N90_VIDEO.height, "dpi": 326 },
+                (rgba, width, height) => panel.present(rgba, width, height));
+        }
+        for(const port of [1, 3, 5])
+            this.devices["apple_uart" + port] = new AppleUART(this, device_bus, port, 0x32500000 + port * 0x100000);
+        this.virtio_devices = [];
+        this.shared_spi_sources = new Map();
+        this.virtio_transport = "none";
+        this.boot_files = { kernel: settings.kernel, dtb: settings.dtb, initrd: settings.initrd, cmdline: settings.cmdline, logo: settings.ios_bootlogo,
+            no_effaceable: settings.ios_no_effaceable };
+        this.load_boot_files();
         return;
     }
     this.devices = {
@@ -363,7 +488,7 @@ A64CPU.prototype.init = function(settings, device_bus)
     // order, as the reference's -device virtio-*-pci options do
     /** @type {string} */
     this.virtio_transport = settings.virtio_transport || "mmio";
-    /** @type {!Array<{slot: number, name: string, device: !Object}>} in order: from the last virtio-mmio slot, or from PCI slot 1 */
+    // In order from the last virtio-mmio slot, or from PCI slot 1.
     this.virtio_devices = [];
     // (on the PCIe host the display adapter may take a slot of its own, which
     // the others skip: Cuttlefish's sepolicy expects its GPU at 00:02.0, P10.7)
@@ -527,19 +652,16 @@ A64CPU.prototype.init_gles_backdoor = function(settings, display, present)
             "present": present,
             "prepared": settings.gles_prepared || null,
             "max_version": settings.ranchu_gles_version || "2.0",
-            "native_buffers": this.machine_type === "s5l8930",
+            "native_buffers": this.machine_type === "s5l8930" || this.machine_type === "s5l8940",
         });
         gles = this.devices.gles;
     }
-    if(this.machine_type === "s5l8930" && settings.ios_install_boot)
+    if(["s5l8930", "s5l8940"].includes(this.machine_type) && settings.ios_install_boot)
         this.devices.ios_install = new IOSInstallService(this.device_bus, settings.ios_install_boot);
     const install = this.devices.ios_install;
-    if(this.machine_type === "s5l8930" && settings.ios_network)
-        this.devices.ios_network = new IOSNetwork(this.device_bus);
-    const network = this.devices.ios_network;
-    if(gles || install || network)
+    if(gles || install)
         this.devices.backdoor = new BackdoorA32(this, (name, wake, ...saved) =>
-            install?.service(name) || network?.service(name) || gles?.device["service"](name, wake, ...saved) || null);
+            install?.service(name) || gles?.device["service"](name, wake, ...saved) || null);
 };
 
 A64CPU.prototype.load_boot_files = function()
@@ -555,7 +677,8 @@ A64CPU.prototype.load_boot_files = function()
     {
         const f = this.boot_files;
         const handoff = load_n90_kernel(this.mem8, new Uint8Array(f.kernel), new Uint8Array(f.dtb),
-            f.initrd ? new Uint8Array(f.initrd) : null, f.cmdline, !!this.devices.apple_nand, !!this.devices.gles, !!this.devices.ios_install);
+            f.initrd ? new Uint8Array(f.initrd) : null, f.cmdline, !!this.devices.apple_nand, !!this.devices.gles, !!this.devices.ios_install,
+            !!this.devices.apple_n90_baseband);
         this.wm.exports["a64_bus_written"](0, handoff.memory_end - VIRT_RAM_BASE);
         this.devices.ios_install?.set_arena(handoff.install_arena);
         this.devices.apple_fmi0.configure(handoff.chip_ids, 0);
@@ -567,6 +690,27 @@ A64CPU.prototype.load_boot_files = function()
                 new Uint8Array(f.logo));
             this.wm.exports["a64_bus_written"](offset, N90_VIDEO.height * N90_VIDEO.stride);
             this.devices.apple_clcd.render();
+        }
+        this.boot(handoff.entry, handoff.r0);
+    }
+    else if(this.machine_type === "s5l8940")
+    {
+        const f = this.boot_files;
+        const panel = this.devices.apple_clcd, usb = this.devices.apple_n94_usb_host;
+        const handoff = load_n94_kernel(this.mem8, new Uint8Array(f.kernel), new Uint8Array(f.dtb),
+            f.initrd ? new Uint8Array(f.initrd) : null, f.cmdline, !!this.devices.apple_nand,
+            !!panel, !!this.devices.gles, f.no_effaceable, !!usb?.baseband, this.devices.ios_install?.state);
+        this.devices.ios_install?.set_arena(handoff.install_arena);
+        this.devices.apple_fmi0.configure(handoff.chip_ids, 0);
+        this.devices.apple_fmi1.configure(handoff.chip_ids, 1);
+        this.wm.exports["a64_bus_written"](0, handoff.length);
+        if(f.logo && panel)
+        {
+            const offset = panel.frame - N94_RAM_BASE;
+            const pixels = new Uint32Array(this.mem8.buffer, this.mem8.byteOffset + offset, N90_VIDEO.width * N90_VIDEO.height);
+            draw_n90_logo(pixels, new Uint8Array(f.logo));
+            this.wm.exports["a64_bus_written"](offset, pixels.byteLength);
+            panel.render();
         }
         this.boot(handoff.entry, handoff.r0);
     }
@@ -584,7 +728,7 @@ A64CPU.prototype.load_boot_files = function()
  */
 A64CPU.prototype.boot = function(entry, x0)
 {
-    if(this.cpu_type === "arm32" && this.machine_type !== "s5l8930")
+    if(this.cpu_type === "arm32" && this.machine_type !== "s5l8930" && this.machine_type !== "s5l8940")
     {
         // (a 32-bit kernel: SVC mode, r0 0, r1 ~0 (a device tree, not a board), r2 the device tree)
         this.wm.exports["a32_boot"](entry >>> 0, x0 >>> 0);
@@ -745,13 +889,15 @@ A64CPU.prototype.run_machine_core = function()
     try
     {
         const iop = this.devices.apple_iop;
-        // A runnable IOP gets a turn every AP slice. Shorter normal-clock
-        // turns keep its timer polling from dominating the application core.
-        const iop_busy = iop?.run(this.clock.mode === "normal" ? 1024 : 4096);
+        // A runnable IOP gets a turn every AP slice. Keep N90's short normal
+        // turns; the independent A5 flash processor gets its ordinary quantum.
+        // AppleIOP.run already bounds polling while a host read is pending.
+        const iop_busy = iop?.run(this.clock.mode === "normal" && !iop.a5 ? 1024 : 4096);
         this.devices.apple_amc?.poll();
         this.devices.apple_i2s0?.poll();
         this.devices.apple_i2s1?.poll();
         this.devices.apple_i2s2?.poll();
+        this.devices.apple_i2s3?.poll();
         const devices = this.run_hardware_timers(null, this.clock.now());
         const now = this.clock.now();
         const measure = this.devices.syborg && this.devices.gles;
@@ -783,6 +929,8 @@ A64CPU.prototype.run_machine_core = function()
 A64CPU.prototype.start_parallel = async function(options)
 {
     dbg_assert(this.cores > 1);
+    this.clock.shared_host_time = true;
+    this.parallel_clock_started = false;
     this.parallel = new ParallelMachine(this, options);
     await this.parallel.start();
 };
@@ -793,6 +941,13 @@ A64CPU.prototype.run_parallel = function()
     const machine = this.parallel, exports = this.wm.exports;
     // (a failed vCPU stops the machine: v86.prototype.do_tick)
     if(machine.check_failure()) return 0;
+    if(!this.parallel_clock_started)
+    {
+        // Worker construction can take place while the machine is paused.
+        // Rebase its shared epoch after the first actual run resumes time.
+        machine.sync_clock();
+        this.parallel_clock_started = true;
+    }
     machine.service();
     if(machine.pending_reset)
     {
@@ -840,7 +995,13 @@ A64CPU.prototype.run_hardware_timers = function(acpi, now)
     const display = this.devices.display ? this.devices.display.timer(now) : 100;
     if(this.devices.apple_timer) return Math.min(display, this.devices.apple_timer.timer(), this.devices.apple_gpio.timer(now),
         this.devices.apple_accelerometer?.timer(now) ?? 100, this.devices.apple_gyroscope?.timer(now) ?? 100,
-        this.devices.apple_compass?.timer(now) ?? 100, this.devices.apple_light_sensor?.timer(now) ?? 100);
+        this.devices.apple_compass?.timer(now) ?? 100, this.devices.apple_light_sensor?.timer(now) ?? 100,
+        this.devices.apple_n90_baseband?.timer(now) ?? 100);
+    if(this.devices.apple_a5_smp) return Math.min(display, this.devices.apple_a5_smp.timer(), this.devices.apple_gpio?.timer(now) ?? 100,
+        this.devices.apple_accelerometer?.timer(now) ?? 100, this.devices.apple_gyroscope?.timer(now) ?? 100,
+        this.devices.apple_compass?.timer(now) ?? 100, this.devices.apple_d1881?.timer(now) ?? 100,
+        this.devices.apple_ae2?.timer(now) ?? 100,
+        this.devices.apple_n94_usb_host?.timer(now) ?? 100);
     const sound = this.virtio_sound ? this.virtio_sound.timer(now) : 100;
     const audio = this.devices["goldfish_audio"] ? this.devices["goldfish_audio"].timer(now) : 100;
     return Math.min(100, display, sound, audio, this.devices["pl031"] ? this.devices["pl031"].timer() : 100);
@@ -1270,6 +1431,7 @@ A64CPU.prototype.get_state = function(skip_memory = false)
     // the GLES backdoor's connections (gles_backdoor)
     state[15] = this.devices.backdoor ? this.devices.backdoor.get_state() : null;
     state[16] = this.devices.ios_install ? this.devices.ios_install.get_state() : null;
+    state[17] = this.ios_boot_media ? this.ios_boot_media.get_state() : null;
     // (the machine clock: the system counter goes on from where it was, as on x86, src/cpu.js)
     state[95] = this.clock.get_state();
     // extended RAM's pages (P8.5: its contents are records of the snapshot stream)
@@ -1327,20 +1489,36 @@ A64CPU.prototype.validate_state = function(state)
     const profiles = Object.values(this.cpu_type === "arm32" ? ARM32_PROFILES : A64_PROFILES);
     const layout = machine_layout(this.machine_type);
     if(identity[1] !== layout || !profiles.some(p => p[0] === identity[2]) ||
-        (machine === SYBORG_MACHINE) !== (identity[2] === SYBORG_PROFILE.cpu))
+        (machine === SYBORG_MACHINE) !== (identity[2] === SYBORG_PROFILE.cpu) ||
+        (identity[2] === "cortex-a9") !== !!this.devices.apple_a5_smp)
     {
         throw new Error("The snapshot is from " + machine + " layout " + identity[1] + " with CPU profile " + identity[2] +
             "; this machine is layout " + layout + ", " + this.profile);
     }
     this.devices.syborg?.check_state(state[4]?.[DEVICE_ORDER.indexOf("syborg")]);
-    if(this.machine_type === "s5l8930" && !!state[4]?.[DEVICE_ORDER.indexOf("apple_nand")] !== !!this.devices.apple_nand)
+    const n94_usb = state[4]?.[DEVICE_ORDER.indexOf("apple_n94_usb_host")];
+    if(state[4]?.[LEGACY_IOS_NETWORK_SLOT] || n94_usb?.[4] && n94_usb[4][21] !== 1)
+        throw new Error("Start the iPhone from its NAND after removing this older network snapshot");
+    if(this.machine_type === "s5l8940" && !!n94_usb?.[5] !== !!this.devices.apple_n94_usb_host?.baseband)
+        throw new Error("snapshot and machine must use the same N94 cellular configuration");
+    if(["s5l8930", "s5l8940"].includes(this.machine_type) &&
+        !!state[4]?.[DEVICE_ORDER.indexOf("apple_nand")] !== !!this.devices.apple_nand)
     {
-        throw new Error("snapshot and machine must use the same N90 NAND configuration");
+        throw new Error("snapshot and machine must use the same NAND configuration");
     }
+    if(this.machine_type === "s5l8940" && !!state[4]?.[DEVICE_ORDER.indexOf("apple_clcd")] !== !!this.devices.apple_clcd)
+        throw new Error("snapshot and machine must use the same N94 display configuration");
     if(this.devices.apple_nand)
     {
         check_disk_state("ios_nand", this.devices.apple_nand.buffer, state[4][DEVICE_ORDER.indexOf("apple_nand")][0]);
     }
+    if(state[17])
+    {
+        if(!this.ios_boot_media) throw new Error("The snapshot requires persistent iPhone boot media");
+        check_disk_state("ios_boot_media", this.ios_boot_media, state[17]);
+    }
+    else if(this.machine_type === "s5l8940" && state[16])
+        throw new Error("The installation snapshot has no persistent iPhone boot media generation");
     if(state[0] !== this.memory_size[0])
     {
         throw new Error("The snapshot has " + state[0] + " bytes of RAM, this machine " + this.memory_size[0]);
@@ -1391,6 +1569,17 @@ A64CPU.prototype.set_state = function(state, skip_memory = false)
     if(!this.parallel) this.wm.exports["a64_switch_core"](state[3] || 0);
     const device_states = state[4] || [];
     device_states.forEach((device_state, i) => { if(device_state && this.devices[DEVICE_ORDER[i]]) this.devices[DEVICE_ORDER[i]].set_state(device_state); });
+    if(this.machine_type === "s5l8940" && !device_states[DEVICE_ORDER.indexOf("apple_gyroscope")])
+        this.devices.apple_gyroscope.reset();
+    if(this.machine_type === "s5l8940")
+        for(const name of ["apple_i2s0", "apple_i2s1", "apple_i2s2"])
+            if(!device_states[DEVICE_ORDER.indexOf(name)]) this.devices[name].reset();
+    if(this.machine_type === "s5l8940" && !this.devices.apple_clcd)
+    {
+        // Earlier headless N94 snapshots omitted the I2C bus and its endpoints.
+        for(const name of ["apple_i2c0", "apple_i2c1", "apple_i2c2", "apple_d1881", "apple_compass", "apple_accelerometer"])
+            if(!device_states[DEVICE_ORDER.indexOf(name)]) this.devices[name].reset();
+    }
     // Devices appended since this snapshot start in their reset state,
     // including when restoring over a machine that has already used them.
     for(const name of DEVICE_ORDER.slice(device_states.length)) this.devices[name]?.reset?.();
@@ -1413,9 +1602,11 @@ A64CPU.prototype.set_state = function(state, skip_memory = false)
     this.devices.graphics_adapter && this.devices.graphics_adapter.set_state(state[12]);
     // (the backdoor's connections before the GLES host's state, as the pipe's channels)
     this.devices.ios_install?.set_state(state[16]);
+    if(state[17]) this.ios_boot_media.set_state(state[17]);
     if(this.devices.backdoor) this.devices.backdoor.set_state(state[15] || [1, []]);
     this.devices.gles && this.devices.gles.set_state(state[14]);
     this.wm.exports["a64_restored"]();
+    this.devices.apple_a5_smp?.update();
     if(!skip_memory && state[77])
     {
         this.unpack_memory(new Bitmap(state[78].buffer), state[77]);
@@ -1507,7 +1698,7 @@ A64CPU.prototype.get_diagnostics = function(include_steps = false)
     });
     return {
         "host_time": performance.now(),
-        "ios_network": this.devices.ios_network?.status() || null,
+        "ios_cellular": this.devices.apple_n94_usb_host?.baseband?.status() || this.devices.apple_n90_baseband?.status() || null,
         "clock": Object.assign({ "mode": this.clock.mode, "rate": this.clock.rate,
             "now_ms": this.clock.now(), "paused": this.clock.paused }, this.clock.get_diagnostics()),
         "cpu_type": this.cpu_type,
@@ -1517,18 +1708,20 @@ A64CPU.prototype.get_diagnostics = function(include_steps = false)
         "active_core": exports["a64_current_core"](),
         "parallel": this.parallel ? Object.assign(this.parallel.status(), { "machine_core": {
             "tlbi_posted": exports["a64_tlb_ring_stat"](0), "dsb_waits": exports["a64_tlb_ring_stat"](1),
-            "tlbi_taken": exports["a64_tlb_ring_stat"](2), "kicked": exports["a64_kicked"]() } }) : null,
+            "tlbi_taken": exports["a64_tlb_ring_stat"](2),
+            "kicked": exports["a64_kicked"]() } }) : null,
         "execution": { "mode": this.parallel ? "parallel" : "cooperative", "fallback": this.parallel_fallback || null },
         "cores": cores,
         "pc": this.read_pc(),
         "retired": exports["core_statistics_get"] ? exports["core_statistics_get"](0, 0) : 0,
         "undefined": this.undefined_instructions(),
         "page_tier": this.page_tier_stats(),
-        ...(this.machine_type === "s5l8930" ? { "graphics": {
+        ...(["s5l8930", "s5l8940"].includes(this.machine_type) ? { "graphics": {
             "native": this.devices.gles?.device["performance"]?.() || null,
             "panel": this.devices.apple_clcd ? Object.assign({
                 "awake": this.devices.apple_clcd.panel_on && this.devices.apple_clcd.backlight > 0,
                 "backlight": this.devices.apple_clcd.backlight,
+                ...(include_steps ? { "frame_timestamps": this.devices.apple_clcd.frame_timestamps() } : {}),
             }, this.devices.apple_clcd.performance) : null,
         } } : {}),
         ...(include_steps ? { "steps": this.step_stats(25) } : {}),

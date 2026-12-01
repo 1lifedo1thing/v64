@@ -20,7 +20,10 @@ import { create_disk } from "../browser_disks.js";
 import { inspect_android_package, import_android_package, import_android_package_to_service, sort_android_files, hash_file, USERDATA_GIB,
     DEFAULT_USERDATA_GIB } from "../android_import.js";
 import { ANDROID_CATALOG } from "../android_catalog.js";
-import { N90_RESTORE, import_ios_package, inspect_ios_package, verify_ios_keys } from "../ios_import.js";
+import { import_ios_package, inspect_ios_package, verify_ios_keys } from "../ios_import.js";
+import { IOS_RESTORES, N90_RESTORE, ios_restore, ios_restore_label, ios_creates_nand } from "../../ios/catalog.js";
+import { N94_PPN } from "../../apple/ppn_geometry.js";
+import { ios_media_size } from "../../ios/boot_media.js";
 import { new_ios_config } from "../vm_config.js";
 import { check_syborg_package, import_syborg_package } from "../symbian_import.js";
 import { SYBORG_DEVICE, SYMBIAN_DEVICES } from "../../symbian/catalog.js";
@@ -32,6 +35,7 @@ import { MAX_ARRAY_BUFFER_SIZE_MB } from "../../browser/vm_options.js";
 /** @typedef {import("../disk_service_client.js").Service} Service */
 
 const IOS_NAME = `${N90_RESTORE.name} · iOS ${N90_RESTORE.version}`;
+const restore_value = profile => profile ? `${profile.model}/${profile.build}` : "";
 const SOURCES = [
     ["cdrom", "A CD or DVD image (an installation or live CD)"],
     ["floppy", "A floppy image"],
@@ -74,8 +78,9 @@ export function open_wizard(options)
              *     package; checks: each dropped part's against it (ok, checking…, or what differs); room: the site's storage left (null: unknown) */
             android: { file: null, gsi: null, debug_ramdisk: null, info: null, error: "", userdata_gib: DEFAULT_USERDATA_GIB,
                 entry: ANDROID_CATALOG.default_entry, checks: {} },
-            ios: { name: unique(IOS_NAME), file: /** @type {File | null} */ (null), library: /** @type {File | null} */ (null),
-                checked: false, keys: "", key_file: "", keys_ok: false, acceleration: true, network: true, checking: /** @type {AbortController | null} */ (null),
+            ios: { profile: /** @type {typeof IOS_RESTORES[number] | null} */ (null), name: unique(IOS_NAME),
+                file: /** @type {File | null} */ (null), components: /** @type {Record<string, string> | null} */ (null),
+                checked: false, acceleration: true, cellular: true, checking: /** @type {AbortController | null} */ (null),
                 results: /** @type {Array<[string, boolean, string]>} */ ([]) },
             symbian: { device: "", name: unique(SYBORG_DEVICE.name), file: /** @type {File | null} */ (null),
                 report: /** @type {any} */ (null), checking: /** @type {AbortController | null} */ (null) },
@@ -85,7 +90,7 @@ export function open_wizard(options)
         };
         const element = /** @type {HTMLDialogElement} */ (h("dialog.wizard-dialog", { "aria-label": "New virtual machine" }));
         const symbian_archive = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".zip,.rar,.7z",
-            "aria-label": "Symbian firmware archive", "data-symbian-focus": "archive" }));
+            "aria-label": "Symbian firmware archive", "data-source-focus": "Symbian firmware archive" }));
         symbian_archive.onchange = () => {
             const file = symbian_archive.files?.[0];
             if(file) void check_symbian_archive(file);
@@ -93,12 +98,12 @@ export function open_wizard(options)
         const close = value => {
             state.ios.checking?.abort();
             state.symbian.checking?.abort();
-            state.ios.keys = "";
             element.close(); element.remove(); resolve(value);
         };
         element.addEventListener("cancel", e => { e.preventDefault(); if(state.importing) state.importing.abort(); else close(null); });
-        const step_titles = () => state.source === "symbian" ? ["Source", "Name", "Summary"] :
-            state.source === "ios" ? ["Source", "Keys", "Name", "NAND", "Summary"] : ["Source", "System", "Name", "Hard disk", "Summary"];
+        const step_titles = () => state.source === "symbian" ? ["Source", "Name", "Summary"] : state.source === "ios" ?
+            ["Source", "Name", !state.ios.profile || ios_creates_nand(state.ios.profile) ? "NAND" : "Storage", "Summary"] :
+            ["Source", "System", "Name", "Hard disk", "Summary"];
 
         function unique(name)
         {
@@ -128,10 +133,13 @@ export function open_wizard(options)
         {
             if(state.source === "ios")
             {
-                const config = new_ios_config(state.ios.name.trim() || N90_RESTORE.name,
-                    { kind: "browser", path: made || "(made when finished)", size: N90_RESTORE.nand_bytes }, state.ios.acceleration);
+                const profile = state.ios.profile;
+                const config = new_ios_config(state.ios.name.trim() || profile.name,
+                    { kind: "browser", path: made || "(made when finished)", size: ios_media_size(profile) }, state.ios.acceleration, profile);
                 config.notes = state.notes;
-                if(config.ios) config.ios.network = state.ios.network;
+                if(config.ios) config.ios.cellular = state.ios.cellular;
+                if(!made && profile.machine === "s5l8940" && config.ios)
+                    config.ios.nand = { kind: "browser", path: "(made when finished)", size: N94_PPN.bytes };
                 return config;
             }
             const p = /** @type {import("../guest_presets.js").Preset} */ (preset(state.preset));
@@ -171,6 +179,7 @@ export function open_wizard(options)
         {
             state.error = "";
             let url;
+            /** @type {Image | null} */ let ios_nand = null;
             if(state.source === "symbian")
             {
                 const s = state.symbian;
@@ -201,10 +210,12 @@ export function open_wizard(options)
                 {
                     state.progress = "Preparing iPhone firmware…";
                     render();
-                    const disk = await import_ios_package(i.file, i.keys, i.name, {
-                        prefs: options.store, signal: abort.signal, library: i.library, acceleration: i.acceleration, progress: ios_progress,
+                    const disk = await import_ios_package(i.file, undefined, i.name, {
+                        prefs: options.store, profile: i.profile, signal: abort.signal, acceleration: i.acceleration,
+                        cellular: i.cellular, progress: ios_progress,
                     });
                     url = disk.path;
+                    if(disk.nand) ios_nand = /** @type {Image} */ (disk.nand);
                 }
                 catch(error)
                 {
@@ -282,6 +293,7 @@ export function open_wizard(options)
                 }
             }
             let config = build(url);
+            if(config.ios && ios_nand) config.ios.nand = ios_nand;
             if(customize)
             {
                 element.close();
@@ -298,6 +310,7 @@ export function open_wizard(options)
 
         const source_step = () =>
         {
+            const mobile_picker = { android: android_picker, ios: ios_picker, symbian: symbian_picker }[state.source];
             const radios = SOURCES.map(([value, text]) => [h("label.check", null,
                 h("input", { type: "radio", name: "source", value, checked: state.source === value, onchange: () => {
                     if(state.source === "ios")
@@ -317,7 +330,7 @@ export function open_wizard(options)
                     render();
                     /** @type {HTMLInputElement | null} */ (element.querySelector("input[name=source]:checked"))?.focus();
                 } }),
-                " " + text), value === "symbian" && state.source === value ? symbian_picker() : null]);
+                " " + text), value === state.source && mobile_picker ? h("div.indent", null, mobile_picker()) : null]);
             const pickers = [];
             if(state.source === "cdrom" || state.source === "floppy" || state.source === "disk")
             {
@@ -330,8 +343,6 @@ export function open_wizard(options)
                         render();
                     } }));
             }
-            if(state.source === "android") pickers.push(android_picker());
-            if(state.source === "ios") pickers.push(ios_picker());
             if(state.source === "direct")
             {
                 pickers.push(
@@ -346,9 +357,20 @@ export function open_wizard(options)
                     image_picker({ label: "The system's CD (optional)", role: "cdrom", optional: true, image: state.image, store: options.store,
                         on_change: image => { state.image = image; render(); } }));
             }
-            return [h(state.source === "symbian" ? "fieldset.symbian-source" : "fieldset", null,
-                h("legend", null, "Where does the system come from?"), radios), pickers];
+            return [h("fieldset.wizard-source", null, h("legend", null, "Where does the system come from?"), radios), pickers];
         };
+
+        /**
+         * @param {string} label
+         * @param {string} selected
+         * @param {{value: string, title: string}[]} choices
+         * @param {(value: string) => void} on_change
+         */
+        function source_select(label, selected, choices, on_change)
+        {
+            return h("select", { "aria-label": label, "data-source-focus": label, onchange: e => on_change(e.currentTarget.value) },
+                choices.map(({ value, title }) => h("option", { value, selected: value === selected }, title)));
+        }
 
         function symbian_progress(text)
         {
@@ -394,23 +416,23 @@ export function open_wizard(options)
         function symbian_picker()
         {
             const s = state.symbian;
-            const device = h("select", { "aria-label": "Symbian device", "data-symbian-focus": "device", onchange: e => {
+            const device = source_select("Symbian device", s.device, [{ value: "", title: "Choose a device…" },
+                ...SYMBIAN_DEVICES.map(d => ({ value: d.id, title: `${d.family} → ${d.name} (${d.model})` }))], value => {
                 s.checking?.abort();
                 s.checking = null;
-                s.device = e.currentTarget.value;
+                s.device = value;
                 s.file = null;
                 s.report = null;
                 state.error = "";
                 state.progress = "";
                 render();
-            } }, h("option", { value: "", selected: !s.device }, "Choose a device…"),
-            SYMBIAN_DEVICES.map(device => h("option", { value: device.id, selected: s.device === device.id }, device.family + " → " + device.name + " (" + device.model + ")")));
+            });
             if(!s.file) symbian_archive.value = "";
-            if(!s.device) return h("div.indent", null, device);
-            return h("div.indent", null, device, symbian_archive,
+            if(!s.device) return device;
+            return [device, symbian_archive,
                 s.report ? h("p.note", null, "Verified firmware " + s.report.firmware_version) :
                     h("p.note", null, "Choose the Nokia 5800 RM-356 " + SYBORG_PROFILE.firmware_version +
-                        " ZIP, RAR or 7z. v86 extracts and prepares it in this browser."));
+                        " ZIP, RAR or 7z. v86 extracts and prepares it in this browser.")];
         }
 
         function ios_progress(stage, percent)
@@ -425,14 +447,31 @@ export function open_wizard(options)
             const i = state.ios;
             i.checking?.abort();
             const checking = i.checking = new AbortController();
-            Object.assign(i, { file, checked: false, keys_ok: false, results: [] });
+            Object.assign(i, { file, checked: false, components: null, results: [] });
             state.error = "";
             state.progress = "Checking the IPSW…";
             render();
             try
             {
-                await inspect_ios_package(file, { signal: checking.signal, progress: ios_progress });
-                if(i.checking === checking) i.checked = true;
+                const inspected = await inspect_ios_package(file, { profile: i.profile, signal: checking.signal, progress: ios_progress });
+                if(i.checking === checking)
+                {
+                    if(!i.profile)
+                    {
+                        i.profile = ios_restore(inspected.model, inspected.build);
+                        i.name = unique(`${i.profile.name} · iOS ${i.profile.version}`);
+                    }
+                    i.components = inspected.components;
+                    const failures = await verify_ios_keys(file, undefined, { profile: i.profile, signal: checking.signal,
+                        progress: ios_progress, check: (name, ok, message) => {
+                            if(i.checking === checking) i.results.push([name, ok, message]);
+                        } });
+                    if(i.checking === checking)
+                    {
+                        i.checked = failures === 0;
+                        if(failures) state.error = "The firmware components could not be verified.";
+                    }
+                }
             }
             catch(error) { if(!checking.signal.aborted) state.error = error.message; }
             finally
@@ -443,13 +482,27 @@ export function open_wizard(options)
 
         function ios_picker()
         {
-            const i = state.ios, input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".ipsw", "aria-label": "iPhone firmware" }));
+            const i = state.ios, profile = i.profile;
+            const device = source_select("iOS device", restore_value(profile), [{ value: "", title: "Choose a device…" },
+                ...IOS_RESTORES.map(p => ({ value: restore_value(p), title: ios_restore_label(p) }))], value => {
+                i.checking?.abort();
+                const next = IOS_RESTORES.find(p => restore_value(p) === value) || null;
+                if(next && next !== profile)
+                    i.name = unique(`${next.name} · iOS ${next.version}`);
+                Object.assign(i, { profile: next, file: null, components: null,
+                    checked: false, checking: null, results: [] });
+                state.error = "";
+                state.progress = "";
+                render();
+            });
+            if(!profile) return [device];
+            const input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".ipsw", "aria-label": "iPhone firmware" }));
             input.onchange = () => { if(input.files?.[0]) void take_ipsw(input.files[0]); };
             const zone = h("div.drop-zone", null,
-                h("h3", null, `${IOS_NAME} (${N90_RESTORE.build})`),
-                h("p", null, "Choose or drop your own " + N90_RESTORE.file + " (" + format_size(N90_RESTORE.size) + ")."),
-                h("p.note", null, "SHA-1: " + N90_RESTORE.sha1), input,
-                i.file ? h("p", null, i.file.name + (i.checked ? " — verified" : "")) : null);
+                h("p", null, "Choose or drop " + profile.file + " (" + format_size(profile.size) + ")."),
+                h("p.note", null, "SHA-1: " + profile.sha1), input,
+                i.file ? h("p", null, i.file.name + (i.checked ? " — verified" : "")) : null,
+                i.components ? h("ul", null, Object.values(i.components).filter(Boolean).map(path => h("li", null, path))) : null);
             zone.ondragover = event => { event.preventDefault(); zone.classList.add("over"); };
             zone.ondragleave = () => zone.classList.remove("over");
             zone.ondrop = event => {
@@ -458,78 +511,9 @@ export function open_wizard(options)
                 const file = event.dataTransfer?.files[0];
                 if(file) void take_ipsw(file);
             };
-            return zone;
-        }
-
-        function ios_keys_step()
-        {
-            const i = state.ios;
-            const input = /** @type {HTMLTextAreaElement} */ (h("textarea", { rows: 8, cols: 56, spellcheck: false,
-                autocomplete: "off", placeholder: "Paste the entire keys JSON here", "aria-label": "iPhone firmware keys" }));
-            input.value = i.key_file ? "" : i.keys;
-            const load = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".json,.txt,application/json,text/plain", "aria-label": "Key file" }));
-            /** @param {File | string} source */
-            const verify = async source => {
-                i.checking?.abort();
-                const checking = i.checking = new AbortController();
-                i.key_file = typeof source === "string" ? "" : source.name;
-                i.keys = typeof source === "string" ? source : "";
-                i.keys_ok = false; i.results = []; state.error = ""; state.progress = "Checking the keys…";
-                render();
-                try
-                {
-                    if(typeof source !== "string")
-                    {
-                        const keys = await source.text();
-                        if(checking.signal.aborted) return;
-                        i.keys = keys;
-                    }
-                    const failures = await verify_ios_keys(i.file, i.keys, { signal: checking.signal, progress: ios_progress,
-                        check: (name, ok, message) => i.results.push([name, ok, message]) });
-                    if(i.checking === checking) i.keys_ok = failures === 0;
-                }
-                catch(error)
-                {
-                    if(!checking.signal.aborted) state.error = error.name === "NotReadableError" ? "Could not read the keys file. Choose it again." : error.message;
-                }
-                finally
-                {
-                    if(i.checking === checking) { i.checking = null; state.progress = ""; render(); }
-                }
-            };
-            load.onchange = () => { if(load.files?.[0]) void verify(load.files[0]); };
-            const verify_button = /** @type {HTMLButtonElement} */ (h("button", { type: "button", disabled: !input.value.trim(),
-                onclick: () => verify(input.value) }, "Verify keys"));
-            input.oninput = () => {
-                i.checking?.abort(); i.checking = null;
-                i.key_file = ""; i.keys = input.value; i.keys_ok = false; i.results = [];
-                state.error = ""; state.progress = "";
-                verify_button.disabled = !input.value.trim();
-                const next = /** @type {HTMLButtonElement | null} */ (element.querySelector(".wizard-footer .primary"));
-                if(next) next.disabled = true;
-                const status = element.querySelector(".wizard-status");
-                if(status) { status.classList.remove("error"); status.textContent = ready(); }
-                element.querySelector(".ios-key-file")?.remove();
-                element.querySelector(".ios-key-results")?.replaceChildren();
-            };
-            return [
-                h("div", null,
-                    h("h3", null, "Firmware keys"),
-                    h("p", null, "These public keys let v86 read the iPhone 4 firmware you selected."),
-                    h("ol", null,
-                        h("li", null, h("a", { href: "https://theapplewiki.com/wiki/Keys:" + N90_RESTORE.wiki_keys_title,
-                            target: "_blank", rel: "noopener noreferrer" }, "Open iPhone3,1 (10B329) keys on The Apple Wiki"),
-                        ". In the JSON row, click ", h("strong", null, "Keys"), ". If the JSON opens as text, save it with Ctrl+S or ⌘S."),
-                        h("li", null, "Choose the saved file below. v86 checks it against your IPSW automatically."))),
-                h("label.field", null, h("span", null, "Keys JSON file"), load),
-                i.key_file ? h("p.note.ios-key-file", null, i.key_file + (i.keys_ok ? " — verified" : "")) : null,
-                h("details", { open: !!input.value }, h("summary", null, "Paste JSON instead"),
-                    h("p.note", null, "If the JSON opens as text, copy the entire response and paste it here. Existing v86 keys JSON works too."),
-                    h("label.field", null, h("span", null, "Keys JSON"), input), verify_button),
-                h("p.note", null, "The keys stay in this wizard and are discarded when it closes."),
-                h("ul.ios-key-results", null, i.results.map(([name, ok, message]) =>
-                    h("li", { class: ok ? "" : "error" }, name + ": " + message))),
-            ];
+            return [device, zone,
+                h("ul.ios-component-results", null, i.results.map(([name, ok, message]) =>
+                    h("li", { class: ok ? "" : "error" }, name + ": " + message)))];
         }
 
         // (the files: chosen or dropped, the device's package and a GSI (in
@@ -541,22 +525,23 @@ export function open_wizard(options)
         {
             const a = state.android;
             const entry = ANDROID_CATALOG.entries.find(e => e.id === a.entry);
-            a.checks = {};
-            if(!entry) return;
+            const checks = a.checks = {};
+            if(!entry) return render();
             for(const [role, file] of /** @type {Array<[string, File | null]>} */ ([["device", a.file], ["gsi", a.gsi], ["debug_ramdisk", a.debug_ramdisk]]))
             {
                 if(!file) continue;
                 const part = entry.parts.find(p => p.role === role);
-                if(!part) { a.checks[role] = "not one of this entry's files"; continue; }
-                if(file.size !== part.size) { a.checks[role] = "differs: " + format_size(file.size) + ", the catalog's " + part.name + " is " + format_size(part.size); continue; }
+                if(!part) { checks[role] = "not one of this entry's files"; continue; }
+                if(file.size !== part.size) { checks[role] = "differs: " + format_size(file.size) + ", the catalog's " + part.name + " is " + format_size(part.size); continue; }
                 if(!hashes.has(file))
                 {
-                    a.checks[role] = "checking…";
+                    checks[role] = "checking…";
                     render();
                     try
                     {
                         hashes.set(file, await hash_file(file, (done, total) =>
                         {
+                            if(a.checks !== checks) return;
                             const status = element.querySelector(".drop-zone [data-role=" + role + "]");
                             if(status) status.textContent = "checking " + Math.floor(done / total * 100) + "%";
                         }));
@@ -564,11 +549,13 @@ export function open_wizard(options)
                     catch(e)
                     {
                         // (the importer's worker did not run: said, not "checking…" for ever)
-                        a.checks[role] = "could not be checked: " + e.message;
+                        if(a.checks !== checks) return;
+                        checks[role] = "could not be checked: " + e.message;
                         continue;
                     }
+                    if(a.checks !== checks) return;
                 }
-                a.checks[role] = hashes.get(file) === part.sha256 ? "ok" : "differs: its SHA-256 is not the catalog's (another build, or a damaged download)";
+                checks[role] = hashes.get(file) === part.sha256 ? "ok" : "differs: its SHA-256 is not the catalog's (another build, or a damaged download)";
             }
             render();
         };
@@ -598,32 +585,29 @@ export function open_wizard(options)
             render();
             await check_parts();
         };
-        /** the catalog (I7): one entry per Android version that boots, the chosen one's files and their downloads */
-        const catalog = () =>
+        const android_picker = () =>
         {
             const a = state.android;
             const entry = ANDROID_CATALOG.entries.find(e => e.id === a.entry);
-            const ROLES = { device: entry && entry.kind === "emulator" ? "System image" : "Phone images", gsi: "GSI",
+            const version = source_select("Android version", a.entry,
+                [...ANDROID_CATALOG.entries.map(e => ({ value: e.id, title: e.title })), { value: "", title: "Another package" }], value => {
+                    a.entry = value;
+                    void check_parts();
+                });
+            const ROLES = { device: entry?.kind === "emulator" ? "System image" : "Phone images", gsi: "GSI",
                 debug_ramdisk: "Debug vendor ramdisk (optional)" };
-            const radios = [...ANDROID_CATALOG.entries.map(e => [e.id, e.title]), ["", "Another package"]].map(([id, title]) =>
-                h("label.check", null, h("input", { type: "radio", name: "catalog", value: id, checked: a.entry === id,
-                    onchange: () => { a.entry = id; check_parts(); render(); } }), " " + title));
-            return h("fieldset", null, h("legend", null, "Android version"), radios, entry ? [
+            const details = entry ? [
                 h("p", null, h("small.reason", null, entry.notes)),
                 h("table.hardware.catalog-parts", null, h("tbody", null, entry.parts.map(p => h("tr", null,
                     h("th", null, ROLES[p.role]),
                     h("td", null, h("a", { href: p.url, target: "_blank", rel: "noopener" }, p.name), " ", format_size(p.size)),
-                    h("td", { "data-role": p.role }, a.checks[p.role] || (p.optional ? "" : "needed"))))))] : null);
-        };
-        const android_picker = () =>
-        {
+                    h("td", { "data-role": p.role }, a.checks[p.role] || (p.optional ? "" : "needed"))))))] : null;
             const input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".zip,application/zip", multiple: true, "aria-label": "Android image package" }));
             input.addEventListener("change", () => { if(input.files && input.files.length) take_files(Array.from(input.files)); });
-            const a = state.android;
             const gsi = a.info && a.info.gsi;
-            const zone = h("div.drop-zone", { tabindex: "0" }, catalog(),
+            const zone = h("div.drop-zone", { tabindex: "0" }, details,
                 h("p", null, "Drop the files here, or choose them: ", input),
-                h("p", null, h("small.reason", null, "Download them with the links above; v64 reads them here, nothing is uploaded.")),
+                h("p", null, h("small.reason", null, "v64 reads the files in this browser without uploading them.")),
                 a.file || a.gsi ? h("p", { role: "status" }, [a.file, a.gsi].filter(Boolean).map(f => f.name + " (" + format_size(f.size) + ")").join(" and ") + ": " +
                     (a.error ? "" : a.info ? a.info.text + (gsi ? ", running the GSI's Android " + gsi.release + " (" + gsi.fingerprint + ")" : "") +
                         "; its disk: " + format_size(a.info.disk_size(a.userdata_gib)) : "reading…")) : null,
@@ -641,12 +625,11 @@ export function open_wizard(options)
                 const files = e.dataTransfer ? Array.from(e.dataTransfer.files) : [];
                 if(files.length) take_files(files);
             });
-            return zone;
+            return [version, zone];
         };
 
         const system_step = () =>
         {
-            if(state.source === "ios") return ios_keys_step();
             const p = /** @type {import("../guest_presets.js").Preset} */ (preset(state.preset));
             const list = h("ul.preset-list", { role: "listbox", "aria-label": "Systems" }, PRESETS.map(q => h("li", {
                 role: "option", tabindex: "0", "aria-selected": q.id === state.preset ? "true" : "false", class: q.id === state.preset ? "selected" : "",
@@ -672,10 +655,12 @@ export function open_wizard(options)
             const name = /** @type {HTMLInputElement} */ (h("input", { type: "text", value: machine.name, size: 40, maxlength: 200, "aria-label": "Name" }));
             name.addEventListener("input", () => {
                 machine.name = name.value;
-                if(state.source === "symbian")
+                if(state.source === "symbian" || state.source === "ios")
                 {
                     const button = /** @type {HTMLButtonElement} */ (element.querySelector(".wizard-footer button.primary"));
                     button.disabled = !machine.name.trim();
+                    const status = element.querySelector(".wizard-status");
+                    if(status) status.textContent = ready();
                 }
             });
             const notes = /** @type {HTMLTextAreaElement} */ (h("textarea", { rows: 4, cols: 40, "aria-label": "Notes" }));
@@ -688,19 +673,17 @@ export function open_wizard(options)
         {
             if(state.source === "ios")
             {
-                const i = state.ios, library = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".dylib", "aria-label": "Local graphics adapter" }));
-                library.onchange = () => { i.library = library.files?.[0] || null; render(); };
+                const i = state.ios;
                 return [
-                    h("p", null, "Create a 16 GB iPhone NAND disk in this browser. The system and your changes stay on this computer."),
+                    h("p", null, "Create a 16 GB " + i.profile.name + " NAND disk in this browser. The system and your changes stay on this computer."),
                     h("label.check", null, h("input", { type: "checkbox", checked: i.acceleration, onchange: e => {
                         i.acceleration = e.target.checked; render();
                     } }), " Use WebGPU for iPhone graphics"),
-                    i.acceleration ? h("label.field", null, h("span", null, "Local graphics adapter (optional if installed)"), library, i.library?.name || "") : null,
-                    h("label.check", null, h("input", { type: "checkbox", checked: i.network, onchange: e => {
-                        i.network = e.target.checked;
-                    } }), " Connect to the Internet through a virtual IP tunnel"),
-                    h("p.note", null, "Internet traffic uses the Wisp relay configured in iPhone settings. Cellular and Wi-Fi hardware are not emulated."),
-                    h("p.note", null, "Only written NAND blocks and the original system volume for reset use browser storage."),
+                    h("label.check", null, h("input", { type: "checkbox", checked: i.cellular, onchange: e => {
+                        i.cellular = e.target.checked;
+                    } }), " Connect to the Internet over virtual 3G"),
+                    h("p.note", null, "Virtual 3G uses the Wisp relay in iPhone settings. Control cellular data and Airplane Mode in iOS."),
+                    h("p.note", null, i.profile.model === "iPhone3,1" ? "Only written NAND blocks and the original system volume for reset use browser storage." : "Only written NAND blocks and the original system volume use browser storage."),
                 ];
             }
             if(state.source === "android")
@@ -814,6 +797,7 @@ export function open_wizard(options)
                 h("p.note", null, "The image contains Apple system files. Keep it as a personal backup."),
                 h("table.hardware", null, h("tbody", null, hardware_rows(config).map(([name, value]) =>
                     h("tr", null, h("th", null, name), h("td", null, value))))),
+                state.ios.components ? h("ul", null, Object.values(state.ios.components).filter(Boolean).map(path => h("li", null, path))) : null,
             ];
             const p = /** @type {import("../guest_presets.js").Preset} */ (preset(state.preset));
             return [
@@ -835,7 +819,13 @@ export function open_wizard(options)
                     if(s.checking) return "Checking the firmware…";
                     return s.report?.media ? "" : "Choose the Nokia 5800 firmware archive";
                 }
-                if(state.source === "ios") return state.ios.checked ? "" : state.ios.checking ? "Checking the IPSW…" : "Choose the supported IPSW";
+                if(state.source === "ios")
+                {
+                    const i = state.ios;
+                    if(i.checking) return "Checking the IPSW…";
+                    if(!i.profile) return "Choose an iOS device";
+                    return i.checked ? "" : "Choose the supported IPSW";
+                }
                 if(state.source === "direct") return state.direct.bzimage ? "" : "Choose the kernel";
                 if(state.source === "android")
                 {
@@ -856,27 +846,28 @@ export function open_wizard(options)
                 if(state.image && state.image.kind === "url" && !state.image.url) return "Give the image's URL";
             }
             if(state.source === "symbian") return state.step === 1 && !state.symbian.name.trim() ? "Give the machine a name" : "";
-            if(state.step === 1 && state.source === "ios" && !state.ios.keys_ok)
-                return state.ios.keys ? "Verify the firmware keys" : "Choose the keys JSON file";
-            if(state.step === 2 && !(state.source === "ios" ? state.ios.name : state.name).trim()) return "Give the machine a name";
+            if(state.source === "ios") return state.step === 1 && !state.ios.name.trim() ? "Give the machine a name" : "";
+            if(state.step === 2 && !state.name.trim()) return "Give the machine a name";
             if(state.step === 3 && state.disk === "new" && state.location === "memory" && state.disk_mb > MAX_ARRAY_BUFFER_SIZE_MB) return "Too large for memory";
             return "";
         };
 
         function render()
         {
-            const symbian_focus = element.querySelector("[data-symbian-focus]:focus")?.getAttribute("data-symbian-focus");
+            const source_focus = element.querySelector("[data-source-focus]:focus")?.getAttribute("data-source-focus");
             const steps = step_titles();
             const body = (state.source === "symbian" ? [source_step, name_step, summary_step] :
+                state.source === "ios" ? [source_step, name_step, disk_step, summary_step] :
                 [source_step, system_step, name_step, disk_step, summary_step])[state.step]();
             const blocked = ready();
+            const hint = state.source === "ios" && state.step === 0 && !state.ios.profile ? "" : blocked;
             const last = state.step === steps.length - 1;
             replace(element, h("div.wizard", null,
                 h("header", null, h("h2", null, "New virtual machine"),
                     h("ol.wizard-steps", null, steps.map((s, i) => h("li", { class: i === state.step ? "current" : i < state.step ? "done" : "" }, s)))),
                 h("section.wizard-body", { "aria-label": steps[state.step] }, body),
                 h("footer.wizard-footer", null,
-                    h("span.wizard-status", { role: "status", class: state.error ? "error" : "" }, state.error || state.progress || blocked),
+                    h("span.wizard-status", { role: "status", class: state.error ? "error" : "" }, state.error || state.progress || hint),
                     // (while a package is imported: only its Cancel)
                     state.importing ? h("button", { type: "button", onclick: () => state.importing && state.importing.abort() }, "Cancel import") : [
                         h("button", { type: "button", onclick: () => close(null) }, "Cancel"),
@@ -884,8 +875,8 @@ export function open_wizard(options)
                         last ? [["ios", "symbian"].includes(state.source) ? null : h("button", { type: "button", onclick: () => finish(true) }, "Customize hardware…"),
                             h("button.primary", { type: "button", onclick: () => finish(false) }, "Finish")] :
                             h("button.primary", { type: "button", disabled: !!blocked, onclick: () => { state.step++; render(); } }, "Next")])));
-            if(symbian_focus)
-                /** @type {HTMLElement | null} */ (element.querySelector(`[data-symbian-focus="${symbian_focus}"]`))?.focus({ preventScroll: true });
+            if(source_focus)
+                /** @type {HTMLElement | null} */ (element.querySelector(`[data-source-focus="${source_focus}"]`))?.focus({ preventScroll: true });
         }
 
         document.body.append(element);

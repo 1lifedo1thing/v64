@@ -45,7 +45,12 @@ export function encode_worker_options(o, plugins = [], adapter_renderer = false)
     // (the defaults of src/browser/starter.js: an NE2000 and an SB16 on the PC machines)
     const machine = check_machine_options(o);
     const arm = is_arm(machine.cpu_type);
-    const net_type = o.net_device?.type || (["s5l8930", SYBORG_MACHINE].includes(machine.machine_type) ? "none" : arm ? "virtio" : "ne2k");
+    const cpu_worker = new URL(o["cpu_worker_url"] || "build/cpu-worker.js",
+        (typeof document === "undefined" ? location.href : document.baseURI) || location.href);
+    const vcpu_worker = o["vcpu_worker_url"] ? new URL(o["vcpu_worker_url"], location.href) :
+        o["parallel"] ? new URL("vcpu-worker.js", cpu_worker) : null;
+    if(vcpu_worker && !o["vcpu_worker_url"]) vcpu_worker.search = cpu_worker.search;
+    const net_type = o.net_device?.type || (["s5l8930", "s5l8940", SYBORG_MACHINE].includes(machine.machine_type) ? "none" : arm ? "virtio" : "ne2k");
     const audio_device = arm ? o["audio_device"] : o["audio_device"] || "sb16";
     return {
         "device_plugins": plugins.map(plugin => {
@@ -58,7 +63,7 @@ export function encode_worker_options(o, plugins = [], adapter_renderer = false)
         // (cores in vCPU workers, which this worker starts: absolute URLs)
         "parallel": o["parallel"],
         "parallel_wasm_path": o["parallel_wasm_path"] && new URL(o["parallel_wasm_path"], location.href).href,
-        "vcpu_worker_url": o["vcpu_worker_url"] && new URL(o["vcpu_worker_url"], location.href).href,
+        "vcpu_worker_url": vcpu_worker?.href,
         "memory_size": o.memory_size,
         // The worker loads the display adapter's plugin itself, from an absolute URL
         "graphics_adapter": o["graphics_adapter"], "vram_size": o["vram_size"],
@@ -113,9 +118,11 @@ export function encode_worker_options(o, plugins = [], adapter_renderer = false)
         "multiboot": file(o.multiboot), "bzimage": file(o.bzimage), "initrd": file(o.initrd),
         // (machine_type "virt": docs/plan/arm64-virt-android16-plan.md P1.1)
         "apple_model": o.apple_model,
+        "apple_build": o.apple_build,
         "ios": o.ios && { "kernelcache": file(o.ios.kernelcache), "devicetree": file(o.ios.devicetree),
             "nand": file(o.ios.nand), "ramdisk": file(o.ios.ramdisk), "bootlogo": file(o.ios.bootlogo), "boot_args": o.ios.boot_args,
-            "nand_boot": o.ios.nand_boot, "network": o.ios.network },
+            "nand_boot": o.ios.nand_boot, "cellular": o.ios.cellular, "display": o.ios.display,
+            "boot_media": file(o.ios.boot_media) },
         "symbian": o["symbian"] && Object.assign(Object.fromEntries(SYBORG_BOOT_FILES.map(key => [key, file(o["symbian"][key])])),
             { "manifest_sha256": o["symbian"]["manifest_sha256"], "webgpu": o["symbian"]["webgpu"],
                 "network": o["symbian"]["network"], "install_bridge": o["symbian"]["install_bridge"] }),

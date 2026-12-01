@@ -17,6 +17,7 @@ import { android_panel } from "./panels/android.js";
 import { RANCHU_DEVICES } from "../../android/devices.js";
 import { USB_PORTS } from "../../machine_options.js";
 import { SYBORG_DEVICE } from "../../symbian/catalog.js";
+import { ios_saved_label } from "../../ios/catalog.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
 /** @typedef {import("../vm_config.js").Problem} Problem */
@@ -56,8 +57,8 @@ export function hardware_items(c)
     ];
     if(c.ios) return [
         { id: "general", label: "General", summary: c.name, panel: general_panel, remove: null },
-        { id: "ios", label: "iPhone", summary: "iPhone 4 · iOS 6.1.3", panel: ios_panel, remove: null },
-        { id: "ios-nand", label: "Storage", summary: describe_image(c.ios.nand), panel: ios_nand_panel, remove: null },
+        { id: "ios", label: "iPhone", summary: ios_saved_label(c.ios), panel: ios_panel, remove: null },
+        { id: "ios-nand", label: "Storage", summary: describe_image(c.ios.boot_media || c.ios.nand), panel: ios_nand_panel, remove: null },
         { id: "serial", label: "Serial terminal", summary: c.serial[0]?.attach || "none", panel: ios_serial_panel, remove: null },
         { id: "sound", label: "Sound", summary: c.sound.mute ? "Muted" : "On", panel: ios_sound_panel, remove: null },
     ];
@@ -149,26 +150,30 @@ function ios_panel(ctx)
     const orientation = /** @type {HTMLSelectElement} */ (h("select", null, [0, 90, 180, 270].map((angle, i) =>
         h("option", { value: String(angle), selected: angle === ios.orientation }, ["Portrait", "Landscape right", "Portrait upside down", "Landscape left"][i]))));
     orientation.onchange = () => ctx.set("ios.orientation", Number(orientation.value));
-    const network = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", checked: ios.network }));
-    network.onchange = () => ctx.set("ios.network", network.checked);
+    const cellular = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", checked: ios.cellular, disabled: !!ctx.config.suspended }));
+    cellular.onchange = () => ctx.set("ios.cellular", cellular.checked);
     const relay = /** @type {HTMLInputElement} */ (h("input", { type: "text", value: ios.network_relay }));
     relay.onchange = () => ctx.set("ios.network_relay", relay.value.trim());
     return [
-        h("p", null, "iPhone 4 (GSM) · iOS 6.1.3 (10B329)"),
+        h("p", null, ios_saved_label(ios)),
         h("label.check", null, verbose, " Show verbose boot messages"),
         h("label.field", null, h("span", null, "Additional boot arguments"), args),
         h("label.check", null, gles, " Use WebGPU for iPhone graphics"),
-        h("p.note", null, "An image prepared with the graphics adapter can show the iOS interface. With WebGPU off, use the serial terminal for diagnostics."),
+        h("p.note", null, "Use NAND prepared with the graphics adapter to display the iOS interface. With WebGPU off, use the serial terminal for diagnostics."),
         h("label.field", null, h("span", null, "Initial orientation"), orientation),
-        h("label.check", null, network, " Connect to the Internet through a virtual IP tunnel"),
-        h("label.field", null, h("span", null, "Network relay"), relay),
-        h("p.note", null, "Internet traffic passes through this Wisp relay. The virtual tunnel uses iOS networking; it does not emulate a cellular modem or Wi-Fi. Requires an iPhone imported with the networking helper."),
+        h("label.check", null, cellular, " Connect to the Internet over virtual 3G"),
+        ios.cellular ? h("label.field", null, h("span", null, "Network relay"), relay) : null,
+        ios.cellular ? h("p.note", null, "Use Cellular Data and Airplane Mode in iOS to control the connection.") : null,
     ];
 }
 
 /** @param {PanelContext} ctx */
 function ios_nand_panel(ctx)
 {
+    if(ctx.config.ios?.boot_media) return [
+        h("p", null, "Prepared boot media: " + describe_image(ctx.config.ios.boot_media)),
+        h("p", null, "Built-in NAND: " + describe_image(ctx.config.ios.nand)),
+    ];
     const status = h("p.note", { role: "status" });
     const erase = /** @type {HTMLButtonElement} */ (h("button.danger", { type: "button", disabled: !ctx.erase_ios }, "Erase All Content and Settings…"));
     erase.onclick = async () => {

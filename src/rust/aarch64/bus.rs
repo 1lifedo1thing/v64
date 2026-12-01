@@ -111,21 +111,21 @@ static mut BUS: AddressSpace = AddressSpace {
 };
 /// Guest memory's base in the Wasm memory (crate::aarch64::root's Env.mem8)
 pub static mut MEM8: *mut u8 = std::ptr::null_mut();
-// The N90 IO processor's low local address window aliases a section of
-// AP DRAM. Accesses to the same low address on the application CPU still
-// see its reset vectors. This is configured only for the single-core A4.
+// The Apple IOP's low local address window aliases a section of AP DRAM.
+// The application cores keep their own low reset vectors.
 static mut IOP_BASE: u32 = 0;
 static mut IOP_SIZE: u32 = 0;
 
-/// The A4's separate ARM7 bank is executing its remapped firmware.
+/// The separate Apple IOP context is executing its remapped firmware.
 #[inline(always)]
-pub fn iop_active() -> bool { crate::isa::current_core() == 1 && unsafe { IOP_SIZE != 0 } }
+pub fn iop_active() -> bool {
+    crate::isa::current_core() == crate::aarch64::smp::IOP_CONTEXT && unsafe { IOP_SIZE != 0 }
+}
 
 #[no_mangle]
 pub fn a32_iop_remap(base: u32, size: u32) -> bool {
-    let offset = (base as u64).wrapping_sub(RAM_BASE);
-    if !crate::aarch64::cpu::cortex_a8()
-        || crate::isa::core_count() != 1
+    let offset = (base as u64).wrapping_sub(bus().ram_base());
+    if !crate::aarch64::smp::has_iop_context()
         || size != 0
             && (base & 4095 != 0
                 || !size.is_power_of_two()
@@ -140,7 +140,7 @@ pub fn a32_iop_remap(base: u32, size: u32) -> bool {
     }
     // A saved firmware bank may now name a different backing page. Drop
     // its translated code/data/chaining entries even if its VA is unchanged.
-    crate::aarch64::jit::pages::tlb_flushed(1);
+    crate::aarch64::jit::pages::tlb_flushed(crate::aarch64::smp::IOP_CONTEXT);
     true
 }
 
@@ -193,7 +193,15 @@ impl AddressSpace {
                 writable: true,
             };
         }
-        if unsafe { IOP_SIZE } != 0 && crate::isa::current_core() == 1 {
+        // The A5 secondary core leaves reset at the low alias of the first DRAM page.
+        if pa < 4096 && crate::aarch64::cpu::cortex_a9() && !iop_active() {
+            return Lookup::Ram {
+                backing: pa as u32,
+                code_key: 0,
+                writable: true,
+            };
+        }
+        if iop_active() {
             // The IOP also addresses shared DRAM through its uncached
             // 0xc0000000 window. Both aliases must invalidate the same code.
             let shared = pa.wrapping_sub(0xC000_0000);
@@ -392,6 +400,7 @@ pub unsafe fn sync_worker() {
             b.regions.clear();
             b.regions
                 .extend_from_slice(std::slice::from_raw_parts(pointer, length));
+            b.ram_base = machine.ram_base;
             b.ram_size = machine.ram_size;
             b.generation = machine.generation;
         }
@@ -423,6 +432,8 @@ mod js {
     extern "C" {
         pub fn a64_mmio_read(owner: u32, offset: u64, size: u32) -> u64;
         pub fn a64_mmio_write(owner: u32, offset: u64, size: u32, value: u64);
+        #[cfg(feature = "parallel")]
+        pub fn a64_io_fence();
     }
 }
 // (cargo test: a device that reads its offset and keeps the last write)
@@ -434,6 +445,27 @@ mod js {
     }
     pub unsafe fn a64_mmio_write(owner: u32, offset: u64, size: u32, value: u64) {
         LAST_WRITE = (owner, offset, size, value)
+    }
+    #[cfg(feature = "parallel")]
+    pub unsafe fn a64_io_fence() {}
+}
+
+// Instance-local host transport: only a worker with outstanding posted
+// device writes sets this. Ordinary barriers never need a JS round trip.
+static mut POSTED_IO: u32 = 0;
+
+#[no_mangle]
+pub unsafe fn a64_set_posted_io(pending: bool) { POSTED_IO = pending as u32; }
+
+pub fn posted_io_address() -> u32 { &raw const POSTED_IO as usize as u32 }
+
+#[inline(always)]
+pub fn posted_io_fence() {
+    #[cfg(feature = "parallel")]
+    unsafe {
+        if POSTED_IO != 0 {
+            js::a64_io_fence();
+        }
     }
 }
 

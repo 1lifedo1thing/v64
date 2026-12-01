@@ -68,13 +68,13 @@ BackdoorA32.prototype.reset = function()
  * @param {boolean} write
  * @return {?Array<!Array<number>>} [physical address, bytes]
  */
-BackdoorA32.prototype.ranges = function(address, length, write)
+BackdoorA32.prototype.ranges = function(address, length, write, cpu = this.cpu)
 {
     const ranges = [];
     for(let at = address >>> 0, end = (address >>> 0) + length; at < end;)
     {
         const n = Math.min(end - at, 0x1000 - (at & 0xFFF));
-        const physical = this.cpu.translate_user(at, write);
+        const physical = cpu.translate_user(at, write);
         if(physical < 0) return null;
         const last = ranges[ranges.length - 1];
         if(last && last[0] + last[1] === physical) last[1] += n;
@@ -85,16 +85,16 @@ BackdoorA32.prototype.ranges = function(address, length, write)
 };
 
 /** @return {?Uint8Array} the user buffer's bytes, or null at a fault */
-BackdoorA32.prototype.read_user = function(address, length)
+BackdoorA32.prototype.read_user = function(address, length, cpu = this.cpu)
 {
-    const ranges = this.ranges(address, length, false);
+    const ranges = this.ranges(address, length, false, cpu);
     if(!ranges) return null;
-    if(ranges.length === 1) return this.cpu.read_blob_physical(ranges[0][0], ranges[0][1]).slice();
+    if(ranges.length === 1) return cpu.read_blob_physical(ranges[0][0], ranges[0][1]).slice();
     const bytes = new Uint8Array(length);
     let at = 0;
     for(const [physical, n] of ranges)
     {
-        bytes.set(this.cpu.read_blob_physical(physical, n), at);
+        bytes.set(cpu.read_blob_physical(physical, n), at);
         at += n;
     }
     return bytes;
@@ -104,7 +104,7 @@ BackdoorA32.prototype.read_user = function(address, length)
  * r0 to r3 of a call: the answer for r0
  * @return {number}
  */
-BackdoorA32.prototype.call = function(r0, r1, r2, r3)
+BackdoorA32.prototype.call = function(r0, r1, r2, r3, cpu = this.cpu)
 {
     this.calls++;
     const command = r0 & 0xFFFF, address = r1 >>> 0, length = r2 >>> 0;
@@ -113,7 +113,7 @@ BackdoorA32.prototype.call = function(r0, r1, r2, r3)
     if(command === BACKDOOR.OPEN)
     {
         if(length === 0 || length > 256) return BACKDOOR_ERROR.INVALID;
-        const bytes = this.read_user(address, length);
+        const bytes = this.read_user(address, length, cpu);
         if(!bytes) return BACKDOOR_ERROR.FAULT;
         const end = bytes.indexOf(0);
         const name = new TextDecoder().decode(end < 0 ? bytes : bytes.subarray(0, end));
@@ -130,7 +130,7 @@ BackdoorA32.prototype.call = function(r0, r1, r2, r3)
     {
         case BACKDOOR.WRITE:
         {
-            const bytes = this.read_user(address, length);
+            const bytes = this.read_user(address, length, cpu);
             if(!bytes) return BACKDOOR_ERROR.FAULT;
             conn.service.write(bytes);
             return length;
@@ -139,7 +139,7 @@ BackdoorA32.prototype.call = function(r0, r1, r2, r3)
         {
             if(!conn.service.available()) return BACKDOOR_ERROR.AGAIN;
             // (every page writable first: a fault takes nothing from the service)
-            const ranges = this.ranges(address, length, true);
+            const ranges = this.ranges(address, length, true, cpu);
             if(!ranges) return BACKDOOR_ERROR.FAULT;
             const bytes = conn.service.read(length);
             if(!bytes || !bytes.length) return BACKDOOR_ERROR.AGAIN;
@@ -148,7 +148,7 @@ BackdoorA32.prototype.call = function(r0, r1, r2, r3)
             {
                 if(at >= bytes.length) break;
                 const part = bytes.subarray(at, at + n);
-                this.cpu.write_blob_physical(part, physical);
+                cpu.write_blob_physical(part, physical);
                 at += part.length;
             }
             return bytes.length;

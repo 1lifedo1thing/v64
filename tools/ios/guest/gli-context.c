@@ -1,5 +1,5 @@
-// iPhone3,1 10B329. The real EAGL framework owns its Objective-C objects,
-// TLS, pixel-format selection and both 914-entry dispatch tables.
+// EAGL owns its Objective-C objects and the thread-local dispatch state.
+// The build-specific provider fills the dispatch entries used by that state.
 #include "gles-transport.h"
 #include "gles-driver.h"
 #include "gl-scalar.h"
@@ -19,6 +19,7 @@ extern void syslog(int, const char *, ...);
 struct image_info { const char *file; void *base; const char *symbol; void *address; };
 extern int dladdr(const void *, struct image_info *);
 extern void *dlsym(void *, const char *);
+extern void *dlopen(const char *, int);
 extern void OSSpinLockLock(volatile int *), OSSpinLockUnlock(volatile int *);
 
 #define N90_ATTRIBS 16
@@ -53,6 +54,7 @@ struct group {
     struct group *next;
     struct binding *bindings;
     struct buffer_mapping *mapped_buffers;
+    struct debug_label *labels;
     unsigned connection, handle, api;
     unsigned surface_textures;
 };
@@ -61,6 +63,17 @@ static struct group *groups;
 static volatile int lock;
 static long group_offset, context_offset;
 static fn original[18], *slots;
+#ifdef IOS_OPEN_GLES_13G37
+static unsigned diagnostic_errors, diagnostic_surfaces, diagnostic_missing_count, diagnostic_missing[8];
+static int diagnostic_report(unsigned *count)
+{
+    OSSpinLockLock(&lock);
+    int report = *count < 8;
+    if(report) (*count)++;
+    OSSpinLockUnlock(&lock);
+    return report;
+}
+#endif
 typedef void (*load_method)(void *, void *, const unsigned *, signed char);
 typedef void (*dispose_method)(void *, void *);
 static load_method original_load;
@@ -96,23 +109,42 @@ static void close_handle(unsigned connection, unsigned handle)
 static unsigned invalid_operation(struct context *ctx)
 {
     if(!ctx->error) ctx->error = 0x502;
+#ifdef IOS_OPEN_GLES_13G37
+    unsigned caller = (unsigned)__builtin_return_address(0), i;
+    int report = 0;
+    OSSpinLockLock(&lock);
+    for(i = 0; i < diagnostic_missing_count && diagnostic_missing[i] != caller; i++) {}
+    if(i == diagnostic_missing_count && i < 8)
+    { diagnostic_missing[diagnostic_missing_count++] = caller; report = 1; }
+    OSSpinLockUnlock(&lock);
+    if(report) syslog(5, "V86 GLI unsupported native entry api=%u caller=%p", ctx->api, (void *)caller);
+#endif
     return 0;
 }
 
 static void release_buffer_mapping(struct group *, unsigned);
+static void delete_debug_label(struct context *, unsigned, unsigned);
 #include "gli-surface.h"
 #include "gli-draw.h"
 #include "gli-texture.h"
 #include "gli-query.h"
 #include "gli-uniform.h"
 #include "gli-fixed.h"
+#include "gli-debug.h"
 
 static unsigned get_error(struct context *ctx)
 {
     unsigned error = ctx->error;
+#ifdef IOS_OPEN_GLES_13G37
+    const int transport_ok = ctx->driver.ok;
+#endif
     ctx->error = 0;
     if(!ctx->driver.ok) { ctx->driver.ok = 1; if(!error) error = 0x502; }
     if(!error && (!SEND(ctx->driver.connection, gles2_glGetError) || !gles_read(ctx->driver.connection, &error, 4))) return 0x502;
+#ifdef IOS_OPEN_GLES_13G37
+    if(error && diagnostic_report(&diagnostic_errors))
+        syslog(5, "V86 GLI error api=%u code=0x%x transport=%d framebuffer=%u", ctx->api, error, transport_ok, ctx->framebuffer);
+#endif
     return error;
 }
 
@@ -150,20 +182,30 @@ static void delete_object(struct context *ctx, unsigned name)
 {
     if(!name) return;
     if(driver_glIsShader(&ctx->driver, name))
+    {
         ctx->driver.ok &= SEND(ctx->driver.connection, gles2_glDeleteShader, name);
+        if(!driver_glIsShader(&ctx->driver, name)) delete_debug_label(ctx, 0x8b48, name);
+    }
     else if(driver_glIsProgram(&ctx->driver, name))
+    {
         ctx->driver.ok &= SEND(ctx->driver.connection, gles2_glDeleteProgram, name);
+        if(!driver_glIsProgram(&ctx->driver, name)) delete_debug_label(ctx, 0x8b40, name);
+    }
     else if(!ctx->error) ctx->error = 0x501;
 }
 
 typedef int (*create_fn)(void **, const void *, struct group *, driver_word *, driver_word *, const void *);
-static int create_context(void **out, const void *format, struct group *group, driver_word *primary, driver_word *alternate, const void *opts)
+static struct group *registered_group(struct group *group)
 {
     OSSpinLockLock(&lock);
     struct group *g = groups;
     while(g && g != group) g = g->next;
     OSSpinLockUnlock(&lock);
-    if(!g) return ((create_fn)original[6])(out, format, group, primary, alternate, opts);
+    return g;
+}
+
+static int create_host_context(void **out, struct group *g, driver_word *primary, unsigned entries)
+{
     struct context *ctx = calloc(1, sizeof(*ctx));
     if(!ctx) return 1;
     if(!create_handle(&ctx->driver.connection, &ctx->handle, g->handle, g->api)) { free(ctx); return 1; }
@@ -184,7 +226,7 @@ static int create_context(void **out, const void *format, struct group *group, d
     ctx->texture_limit = texture_limit;
     // GLI receives pointers to the function arrays; OpenGLES public
     // wrappers index from the start of the enclosing EAGL private state.
-    for(int i = 0; i < 914; i++) primary[i] = (driver_word)invalid_operation;
+    for(unsigned i = 0; i < entries; i++) primary[i] = (driver_word)invalid_operation;
     install_frame_functions(primary);
     install_scalar_functions(primary);
     install_surface_functions(primary);
@@ -192,11 +234,11 @@ static int create_context(void **out, const void *format, struct group *group, d
     install_texture_functions(primary);
     install_query_functions(primary);
     install_uniform_functions(primary);
+    install_debug_functions(primary);
     if(ctx->api == 1) { install_fixed_scalar_functions(primary); install_fixed_functions(primary); }
     primary[N90_glDeleteShader - 5] = (driver_word)delete_object;
     primary[N90_glGetError - 5] = (driver_word)get_error;
     primary[N90_glGetString - 5] = (driver_word)get_string;
-    memcpy(alternate, primary, 914 * sizeof(driver_word));
     OSSpinLockLock(&lock);
     ctx->next = contexts;
     contexts = ctx;
@@ -206,12 +248,22 @@ static int create_context(void **out, const void *format, struct group *group, d
     return 0;
 }
 
+static int create_context(void **out, const void *format, struct group *group, driver_word *primary, driver_word *alternate, const void *opts)
+{
+    struct group *g = registered_group(group);
+    if(!g) return ((create_fn)original[6])(out, format, group, primary, alternate, opts);
+    if(create_host_context(out, g, primary, 914)) return 1;
+    memcpy(alternate, primary, 914 * sizeof(driver_word));
+    return 0;
+}
+
 static int destroy_context(struct context *ctx)
 {
     OSSpinLockLock(&lock);
     struct context **p = &contexts;
     while(*p && *p != ctx) p = &(*p)->next;
     if(*p) *p = ctx->next;
+    free_debug_labels(ctx->group, ctx);
     OSSpinLockUnlock(&lock);
     close_handle(ctx->driver.connection, ctx->handle);
     for(int i = 0; i < 5; i++) free(ctx->strings[i]);
@@ -254,27 +306,52 @@ static fn const gates[18] = { 0, 0, 0, 0, 0, n90_gli_5, (fn)create_context, n90_
 
 static int route_provider(void)
 {
-    if(!slots[0]) return 0;
-    // GLEngine can unload when the final sharegroup is released. Recheck
-    // the current library's exports before each installation.
+    // Native plugin enumeration closes GLEngine when the physical GPU is
+    // absent. Resolve this supported build's engine directly, retaining it
+    // while our dispatch gates refer to its original exports.
+    static void *engine;
+    if(!engine)
+    {
+        engine = dlopen("/System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle/GLEngine", 1);
+        if(!engine) return 0;
+    }
     fn resolved[18];
     for(unsigned i = 1; i < 18; i++)
     {
-        resolved[i] = (fn)dlsym((void *)slots[0], symbols[i-1]);
+        resolved[i] = (fn)dlsym(engine, symbols[i-1]);
         if(!resolved[i]) return 0;
     }
     int ok = 1;
     OSSpinLockLock(&lock);
     for(unsigned i = 1; i < 18; i++)
-        if(slots[i] != resolved[i] && !(gates[i] && slots[i] == gates[i] && original[i] == resolved[i])) ok = 0;
+        if(slots[i] && slots[i] != resolved[i] && !(gates[i] && slots[i] == gates[i] && original[i] == resolved[i])) ok = 0;
     if(ok)
+    {
+        slots[0] = (fn)engine;
         for(unsigned i = 1; i < 18; i++)
-            if(gates[i]) { original[i] = resolved[i]; slots[i] = gates[i]; }
+        {
+            original[i] = resolved[i];
+            slots[i] = gates[i] ? gates[i] : resolved[i];
+        }
+    }
     OSSpinLockUnlock(&lock);
     return ok;
 }
 
 static unsigned *group_state(void *obj) { return *(unsigned **)((char *)obj + group_offset); }
+static struct group *create_group(unsigned api)
+{
+    struct group *g = calloc(1, sizeof(*g));
+    if(!g) return 0;
+    g->api = api;
+    if(!create_handle(&g->connection, &g->handle, 0, api)) { free(g); return 0; }
+    OSSpinLockLock(&lock);
+    g->next = groups;
+    groups = g;
+    OSSpinLockUnlock(&lock);
+    return g;
+}
+
 static void load_group(void *obj, void *sel, const unsigned *format, signed char compute)
 {
     unsigned *state = group_state(obj);
@@ -283,30 +360,23 @@ static void load_group(void *obj, void *sel, const unsigned *format, signed char
         original_load(obj, sel, format, compute);
         return;
     }
-    struct group *g = calloc(1, sizeof(*g));
+    struct group *g = create_group(state[0]);
     if(!g) return;
-    g->api = state[0];
-    if(!create_handle(&g->connection, &g->handle, 0, g->api)) { free(g); return; }
     memcpy(state + 3, format, 52);
     state[3] = 0;
     state[16] = (unsigned)g;
-    OSSpinLockLock(&lock);
-    g->next = groups;
-    groups = g;
-    OSSpinLockUnlock(&lock);
     state[1] = 1;
 }
 
-static void dispose_group(void *obj, void *sel)
+static void dispose_group_state(unsigned *state, unsigned shared_offset)
 {
-    unsigned *state = group_state(obj);
     struct group *g = 0;
     if(state)
     {
         OSSpinLockLock(&lock);
         struct group **p = &groups;
-        while(*p && (unsigned)*p != state[16]) p = &(*p)->next;
-        if(*p) { g = *p; *p = g->next; state[16] = 0; }
+        while(*p && (unsigned)*p != state[shared_offset]) p = &(*p)->next;
+        if(*p) { g = *p; *p = g->next; state[shared_offset] = 0; }
         OSSpinLockUnlock(&lock);
     }
     if(g)
@@ -318,11 +388,23 @@ static void dispose_group(void *obj, void *sel)
             release_binding(b);
         }
         while(g->mapped_buffers) release_buffer_mapping(g, g->mapped_buffers->name);
+        free_debug_labels(g, 0);
         close_handle(g->connection, g->handle);
         free(g);
     }
+}
+
+static void dispose_group(void *obj, void *sel)
+{
+    dispose_group_state(group_state(obj), 16);
     original_dispose(obj, sel);
 }
+
+#ifdef IOS_OPEN_GLES_13G37
+#include "gli-context-ios9.h"
+#else
+#include "gli-context-ios6.h"
+#endif
 
 int n90_install_contexts(void)
 {
@@ -342,16 +424,24 @@ int n90_install_contexts(void)
     const unsigned *cmd = hdr + 7;
     unsigned unslid = 0, table = 0;
     int uuid_matches = 0;
+#ifdef IOS_OPEN_GLES_13G37
+    const unsigned char uuid[16] = {0x7c,0xe3,0xef,0x00,0x50,0x4a,0x3a,0xf8,0xad,0x99,0x35,0xaa,0xa4,0xce,0x92,0x21};
+    const char *data_segment = "__DATA_DIRTY";
+    const unsigned table_bytes = 80;
+#else
     const unsigned char uuid[16] = {0xf2,0xed,0xe6,0xb2,0x06,0xf3,0x36,0xde,0x82,0xcc,0x38,0x61,0x96,0x92,0xe7,0x62};
+    const char *data_segment = "__DATA";
+    const unsigned table_bytes = 76;
+#endif
     for(unsigned i = 0; i < hdr[4]; i++)
     {
         if(cmd[0] == 0x1b && cmd[1] == 24) uuid_matches = !memcmp(cmd + 2, uuid, 16);
         if(cmd[0] == 1 && !strcmp((const char *)(cmd + 2), "__TEXT")) unslid = cmd[6];
-        if(cmd[0] == 1 && !strcmp((const char *)(cmd + 2), "__DATA"))
+        if(cmd[0] == 1 && !strcmp((const char *)(cmd + 2), data_segment))
             for(unsigned j = 0; j < cmd[12]; j++)
             {
                 const unsigned *sect = cmd + 14 + j * 17;
-                if(!strcmp((const char *)sect, "__common") && sect[9] == 76) table = sect[8];
+                if(!strcmp((const char *)sect, "__common") && sect[9] == table_bytes) table = sect[8];
             }
         cmd += cmd[1] / 4;
     }
@@ -359,10 +449,15 @@ int n90_install_contexts(void)
     slots = (fn *)((unsigned)hdr + table - unslid);
     group_offset = ivar_getOffset(ivar);
     context_offset = ivar_getOffset(ctx_ivar);
-    native_surface = (surface_method)method_setImplementation(surface_sel, (fn)attach_surface);
-    original_present = (present_method)method_setImplementation(present_sel, (fn)present);
+#ifdef IOS_OPEN_GLES_13G37
+    if(!install_ios9_provider(cls, dispose, hdr, unslid)) return 0;
+#else
+    if(!install_ios6_provider(cls, hdr, unslid)) return 0;
     original_dispose = (dispose_method)method_setImplementation(dispose, (fn)dispose_group);
     original_load = (load_method)method_setImplementation(load, (fn)load_group);
+#endif
+    native_surface = (surface_method)method_setImplementation(surface_sel, (fn)attach_surface);
+    original_present = (present_method)method_setImplementation(present_sel, (fn)present);
     install_swap_layer();
     return 1;
 }

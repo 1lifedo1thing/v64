@@ -204,13 +204,22 @@ makes a missing file a 404 (without it Cloudflare Pages answers any path with
 `index.html`, and a wrong image URL would become a disk of HTML). Any static
 host that sends those two headers can serve it.
 
-The deployment includes v86's original signed iPhone graphics adapter from
-`bios/ios-guest`. `make pages` verifies its source and binary hashes and stages
-it at `build/ios-guest/libv86gles.dylib`; the packer also verifies the release
-asset when run directly. Missing or stale graphics assets fail the build.
+The deployment includes v86's original signed iPhone graphics adapters from
+`bios/ios-guest` and the complete installation/restore helper release from
+`bios/ios-install`. `make pages` and the packer verify their source and binary
+hashes, including the separate iOS 9 graphics adapter and installation helpers
+and the iPhone 4s iOS 6 platform helper. Missing or stale assets fail the build.
 Linux CI needs no iOS firmware or macOS toolchain for this step. See
 [the adapter's build instructions](../bios/ios-guest/README.md) when changing
 the guest graphics sources.
+
+The Pages workflow runs `node tools/ios/check-pages.mjs build/pages` before
+uploading, then runs the same check with the deployment URL. It checks the
+importer's dependencies for iPhone 4 + iOS 6, iPhone 4s + iOS 6 and iPhone 4s +
+iOS 9, the runtime files and cross-origin isolation headers. Downloads must
+match the verified release/build bytes; a home page returning 200 cannot mask
+a missing helper or an HTML fallback. To check an existing deployment locally,
+build the matching `build/pages` first, then pass its URL to this command.
 
 The site holds no disk images: the library's machines use the images their
 users give (a file, a URL, a browser disk, the disk service).

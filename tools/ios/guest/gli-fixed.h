@@ -207,7 +207,18 @@ static void install_fixed_functions(driver_word *table)
     F(glGetBufferParameteriv)
     table[N90_glGetFixedv-5]=(driver_word)fixed_get_fixed;
     table[N90_glGetFramebufferAttachmentParameterivOES-5]=(driver_word)fixed_attachment_query;
-    F(glDrawTexfvOES) F(glDrawTexivOES) F(glDrawTexxvOES) F(glDrawTexsvOES)
-    F(glDrawTexfOES) F(glDrawTexiOES) F(glDrawTexxOES) F(glDrawTexsOES)
+    F(glDrawTexsvOES) F(glDrawTexiOES) F(glDrawTexxOES) F(glDrawTexsOES)
+#ifdef N90_glDrawTexfvOES
+    F(glDrawTexfvOES)
+#endif
+#ifdef N90_glDrawTexivOES
+    F(glDrawTexivOES)
+#endif
+#ifdef N90_glDrawTexxvOES
+    F(glDrawTexxvOES)
+#endif
+#ifdef N90_glDrawTexfOES
+    F(glDrawTexfOES)
+#endif
 #undef F
 }

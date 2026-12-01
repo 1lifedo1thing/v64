@@ -1,22 +1,25 @@
 // Samsung SPI v1: independent 16-byte transmit/receive FIFOs. N90 uses
-// SPI1 for touch; SPI2 is the cellular interface and is not instantiated.
+// SPI1 for touch and SPI2 for the full-duplex cellular interface.
 export class AppleSPI
 {
-    constructor(cpu, index, signal, exchange = (byte, first, length) => 0xff, dma = null)
+    constructor(cpu, index, signal, exchange = (byte, first, length) => 0xff, dma = null, base = 0x82000000 + index * 0x100000)
     {
         this.signal = signal;
         this.exchange = exchange;
         this.dma = dma;
-        this.dma_port = 0x82000010 + index * 0x100000;
+        this.dma_port = base + 0x10;
+        this.dma_receive_port = base + 0x20;
         this.dma_pending = null;
         this.dma_done = false;
+        this.dma_received = 0;
         this.pumping = false;
         this.transferred = 0;
         this.regs = new Uint32Array(0x1000 / 4);
         this.tx = [];
         this.rx = [];
         dma?.ports.set(this.dma_port, () => this.shift());
-        cpu.io.register_mmio(0x82000000 + index * 0x100000, 0x1000, {
+        dma?.ports.set(this.dma_receive_port, () => this.shift());
+        cpu.io.register_mmio(base, 0x1000, {
             name: "spi",
             read: offset => this.read(offset),
             write: (offset, width, value) => this.write(offset, Number(value)),
@@ -32,9 +35,7 @@ export class AppleSPI
     {
         if((this.regs[0] & 1) && (this.regs[1] & 0x60))
         {
-            // The N1 firmware upload uses transmit DMA with no receive
-            // clocks requested. Receive DMA is a separate, unmodelled mode.
-            if((this.regs[1] & 0x40) && this.dma && !this.regs[0x34 >>> 2]) this.shift_dma();
+            if((this.regs[1] & 0x40) && this.dma) this.shift_dma();
             else while(this.tx.length && this.rx.length < 16)
                 this.rx.push(this.exchange(this.tx.shift(), this.transferred++ === 0, this.regs[0x4C >>> 2]) & 255);
         }
@@ -44,24 +45,50 @@ export class AppleSPI
     shift_dma()
     {
         if(this.pumping || this.dma_done) return;
-        const length = this.regs[0x4C >>> 2];
+        // SPTDCNT and SPCNT count SPI words. CDMA descriptors count bytes.
+        const word_bytes = 1 << (this.regs[1] >>> 15 & 3);
+        const length = this.regs[0x4C >>> 2] * word_bytes, receive = this.regs[0x34 >>> 2] * word_bytes;
         if(!length || length > 16 * 1024 * 1024) return;
         this.pumping = true;
         try
         {
             const pending = this.dma_pending || (this.dma_pending = [new Uint8Array(length), 0]);
-            const bytes = pending[0].subarray(pending[1]);
-            const left = this.dma.transfer(this.dma_port, bytes, false);
-            if(left === null) return;
-            if(left >= 0)
+            if(pending[1] < length)
             {
-                const used = bytes.length - left;
-                for(let i = 0; i < used; i++) this.exchange(bytes[i], this.transferred++ === 0, length);
+                const bytes = pending[0].subarray(pending[1]);
+                let used = 0;
+                const left = this.dma.transfer(this.dma_port, bytes, false, count => { used += count; });
+                if(left === null) return;
+                if(left < 0) { this.finish_dma(); return; }
+                for(let i = 0; i < used; i++)
+                    bytes[i] = this.exchange(bytes[i], this.transferred++ === 0, length) & 255;
                 pending[1] += used;
+                if(!receive && left === 0) { this.finish_dma(); return; }
             }
-            if(left <= 0) { this.dma_pending = null; this.dma_done = true; }
+            const available = Math.min(receive, pending[1]);
+            if(this.dma_received < available)
+            {
+                const bytes = pending[0].subarray(this.dma_received, available);
+                const left = this.dma.transfer(this.dma_receive_port, bytes, true, count => { this.dma_received += count; });
+                if(left < 0) { this.finish_dma(); return; }
+            }
+            if(pending[1] === length && this.dma_received === Math.min(receive, length)) this.finish_dma();
         }
         finally { this.pumping = false; }
+    }
+
+    finish_dma()
+    {
+        this.dma_pending = null;
+        this.dma_done = true;
+    }
+
+    clear_dma()
+    {
+        this.dma_pending = null;
+        this.dma_done = false;
+        this.dma_received = 0;
+        this.transferred = 0;
     }
 
     read(offset)
@@ -87,15 +114,13 @@ export class AppleSPI
         {
             if(value & 4) this.tx.length = 0;
             if(value & 8) this.rx.length = 0;
-            if(!(value & 1) || value & 12) { this.dma_pending = null; this.dma_done = false; this.transferred = 0; }
+            if(!(value & 1) || value & 12) this.clear_dma();
             this.regs[0] = value & ~12;
         }
         else if(offset === 0x4C)
         {
             this.regs[offset >>> 2] = value;
-            this.dma_pending = null;
-            this.dma_done = false;
-            this.transferred = 0;
+            this.clear_dma();
         }
         else if(offset === 4)
         {
@@ -109,12 +134,13 @@ export class AppleSPI
     reset()
     {
         this.regs.fill(0); this.tx.length = this.rx.length = 0;
-        this.dma_pending = null; this.dma_done = false; this.pumping = false; this.transferred = 0; this.update_irq();
+        this.clear_dma(); this.pumping = false; this.update_irq();
     }
     get_state()
     {
         return [this.regs.slice(), this.tx.slice(), this.rx.slice(),
-            this.dma_pending ? [this.dma_pending[0].slice(), this.dma_pending[1]] : null, this.dma_done, this.transferred];
+            this.dma_pending ? [this.dma_pending[0].slice(), this.dma_pending[1]] : null, this.dma_done, this.transferred,
+            this.dma_received];
     }
     set_state(state)
     {
@@ -122,5 +148,6 @@ export class AppleSPI
         this.dma_pending = state[3] ? [state[3][0].slice(), state[3][1]] : null;
         this.dma_done = !!state[4]; this.pumping = false; this.update_irq();
         this.transferred = state[5] || 0;
+        this.dma_received = state[6] || 0;
     }
 }

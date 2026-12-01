@@ -1,10 +1,14 @@
 // The iPhone firmware never leaves this browser worker or its local disk.
-import { assemble_n90, inspect_n90_ipsw, verify_n90_keys, write_prepared_n90 } from "../ios/assemble.js";
-import { N90_RESTORE } from "../ios/catalog.js";
-import { ipsw_open } from "../ios/ipsw.js";
+import { assemble_n90, verify_restore_keys, write_prepared_n90 } from "../ios/assemble.js";
+import { ios_restore, N90_RESTORE } from "../ios/catalog.js";
+import { assemble_n94 } from "../ios/n94_assemble.js";
+import { inspect_ipsw_restore, ipsw_open } from "../ios/ipsw.js";
+import { ios_media_size, read_ios_media } from "../ios/boot_media.js";
 import { read_nand_boot } from "../ios/nand_boot.js";
-import { open_sparse_nand } from "../ios/sparse_nand.js";
+import { is_sparse_ppn_header, open_sparse_nand, open_sparse_ppn } from "../ios/sparse_nand.js";
 import { reset_install_trust } from "../ios/install_trust.js";
+import { n94_ppn_geometry, ppn_offset } from "../apple/ppn_geometry.js";
+import { ios_import_assets } from "../ios/import_assets.js";
 
 const reader = file => async (at, size) => new Uint8Array(await file.slice(at, at + size).arrayBuffer());
 
@@ -30,8 +34,16 @@ function nand_store(handle)
     } };
 }
 
+async function check_n94_partitions(read)
+{
+    const signatures = await Promise.all([0, 1].flatMap(bus => [0, 1].map(row => read(ppn_offset(bus, 0, row), 4))));
+    const grdn = new TextEncoder().encode("ndrG");
+    if(!signatures.some(bytes => grdn.every((byte, at) => bytes[at] === (byte ^ 255))))
+        throw new Error("The NAND does not contain an N94 partition table");
+}
+
 globalThis.onmessage = async ({ data }) => {
-    let previousStage = "", previous = 0, directory, scratch, nand, cleanup;
+    let previousStage = "", previous = 0, directory, scratch, nand, cleanup, ppn, ppn_cleanup;
     const progress = (stage, done, total) => {
         const percent = Math.min(100, Math.floor(done * 100 / total));
         if(stage !== previousStage || percent !== previous)
@@ -44,23 +56,121 @@ globalThis.onmessage = async ({ data }) => {
     try
     {
         const read = reader(data.file);
+        const profile = data.model === undefined && data.build === undefined ? undefined : ios_restore(data.model, data.build);
+        if((data.model !== undefined || data.build !== undefined) && !profile) throw new Error("Unknown iPhone firmware profile");
         if(data.op === "inspect")
         {
-            await inspect_n90_ipsw(read, data.file.size, progress);
-            globalThis.postMessage({ result: N90_RESTORE });
+            const ipsw = await inspect_ipsw_restore(read, data.file.size, profile, progress);
+            globalThis.postMessage({ result: { model: ipsw.profile.model, build: ipsw.profile.build, components: ipsw.components } });
             return;
         }
         if(data.op === "keys")
         {
             const ipsw = await ipsw_open(read, data.file.size);
-            const failures = await verify_n90_keys(ipsw, data.keys, (name, ok, message) =>
+            const failures = await verify_restore_keys(ipsw, data.keys, profile, (name, ok, message) =>
                 globalThis.postMessage({ check: [name, ok, message] }), progress);
             globalThis.postMessage({ result: failures });
             return;
         }
-        if(!["import", "reset"].includes(data.op) || !/^[A-Za-z0-9_-]+$/.test(data.id)) throw new Error("Invalid iPhone disk request");
+        const import_nand = data.op === "import-n94-nand";
+        const boot_media = data.op === "import-n94-boot-media";
+        if(!(import_nand || boot_media || data.op === "import" || data.op === "reset") || !/^[A-Za-z0-9_-]+$/.test(data.id))
+            throw new Error("Invalid iPhone disk request");
+        const selected = profile || N90_RESTORE;
+        const assets = ios_import_assets(selected);
+        if(data.op === "reset" && selected !== N90_RESTORE) throw new Error("This iPhone does not yet support resetting its data");
+        const ipsw = data.op === "import" ? await inspect_ipsw_restore(read, data.file.size, selected, progress) : null;
         directory = await navigator.storage.getDirectory();
         for(const name of ["v86", "disks"]) directory = await directory.getDirectoryHandle(name, { create: true });
+        if(ipsw && selected.machine === "s5l8940")
+        {
+            if(!/^[A-Za-z0-9_-]+$/.test(data.nand_id) || data.nand_id === data.id)
+                throw new Error("Missing separate iPhone 4s NAND destination");
+            let library = null;
+            if(data.acceleration)
+            {
+                const file = data.library;
+                const response = file ? null : await fetch(new URL(assets.library, globalThis.location.href));
+                if(!file && !response.ok) throw new Error("The iPhone graphics adapter is missing");
+                library = new Uint8Array(await (file || response).arrayBuffer());
+            }
+            const ios9 = selected.build === "13G37";
+            const response = await fetch(new URL(assets.restore, globalThis.location.href));
+            if(!response.ok) throw new Error("The iPhone 4s restore helper is missing. Build with make ios-install-assets.");
+            const helper = new Uint8Array(await response.arrayBuffer());
+            let data_helper = null, platform_helper = null;
+            if(ios9)
+            {
+                const response = await fetch(new URL(assets.data, globalThis.location.href));
+                if(!response.ok) throw Error("The iOS 9 protected Data helper is missing. Build with make ios-install-assets.");
+                data_helper = new Uint8Array(await response.arrayBuffer());
+            }
+            const platform = await fetch(new URL(assets.platform, globalThis.location.href));
+            if(!platform.ok) throw Error("The iPhone 4s virtual platform helper is missing. Build with make ios-install-assets.");
+            platform_helper = new Uint8Array(await platform.arrayBuffer());
+            const components = {};
+            for(const key of ["agent", "bootstrap", "policy"])
+            {
+                const response = await fetch(new URL(assets[key], globalThis.location.href));
+                if(!response.ok) throw new Error("The iPhone installation helper is missing. Build with make ios-install-assets.");
+                components[key] = new Uint8Array(await response.arrayBuffer());
+            }
+            const { V86 } = await import(new URL("libv86.mjs", globalThis.location.href).href);
+            cleanup = data.id + ".img";
+            ppn_cleanup = data.nand_id + ".img";
+            nand = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
+            ppn = await (await directory.getFileHandle(ppn_cleanup, { create: true })).createSyncAccessHandle();
+            await assemble_n94(ipsw, data.keys, disk_store(nand), open_sparse_ppn(ppn, true), library, helper, V86,
+                new URL("v86-arm64.wasm", globalThis.location.href).href, progress, data.cellular === true, selected, data_helper, platform_helper, components);
+            nand.flush(); ppn.flush(); nand.close(); ppn.close();
+            nand = ppn = null;
+            cleanup = ppn_cleanup = null;
+            globalThis.postMessage({ result: true });
+            return;
+        }
+        if(import_nand || boot_media)
+        {
+            const raw_nand = import_nand && n94_ppn_geometry(data.file.size);
+            if(import_nand)
+            {
+                if(selected.machine !== "s5l8940" || !raw_nand && !is_sparse_ppn_header(await read(0, 8)))
+                    throw new Error("Choose a raw or packed N94 PPN NAND image");
+                if(raw_nand) await check_n94_partitions(read);
+            }
+            else
+            {
+                if(selected.machine !== "s5l8940" || data.file.size !== ios_media_size(selected))
+                    throw new Error("Choose prepared N94 boot media for this firmware build");
+                await read_ios_media(read, selected);
+            }
+            cleanup = data.id + ".img";
+            nand = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
+            const target = raw_nand ? open_sparse_ppn(nand, true) : disk_store(nand);
+            const stage = import_nand ? "Copying N94 NAND" : "Copying N94 boot media";
+            for(let at = 0; at < data.file.size;)
+            {
+                const length = Math.min(4 * 1024 * 1024, data.file.size - at);
+                const bytes = await read(at, length);
+                if(bytes.length !== length) throw new Error("Short read from N94 image");
+                if(!raw_nand || new Uint32Array(bytes.buffer).some(word => word !== 0)) target.write(at, bytes);
+                at += length;
+                progress(stage, at, data.file.size);
+            }
+            let size = raw_nand ? target.size : data.file.size;
+            if(import_nand && !raw_nand)
+            {
+                const packed = open_sparse_ppn(nand);
+                if(!packed) throw new Error("Invalid packed N94 NAND image");
+                await check_n94_partitions(packed.read);
+                size = packed.size;
+            }
+            nand.flush();
+            nand.close();
+            nand = null;
+            cleanup = null;
+            globalThis.postMessage({ result: size });
+            return;
+        }
         if(data.op === "reset")
         {
             const name = data.id + ".img";
@@ -80,6 +190,7 @@ globalThis.onmessage = async ({ data }) => {
             await write_prepared_n90(disk_store(scratch).read, nand_store(nand), {
                 kernel: new Uint8Array(files.kernel), tree: new Uint8Array(files.tree),
                 logo: files.logo && new Uint8Array(files.logo), library: files.library && new Uint8Array(files.library),
+                cellular: data.cellular === true,
                 ...(files.install ? (() => { const cleared = reset_install_trust(files.kernel, files.install); return { kernel: cleared.kernel, install: cleared.state }; })() : {}),
             }, progress);
             nand.flush();
@@ -93,15 +204,14 @@ globalThis.onmessage = async ({ data }) => {
             globalThis.postMessage({ result: true });
             return;
         }
-        const ipsw = await inspect_n90_ipsw(read, data.file.size, progress);
         let library = null;
         if(data.acceleration)
         {
             if(data.library) library = new Uint8Array(await data.library.arrayBuffer());
             else
             {
-                const response = await fetch(new URL("ios-guest/libv86gles.dylib", globalThis.location.href));
-                if(!response.ok) throw new Error("The iPhone graphics adapter is missing. Choose a built libv86gles.dylib or turn off graphics acceleration for a diagnostic boot.");
+                const response = await fetch(new URL(assets.library, globalThis.location.href));
+                if(!response.ok) throw new Error("The iPhone graphics adapter is missing from this site.");
                 library = new Uint8Array(await response.arrayBuffer());
             }
         }
@@ -111,13 +221,13 @@ globalThis.onmessage = async ({ data }) => {
         scratch = await (await directory.getFileHandle(cleanup, { create: true })).createSyncAccessHandle();
         nand = await (await directory.getFileHandle(data.id + ".img", { create: true })).createSyncAccessHandle();
         const components = {};
-        for(const [key, name] of [["agent", "v86-app-agent"], ["bootstrap", "libv86appbootstrap.dylib"], ["policy", "libv86install.dylib"]])
+        for(const key of ["agent", "bootstrap", "policy"])
         {
-            const response = await fetch(new URL("ios-install-fixtures/" + name, globalThis.location.href));
+            const response = await fetch(new URL(assets[key], globalThis.location.href));
             if(!response.ok) throw new Error("The iPhone installation helper is missing. Build it with make ios-install-fixtures before importing this firmware.");
             components[key] = new Uint8Array(await response.arrayBuffer());
         }
-        await assemble_n90(ipsw, data.keys, disk_store(scratch), nand_store(nand), library, progress, components);
+        await assemble_n90(ipsw, data.keys, disk_store(scratch), nand_store(nand), library, progress, components, data.cellular === true);
         nand.flush();
         nand.close();
         nand = null;
@@ -128,12 +238,15 @@ globalThis.onmessage = async ({ data }) => {
     }
     catch(error)
     {
+        console.error(error);
         globalThis.postMessage({ error: error?.message || String(error) });
     }
     finally
     {
         nand?.close();
+        ppn?.close();
         scratch?.close();
         if(directory && cleanup) await directory.removeEntry(cleanup).catch(() => {});
+        if(directory && ppn_cleanup) await directory.removeEntry(ppn_cleanup).catch(() => {});
     }
 };

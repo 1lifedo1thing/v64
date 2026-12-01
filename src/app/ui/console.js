@@ -12,7 +12,7 @@
 import { h, replace, confirm, inform, dialog, download, pick_file, ask_text, menu_button, format_size } from "./dom.js";
 import { VMStore } from "../vm_store.js";
 import { read_state, delete_state, write_state, storage_space, state_estimate, machine_digest, hold_machine } from "../vm_state.js";
-import { config_to_options, android_display, uefi_vars_template, TPM_STATE_SIZE } from "../vm_config.js";
+import { config_to_options, ios_cold_config, android_display, uefi_vars_template, TPM_STATE_SIZE } from "../vm_config.js";
 import { import_disk, create_disk, delete_disk, disk_file, disk_id } from "../browser_disks.js";
 import { combination_scancodes, COMBINATIONS } from "../keys.js";
 import { DEFAULT_FORM, DEFAULT_GRAPHICS_ADAPTER, settings_to_options } from "../../browser/vm_options.js";
@@ -21,12 +21,14 @@ import { DEBUG_PAGE, ON_LOCALHOST, page_env, load_graphics_proxy, create_emulato
 import { NIC_LABELS, SOUND_LABELS } from "./panels/devices.js";
 import { USB_PORTS } from "../../machine_options.js";
 import { IOSInstallController } from "../ios_install.js";
+import { import_n94_boot_media, import_n94_nand } from "../ios_import.js";
 import { show_ios_install } from "./ios_install.js";
 import { transfer_paths, show_file_transfer, choose_install_package, SYBORG_TRANSFER_HELP } from "./symbian_transfer.js";
 import { make_transfer_card, transfer_card_packages } from "../../symbian/transfer_card.js";
 import { syborg_controls } from "./syborg_controls.js";
 import { hardware_rows } from "./describe.js";
 import { SYBORG_DEVICE } from "../../symbian/catalog.js";
+import { ios_restore, ios_saved_label } from "../../ios/catalog.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
 /** @typedef {import("../vm_config.js").Image} Image */
@@ -255,6 +257,71 @@ export async function open_console(root, target)
                 return;
             }
             set_title(config.name);
+            if(config.ios?.boot_media?.kind === "browser" && !config.ios.nand)
+            {
+                const vm_id = config.id, name = config.name, selected = config.ios, vm_store = store;
+                const boot_path = config.ios.boot_media.path;
+                const restore_profile = ios_restore(selected.model, selected.build);
+                const note = h("p.note", { role: "status" });
+                const boot_input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".img,.bin" }));
+                const choose = /** @type {HTMLButtonElement} */ (h("button", { type: "button" }, "Choose restored NAND…"));
+                const cancel = /** @type {HTMLButtonElement} */ (h("button", { type: "button", hidden: true }, "Cancel"));
+                choose.onclick = async () => {
+                    choose.disabled = true;
+                    boot_input.disabled = true;
+                    const boot_file = boot_input.files?.[0];
+                    let attached = false, media, boot_media, disk_lock;
+                    try
+                    {
+                        const file = await pick_file(".img,.bin,.packed");
+                        if(!file) return;
+                        disk_lock = await hold_machine(vm_id);
+                        if(!disk_lock) throw new Error("Close this virtual machine in its other tab before attaching NAND");
+                        const current = await vm_store.get(vm_id);
+                        if(current?.ios?.boot_media?.kind !== "browser" || current.ios.nand || current.ios.boot_media.path !== boot_path)
+                            throw new Error("This virtual machine changed. Reload to see its current configuration");
+                        const abort = new AbortController();
+                        cancel.hidden = false;
+                        cancel.onclick = () => abort.abort();
+                        const import_options = { profile: restore_profile, prefs: vm_store, signal: abort.signal,
+                            progress: (/** @type {string} */ stage, /** @type {number} */ percent) => {
+                                note.textContent = stage + " · " + percent + "%";
+                            } };
+                        if(boot_file)
+                        {
+                            note.textContent = "Checking N94 boot media…";
+                            boot_media = await import_n94_boot_media(boot_file, name + " · Boot media", import_options);
+                        }
+                        note.textContent = "Reading N94 NAND…";
+                        media = await import_n94_nand(file, name + " · NAND", import_options);
+                        if(abort.signal.aborted) throw new Error("Cancelled");
+                        await vm_store.update(vm_id, latest => {
+                            if(latest.ios?.boot_media?.kind !== "browser" || latest.ios.nand || latest.ios.boot_media.path !== boot_path)
+                                throw new Error("This virtual machine changed during the NAND import");
+                            return { ...latest, ios: { ...latest.ios, boot_media: boot_media || latest.ios.boot_media, nand: media } };
+                        });
+                        attached = true;
+                        location.reload();
+                    }
+                    catch(error)
+                    {
+                        if(!attached)
+                            await Promise.allSettled([media, boot_media].filter(Boolean).map(image => delete_disk(disk_id(image.path))));
+                        note.textContent = error.message;
+                    }
+                    finally
+                    {
+                        disk_lock?.release();
+                        cancel.hidden = true;
+                        boot_input.disabled = attached;
+                        choose.disabled = attached;
+                    }
+                };
+                replace(layout.notice, h("p", null, ios_saved_label(selected) + " firmware is ready. Attach a restored N94 NAND image for this build."),
+                    h("p", null, h("label", null, "Prepared boot media for this NAND (optional) ", boot_input)),
+                    choose, cancel, note, h("p", null, h("a", { href: location.pathname }, "Back to the library")));
+                return;
+            }
             if(config.symbian && config.machine.type !== SYBORG_DEVICE.id)
             {
                 fail("This Symbian machine is unavailable. Create a Nokia 5800 VM using an RM-356 firmware archive.");
@@ -284,6 +351,11 @@ export async function open_console(root, target)
                     return;
                 }
                 if(resume !== "resume") config = await store.get(config.id);
+            }
+            if(resume !== "resume")
+            {
+                const cold = ios_cold_config(config);
+                if(cold !== config) config = await store.put(cold);
             }
             const files = await resolve_files(config, store, layout.notice);
             // (a UEFI machine's variable store, docs/uefi.md: a browser disk
@@ -319,7 +391,7 @@ export async function open_console(root, target)
                     console.warn("The TPM's state store could not be made (" + e.message + "): the TPM's state stays in memory this time");
                 }
             }
-            if(config.display.proxy || config.ios?.gles_proxy) await load_graphics_proxy();
+            if(config.display.proxy || config.ios?.gles_proxy && !config.ios.boot_media) await load_graphics_proxy();
             if(config.symbian?.webgpu)
             {
                 try { await load_graphics_proxy(); }
@@ -345,6 +417,16 @@ export async function open_console(root, target)
             options = config_to_options(config, Object.assign(page_env(layout.screen_container, config.display.proxy, on_proxy_error),
                 { file: image => files.get(image) }));
             if(android_gpu) options.android.gpu_mode = android_gpu;
+            if(config.ios?.boot_media && options.gles_backdoor)
+            {
+                try { await load_graphics_proxy(); }
+                catch(error)
+                {
+                    if(resume === "resume") throw error;
+                    options.gles_backdoor = false;
+                    layout.notice.append(h("p.note", null, "Use the serial terminal for iPhone boot diagnostics. " + error.message));
+                }
+            }
         }
         else
         {
@@ -513,7 +595,8 @@ function console_ui(layout, emulator, ctx)
     const ios = ctx.config?.ios;
     const symbian = ctx.config?.symbian;
     const syborg = options.machine_type === SYBORG_DEVICE.id;
-    const iphone = options.machine_type === "s5l8930";
+    const n90 = options.machine_type === "s5l8930";
+    const iphone = n90 || options.machine_type === "s5l8940";
     const virt = options.cpu_type === "arm64";
     let written_back = [options.hda, options.hdb, options.fda, options.fdb, options.ios?.nand,
         options.symbian?.nvmemory, options.symbian?.nvmemory2,
@@ -670,7 +753,7 @@ function console_ui(layout, emulator, ctx)
     });
 
     const ipa_installer = ios ? new IOSInstallController(emulator, { graphics: !!options.gles_backdoor,
-        storage_key: ctx.config?.id || location.href }) : null;
+        target: { model: ios.model, build: ios.build }, storage_key: ctx.config?.id || location.href }) : null;
     const phone_ready = () => running && !powered_off;
     const phone_touch = (x, y, down) => emulator.symbian_set_touch(x, y, down);
     const phone_key = (code, down) => emulator.symbian_send_key(code, down);
@@ -777,7 +860,7 @@ function console_ui(layout, emulator, ctx)
     {
         ctx.set_status("Opening iPhone shutdown...");
         emulator.ios_send_button("power", true);
-        try { await new Promise(resolve => window.setTimeout(resolve, 4000)); }
+        try { await new Promise(resolve => window.setTimeout(resolve, ctx.config?.ios?.build === "13G37" ? 5000 : 6500)); }
         finally { emulator.ios_send_button("power", false); }
         if(!powered_off) ctx.set_status("Slide to power off on the iPhone");
     };
@@ -1240,7 +1323,7 @@ function console_ui(layout, emulator, ctx)
             ["Storage (" + storage_bus + ")", storage],
             ["Network", (NIC_LABELS[network_card] || network_card) + (network_card === "none" ? "" :
                 ": " + format_size(stats.net_in) + " received, " + format_size(stats.net_out) + " sent")],
-            ["Sound", iphone ? "CS42L61, PCM output unavailable" : syborg ? "Syborg PCM" :
+            ["Sound", iphone ? (n90 ? "CS42L61, PCM output unavailable" : "PCM output unavailable") : syborg ? "Syborg PCM" :
                 (SOUND_LABELS[sound_card] || sound_card) + (options.disable_speaker ? ", muted" : "")],
             ["Shared folder", stats.fs_file ? format_size(stats.fs_read) + " read, " + format_size(stats.fs_written) + " written, last " + stats.fs_file : "-"],
             ["Display", stats.mode ? stats.mode + ", " + stats.resolution : "-"],
@@ -1398,7 +1481,8 @@ function console_ui(layout, emulator, ctx)
             return button;
         })(),
         h("button#iphone_rotate", { type: "button", onclick: () => orient(/** @type {0 | 90 | 180 | 270} */ ((iphone_angle + 90) % 360)) }, "Rotate"),
-        h("button#iphone_install_ipa", { type: "button", onclick: () => show_ios_install(ipa_installer, ctx.name) }, "Install IPA…"),
+        ipa_installer ? h("button#iphone_install_ipa", { type: "button", onclick: () => show_ios_install(ipa_installer, ctx.name) },
+            "Install IPA…") : null,
     ] : [];
     if(ios)
     {

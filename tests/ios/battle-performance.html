@@ -111,6 +111,10 @@ try {
     const after = await sample();
     normal_clock(after);
     await emulator.stop();clearInterval(input);touch([]);
+    const panelHistory = (await emulator.get_diagnostics(true)).graphics.panel.frame_timestamps;
+    const panelTimes = panelHistory?.filter(at => at >= before.host_time && at <= after.host_time) || [];
+    const intervals = panelTimes.slice(1).map((at, i) => at - panelTimes[i]).sort((a,b) => a - b);
+    const frameTimeP95 = intervals.length ? intervals[Math.ceil(intervals.length * 0.95) - 1] : null;
     const host_after = await (await fetch("/__host_metrics")).json();
     check_disk(host_after);
     const ms = after.host_time - before.host_time, count = frames(after) - frames(before);
@@ -127,6 +131,7 @@ try {
         duration_ms: ms, game_frames: count, game_fps: count * 1000 / ms,
         panel_frames: after.graphics.panel.frames - before.graphics.panel.frames,
         panel_fps: (after.graphics.panel.frames - before.graphics.panel.frames) * 1000 / ms,
+        panel_frame_time_p95_ms: frameTimeP95, panel_frame_time_samples: intervals.length,
         host: { before: host_before, after: host_after }, before, after };
     await artifact("battle-fps.json", JSON.stringify(result, null, 2));
     if(!before.graphics.panel.awake || !after.graphics.panel.awake || screen_states.some(s => !s.awake))

@@ -1,6 +1,9 @@
 // Inspect the published file independently of the builder's offset, page
 // decoding and checksum helpers. No Apple firmware required.
 import { AppleNAND, NAND_BYTES, NAND_DATA, NAND_PAGE, NAND_SLOT } from "../../src/apple/nand.js";
+import { N94_PPN, N94_PPN_LEGACY, PPN_PAGE, PPN_DATA, PPN_SLOT,
+    PPN_NVRAM_FIRST_BLOCK, PPN_NVRAM_FLAGS, ppn_offset } from "../../src/apple/ppn_geometry.js";
+import { ppn_partition_table } from "../../src/ios/ppn_layout.js";
 import { crc32 } from "node:zlib";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -214,3 +217,81 @@ await second;
 assert.equal((await qread())[0], 0);
 assert.equal(queuedCPU.snapshot_io_pending, 0);
 console.log("PASS: verify reads and subsequent programs cannot pass a pending program on their chip");
+
+const ppn_dir = fs.mkdtempSync(path.join(os.tmpdir(), "v86-ppn-"));
+const ppn_image = path.join(ppn_dir, "ppn.img");
+const ppn_row = 0x80523;
+const ppn_page = new Uint8Array(PPN_PAGE).fill(255);
+ppn_page.set([0x12, 0x34, 0x56], 16);
+ppn_page.set([0x67, 0x89], PPN_DATA + 60);
+const ppn_medium = (fd, geometry = N94_PPN, on_read = () => {}) => new AppleNAND({}, {
+    byteLength: geometry.bytes,
+    get(at, length, done) { on_read(at, length); done(read_bytes(fd, at, length)); },
+    set(at, bytes, done) { assert.equal(fs.writeSync(fd, bytes, 0, bytes.length, at), bytes.length); done(); },
+}, geometry);
+function read_bytes(fd, at, length)
+{
+    const bytes = new Uint8Array(length);
+    assert.equal(fs.readSync(fd, bytes, 0, length, at), length);
+    return bytes;
+}
+try
+{
+    let fd = fs.openSync(ppn_image, "wx+");
+    try
+    {
+        fs.ftruncateSync(fd, N94_PPN.bytes);
+        const nand = ppn_medium(fd);
+        const legacy_grdn = ppn_partition_table(), legacy_entry = new DataView(legacy_grdn.buffer);
+        legacy_entry.setUint32(0x424, 8, true);
+        legacy_entry.setUint32(0x42C, 2, true);
+        await new Promise((ok, fail) => nand.program(1, 0, 1, legacy_grdn, ok, fail));
+        const old_nvram_row = 8 << 8, nvram_row = PPN_NVRAM_FIRST_BLOCK << 8;
+        await new Promise((ok, fail) => nand.program(1, 0, old_nvram_row, ppn_page, ok, fail));
+        await new Promise((ok, fail) => nand.program(1, 0, nvram_row, ppn_page, ok, fail));
+        await new Promise((ok, fail) => nand.program(1, 0, ppn_row, ppn_page, ok, fail));
+        await new Promise((ok, fail) => nand.program(1, 0, ppn_row + 256, ppn_page, ok, fail));
+        const slot = read_bytes(fd, ppn_offset(1, 0, ppn_row), PPN_SLOT);
+        assert.deepEqual(slot.subarray(0, PPN_PAGE), ppn_page.map(byte => ~byte));
+    }
+    finally { fs.closeSync(fd); }
+    fd = fs.openSync(ppn_image, "r+");
+    try
+    {
+        const host_reads = [], nand = ppn_medium(fd, N94_PPN, (at, length) => host_reads.push([at, length]));
+        const read_ppn = (bus, row) => new Promise((ok, fail) => nand.read(bus, 0, row, ok, fail));
+        assert.deepEqual(await read_ppn(1, ppn_row), ppn_page);
+        assert.deepEqual(host_reads, [[ppn_offset(1, 0, ppn_row), PPN_SLOT]], "a scattered PPN read fetches only its data and metadata slot");
+        assert.deepEqual(await read_ppn(1, ppn_row), ppn_page);
+        assert.equal(host_reads.length, 1, "a repeated page uses the bounded chip cache");
+        assert.ok((await read_ppn(1, ppn_row + 1)).every(byte => byte === 255));
+        assert.deepEqual(host_reads.at(-1), [ppn_offset(1, 0, ppn_row + 1), PPN_SLOT]);
+        const neighbour = new Uint8Array(PPN_PAGE).fill(255);
+        neighbour[16] = 0xA4; neighbour[PPN_DATA + 60] = 0x35;
+        await new Promise((ok, fail) => nand.program(1, 0, ppn_row + 1, neighbour, ok, fail));
+        assert.deepEqual(await read_ppn(1, ppn_row + 1), neighbour, "program invalidates a cached erased PPN page, including metadata");
+        assert.deepEqual(await read_ppn(1, ppn_row), ppn_page, "program preserves the adjacent physical page");
+        const legacy_nand = ppn_medium(fd, N94_PPN_LEGACY);
+        const old_table = await new Promise((ok, fail) => legacy_nand.read(1, 0, 1, ok, fail));
+        assert.equal(new DataView(old_table.buffer).getUint32(0x424, true), 8);
+        const table = new DataView((await read_ppn(1, 1)).buffer);
+        assert.equal(table.getUint32(0x424, true), PPN_NVRAM_FIRST_BLOCK);
+        assert.equal(table.getUint32(0x42C, true), PPN_NVRAM_FLAGS);
+        const nvram_row = PPN_NVRAM_FIRST_BLOCK << 8;
+        assert.deepEqual(await read_ppn(1, nvram_row), ppn_page);
+        assert.ok((await read_ppn(0, nvram_row)).every(byte => byte === 255));
+        await new Promise((ok, fail) => nand.erase(1, 0, nvram_row, ok, fail));
+        assert.ok((await read_ppn(1, nvram_row)).every(byte => byte === 255));
+        assert.deepEqual(await read_ppn(1, 8 << 8), ppn_page);
+        assert.deepEqual(await read_ppn(1, ppn_row | 0x800000), ppn_page);
+        assert.ok((await read_ppn(0, ppn_row)).every(byte => byte === 255));
+        await new Promise((ok, fail) => nand.erase(1, 0, ppn_row, ok, fail));
+        assert.ok((await read_ppn(1, ppn_row)).every(byte => byte === 255));
+        assert.ok((await read_ppn(1, ppn_row + 1)).every(byte => byte === 255));
+        assert.deepEqual(await read_ppn(1, ppn_row + 256), ppn_page);
+        await assert.rejects(read_ppn(1, 0x900000), /outside medium/);
+    }
+    finally { fs.closeSync(fd); }
+}
+finally { fs.rmSync(ppn_dir, { recursive: true, force: true }); }
+console.log("PASS: two-bus PPN pages survive reopening, including metadata, SLC addressing and isolated erase");

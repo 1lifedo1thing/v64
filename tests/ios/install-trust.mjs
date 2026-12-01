@@ -27,6 +27,18 @@ test("application trust rejects unsupported states, duplicates and capacity over
     const s = state(); s.system_hashes = Array.from({ length: N90_TRUST_CAPACITY }, (_, i) => hash(i + 10));
     assert.throws(() => install_hashes(s), /capacity/);
 });
+test("N94 installation state requires an explicit model and enforces the selected kernel capacity", () => {
+    assert.throws(() => validate_install_state({ ...state(), build: "13G37" }), /unsupported/);
+    const ios9 = { ...state(), model: "iPhone4,1", build: "13G37" };
+    assert.equal(validate_install_state(ios9), ios9);
+    const ios6 = { ...state(), model: "iPhone4,1" };
+    assert.equal(validate_install_state(ios6), ios6);
+    ios9.system_hashes = Array.from({ length: 179 }, (_, i) => hash(i + 10));
+    assert.throws(() => install_hashes(ios9), /capacity/);
+    ios6.system_hashes = ios9.system_hashes;
+    assert.equal(install_hashes(ios6).length, 181);
+    assert.throws(() => validate_install_state({ ...state(), model: "iPhone5,2" }), /unsupported/);
+});
 
 test("local 10B329 kernel: reversible trust, immutable Buffer input, atomic boot banks and reset", {
     skip: !process.env.IPHONE4_TRUST_KERNEL,

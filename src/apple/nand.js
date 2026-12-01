@@ -5,11 +5,13 @@ import { restore_disk_state } from "../disk_writeback.js";
 import { BlockBackend } from "../block_backend.js";
 import { begin_state_io } from "../state_io.js";
 import { dt_find, dt_property, dt_set } from "./devicetree.js";
+import { N94_PPN, ppn_offset, ppn_upgrade_nvram_partition } from "./ppn_geometry.js";
 import { NAND_DATA, NAND_SPARE, NAND_PAGE, NAND_SLOT, NAND_BLOCK_PAGES, NAND_BLOCKS, NAND_BYTES,
     NAND_NVRAM_ENTRY, NAND_PARTITION_BLOCK_MAPPED, nand_offset } from "./nand_geometry.js";
 export { NAND_DATA, NAND_SPARE, NAND_PAGE, NAND_SLOT, NAND_BLOCK_PAGES, NAND_BLOCKS, NAND_ROWS, NAND_BYTES, nand_offset } from "./nand_geometry.js";
 
-const READ_SPAN = 16 * NAND_SLOT;
+const N90_NAND = { data: NAND_DATA, page: NAND_PAGE, slot: NAND_SLOT, block_pages: NAND_BLOCK_PAGES,
+    buses: 2, chip_selects: 2, bytes: NAND_BYTES, offset: nand_offset };
 
 function all_zero(bytes)
 {
@@ -56,14 +58,16 @@ export function configure_nand_tree(tree)
 
 export class AppleNAND
 {
-    constructor(cpu, buffer)
+    constructor(cpu, buffer, geometry = N90_NAND)
     {
-        if(buffer.byteLength !== NAND_BYTES) throw new Error("N90 NAND image size must be " + NAND_BYTES);
+        if(buffer.byteLength !== geometry.bytes) throw new Error("Raw NAND image size must be " + geometry.bytes);
         this.buffer = buffer;
         this.cpu = cpu;
+        this.geometry = geometry;
         this.backend = new BlockBackend(cpu, buffer);
-        this.read_cache = new Array(4).fill(null);
-        this.queues = Array.from({ length: 4 }, () => []);
+        const chips = geometry.buses * geometry.chip_selects;
+        this.read_cache = new Array(chips).fill(null);
+        this.queues = Array.from({ length: chips }, () => []);
         // Session counters for guest page transfers, excluding OOB, host prefetch and erase.
         this.bytes_read = 0;
         this.bytes_written = 0;
@@ -92,21 +96,25 @@ export class AppleNAND
 
     read(bus, ce, row, done, fail)
     {
-        const offset = nand_offset(bus, ce, row);
+        const offset = this.geometry.offset(bus, ce, row);
         if(offset < 0) { fail(new Error("NAND page outside medium")); return; }
-        const chip = bus * 2 + ce;
+        const chip = bus * this.geometry.chip_selects + ce;
         if(this.queues[chip].length) this.enqueue(chip, (ok, err) => this.read_page(chip, offset, ok, err), done, fail);
         else this.read_page(chip, offset, done, fail);
     }
 
     read_page(chip, offset, done, fail)
     {
-        const start = offset - offset % READ_SPAN, at = offset - start;
+        // N94's FTL scatters 16 KiB pages: a 16-page range was almost always
+        // discarded before reuse. Keep one requested page per PPN chip;
+        // the sequential N90 stream still benefits from its bounded read-ahead.
+        const { slot, data } = this.geometry, span = (data === N94_PPN.data ? 1 : 16) * slot;
+        const start = offset - offset % span, at = offset - start;
         const deliver = bytes => {
-            if(bytes.length < NAND_SLOT) { fail(new Error("short NAND page")); return; }
-            const page = new Uint8Array(NAND_PAGE);
+            if(bytes.length < slot) { fail(new Error("short NAND page")); return; }
+            const page = new Uint8Array(this.geometry.page);
             for(let i = 0; i < page.length; i++) page[i] = ~bytes[i];
-            if(offset <= NAND_SLOT)
+            if(this.geometry === N90_NAND && offset <= slot)
             {
                 // Earlier v86 images described these two NVRAM blocks as
                 // boot pages. Supply the block geometry to IOFlashNVRAM
@@ -122,22 +130,25 @@ export class AppleNAND
                     table.setUint32(entry + 12, NAND_PARTITION_BLOCK_MAPPED, true);
                 }
             }
-            this.bytes_read += NAND_DATA;
+            if(this.geometry === N94_PPN && offset <= ppn_offset(chip, 0, 1) && offset >= ppn_offset(chip, 0, 0))
+            {
+                ppn_upgrade_nvram_partition(page);
+            }
+            this.bytes_read += data;
             done(page);
         };
-        // A native scattered read streams adjacent rows from all four
-        // chips. Keep just one raw range per chip, outside the snapshot.
+        // Keep just one raw range per chip, outside the snapshot.
         const hit = this.read_cache[chip];
-        if(hit?.start === start && hit.bytes && at + NAND_SLOT <= hit.bytes.length)
+        if(hit?.start === start && hit.bytes && at + slot <= hit.bytes.length)
         {
             deliver(hit.bytes.subarray(at));
             return;
         }
         const entry = { start, bytes: null };
         this.read_cache[chip] = entry;
-        const exact = () => this.backend.read(offset, NAND_SLOT, deliver, fail);
-        this.backend.read_ahead(start, READ_SPAN, bytes => {
-            if(at + NAND_SLOT > bytes.length) { exact(); return; }
+        const exact = () => this.backend.read(offset, slot, deliver, fail);
+        this.backend.read_ahead(start, span, bytes => {
+            if(at + slot > bytes.length) { exact(); return; }
             entry.bytes = new Uint8Array(bytes);
             deliver(entry.bytes.subarray(at));
         }, exact);
@@ -145,7 +156,7 @@ export class AppleNAND
 
     write(bus, ce, offset, bytes, done, fail)
     {
-        const chip = bus * 2 + ce;
+        const chip = bus * this.geometry.chip_selects + ce;
         this.read_cache[chip] = null;
         this.backend.write(offset, bytes, () => {
             // An overlapping read may have populated a range during the write.
@@ -156,16 +167,17 @@ export class AppleNAND
 
     program(bus, ce, row, page, done, fail)
     {
-        const offset = nand_offset(bus, ce, row);
-        if(offset < 0 || page.length !== NAND_PAGE) { fail(new Error("invalid NAND program")); return; }
+        const { offset: locate, slot, data, chip_selects } = this.geometry;
+        const offset = locate(bus, ce, row);
+        if(offset < 0 || page.length !== this.geometry.page) { fail(new Error("invalid NAND program")); return; }
         // Physical programming only clears bits. The file stores their
         // complement, so reprogramming an existing page ORs its slot.
-        this.enqueue(bus * 2 + ce, (ok, err) => this.backend.read(offset, NAND_SLOT, old => {
-            if(old.length !== NAND_SLOT) { err(new Error("short NAND page")); return; }
-            const slot = new Uint8Array(old);
-            for(let i = 0; i < page.length; i++) slot[i] |= ~page[i];
-            this.write(bus, ce, offset, slot, () => {
-                this.bytes_written += NAND_DATA;
+        this.enqueue(bus * chip_selects + ce, (ok, err) => this.backend.read(offset, slot, old => {
+            if(old.length !== slot) { err(new Error("short NAND page")); return; }
+            const bytes = new Uint8Array(old);
+            for(let i = 0; i < page.length; i++) bytes[i] |= ~page[i];
+            this.write(bus, ce, offset, bytes, () => {
+                this.bytes_written += data;
                 ok();
             }, err);
         }, err), done, fail);
@@ -173,17 +185,18 @@ export class AppleNAND
 
     erase(bus, ce, row, done, fail)
     {
-        const offset = nand_offset(bus, ce, row - row % NAND_BLOCK_PAGES);
+        const { offset: locate, slot, block_pages, chip_selects } = this.geometry;
+        const offset = locate(bus, ce, row - row % block_pages);
         if(!Number.isInteger(row) || row < 0 || offset < 0) { fail(new Error("invalid NAND erase")); return; }
-        const length = NAND_BLOCK_PAGES * NAND_SLOT;
-        this.enqueue(bus * 2 + ce, (ok, err) => this.backend.read(offset, length, bytes => {
+        const length = block_pages * slot, chip = bus * chip_selects + ce;
+        this.enqueue(chip, (ok, err) => this.backend.read(offset, length, bytes => {
             if(bytes.length !== length) { err(new Error("short NAND block")); return; }
             // Sparse holes already contain complemented erased flash. Native
             // recovery may erase thousands of free blocks: don't materialize
             // gigabytes of identical zeroes in the disk overlay.
             if(all_zero(bytes))
             {
-                this.read_cache[bus * 2 + ce] = null;
+                this.read_cache[chip] = null;
                 ok();
             }
             else this.write(bus, ce, offset, new Uint8Array(length), ok, err);

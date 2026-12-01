@@ -15,6 +15,10 @@ export function scalar_commands(wrappers, api = "gles2")
     special.add("glDeleteShader");
     special.add("glCurrentPaletteMatrixOES");
     special.add("glLoadPaletteFromModelViewMatrixOES");
+    // 13G37 routes the ES 3 core VAO names to the ES 2 extension slots.
+    for(const name of ["glBindVertexArray", "glGenVertexArrays", "glDeleteVertexArrays", "glIsVertexArray"])
+        if(wrappers.has(name + "OES") && wrappers.has(name) &&
+            dispatch_slot(wrappers.get(name)) === dispatch_slot(wrappers.get(name + "OES"))) special.add(name);
     if(api === "gles1") for(const [name] of GLES_APIS.gles2.commands) special.add(name);
     const shared = new Set(api === "gles1" ? GLES_APIS.gles2.commands.filter(([name]) => wrappers.has(name))
         .map(([name]) => dispatch_slot(wrappers.get(name))) : []);

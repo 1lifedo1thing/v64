@@ -56,8 +56,11 @@ try{
    const command=commands[cursor++];log("Command "+cursor+": "+JSON.stringify(command));
    if(command.op==="capture")await capture(command.name);
    else if(command.op==="network-ready"){
-    await until(async()=> (await emulator.get_diagnostics()).ios_network?.phase==="ready","native IP tunnel",600000);
-    log("Native IP tunnel ready");await artifact("network.json",JSON.stringify((await emulator.get_diagnostics()).ios_network,null,2));
+    const cellular=await until(async()=>{
+     const status=(await emulator.get_diagnostics()).ios_cellular;
+     return status?.configured && status.mode === 0 && status;
+    },"native 3G radio",600000);
+    log("Native 3G radio online");await artifact("network.json",JSON.stringify(cellular,null,2));
    }
    else if(command.op==="button"){
     for(let i=0;i<(command.count||1);i++){emulator.ios_send_button(command.button,true);emulator.ios_send_button(command.button,false);}

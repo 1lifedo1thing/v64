@@ -20,8 +20,9 @@
 // encoder's glFinishRoundTrip), a sync wait, a read; and when it grows past
 // FLUSH_BYTES. The calls that need only order are answered once their batch
 // is sent; when more than MAX_IN_FLIGHT batches have not run, the frame's
-// and glFinish's answers wait for the oldest (backpressure). Only reads
-// (glReadPixels, rcReadColorBuffer) wait for the page's data. Without a
+// and glFinish's answers wait for the oldest (backpressure). Reads
+// (glReadPixels, rcReadColorBuffer) wait for the page's data; the native
+// v86Finish also waits for its batch's actual GPU completion. Without a
 // renderer (or one lost), batches go nowhere and reads give zeros.
 //
 // A snapshot (E5) keeps renderControl's objects, the shadow state and
@@ -37,6 +38,8 @@ import { pack_program } from "./glsl_program.js";
 import { GLESStream } from "./gles_stream.js";
 import { RenderControl } from "./render_control.js";
 import { CONFIGS } from "./gles_caps.js";
+import { IOSURFACE_READ_FLIP, IOSURFACE_READ_RGBA } from "./gles_batch.js";
+import { GL } from "./gles_formats.js";
 import { GLESShadow, SHADOW_CLASSES } from "./gles_shadow.js";
 import { pack, shadow_skip, unpack } from "./gles_snapshot.js";
 import { GLES, GLES_MAGIC, GXWriter, READBACK_HEADER_BYTES, RESPONSE_OK } from "../graphics_adapters/renderer_protocol.js";
@@ -278,6 +281,17 @@ GLESHost.prototype.gl_call = function(conn, command, args, bytes)
 /** renderControl's call, and what the page or the guest waits on */
 GLESHost.prototype.rc_call = function(conn, command, args)
 {
+    if(command.name === "v86Finish")
+    {
+        // The preceding native glFinish records a GPU fence. A renderer's
+        // done message follows its queued work and readbacks, including that
+        // fence; waiting for only backpressure would permit surface reuse early.
+        this.flush();
+        if(this.lost) return 0;
+        const seq = this.submitted;
+        if(this.completed >= seq) return 1;
+        return new Promise(resolve => this.completions.push({ seq, run: () => resolve(this.lost ? 0 : 1) }));
+    }
     if(command.name === "v86ElementIndexMax")
     {
         const [count, type, offset, maximum] = args, c = this.shadow.context(conn.context);
@@ -303,7 +317,8 @@ GLESHost.prototype.rc_call = function(conn, command, args)
             y > cb.height || rows > cb.height - y || pixels.size !== cb.width * rows * 4) return 0;
         const request = this.request(pixels, true);
         const started = performance.now();
-        this.record(GLES.IOSURFACE_READ, [handle, y, rows, flip, request.id]);
+        const flags = (flip ? IOSURFACE_READ_FLIP : 0) | (cb.iosurface_format === GL.RGBA ? IOSURFACE_READ_RGBA : 0);
+        this.record(GLES.IOSURFACE_READ, [handle, y, rows, flags, request.id]);
         this.flush();
         return request.done.then(ok => {
             let meter = this.iosurface_reads.get(cb);

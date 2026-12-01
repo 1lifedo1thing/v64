@@ -1,13 +1,13 @@
-// AppleARM7M programs a physical DRAM base and length, then starts the
-// bundled IOP firmware at its local address zero. Both processors see
-// the same RAM, with separate register banks and interrupt controllers.
+// The Apple IOP starts the bundled firmware at local address zero using
+// the DRAM window programmed by the application processor.
 import { AppleVIC } from "./vic.js";
 
 export class AppleIOP
 {
-    constructor(cpu)
+    constructor(cpu, a5 = false)
     {
         this.cpu = cpu;
+        this.a5 = a5;
         this.in_slice = false;
         this.polling = null;
         this.core = cpu.wm.exports;
@@ -16,13 +16,9 @@ export class AppleIOP
         this.fiq = false;
         this.pending_reset = false;
         this.running = false;
-        this.vic = new AppleVIC(cpu, 0xBF300000, (irq, fiq) => {
-            const wake = irq && !this.irq || fiq && !this.fiq;
-            this.irq = irq; this.fiq = fiq;
-            if(wake) cpu.stop_idling?.();
-        });
-        cpu.io.register_mmio(0x86300000, 0x1000, {
-            name: "arm7m",
+        this.vic = a5 ? null : new AppleVIC(cpu, 0xBF300000, (irq, fiq) => this.set_interrupts(irq, fiq));
+        cpu.io.register_mmio(a5 ? 0x3F300000 : 0x86300000, 0x1000, {
+            name: a5 ? "a5-iop" : "arm7m",
             read: offset => this.regs[offset >>> 2],
             write: (offset, width, value) => this.write(offset, Number(value)),
         });
@@ -32,18 +28,25 @@ export class AppleIOP
     reset()
     {
         this.regs.fill(0);
-        this.regs[0x100 >>> 2] = 2;
+        if(!this.a5) this.regs[0x100 >>> 2] = 2;
+        this.irq = this.fiq = false;
         this.running = false;
         this.pending_reset = false;
         this.in_slice = false;
         this.polling = null;
-        this.vic.reset();
+        this.vic?.reset();
         this.core["a32_iop_remap"](0, 0);
     }
 
     write(offset, value)
     {
-        if(offset === 0x100)
+        if(this.a5 && offset === 0)
+        {
+            this.running = !!(value & 1) && this.remap(true);
+            this.pending_reset = this.running;
+            if(!this.running) this.remap(false);
+        }
+        if(!this.a5 && offset === 0x100)
         {
             if(value & 0x10) { this.running = false; value = 2; }
             else if(value & 1)
@@ -55,6 +58,24 @@ export class AppleIOP
             }
         }
         this.regs[offset >>> 2] = value;
+    }
+
+    remap(running)
+    {
+        // The A5 control and firmware base registers are at +0 and +4.
+        // Its window control at +0x34 includes the low-page address mask.
+        const base = this.regs[this.a5 ? 1 : 0x110 >>> 2];
+        const size = this.a5 ? ((this.regs[0x34 >>> 2] & 0x1FF) + 1) * 4096 : this.regs[0x114 >>> 2];
+        return this.core["a32_iop_remap"](base, running ? size : 0);
+    }
+
+    set_interrupts(irq, fiq)
+    {
+        const wake = irq && !this.irq || fiq && !this.fiq;
+        this.irq = irq;
+        this.fiq = fiq;
+        this.core["a32_set_iop_interrupt_lines"]?.(irq, fiq);
+        if(wake) this.cpu.stop_idling?.();
     }
 
     // The NAND firmware polls the sequencer with interrupts masked. While
@@ -93,7 +114,7 @@ export class AppleIOP
             try { registers = this.cpu.save_core_state(); }
             finally { this.core["a32_iop_select"](false); }
         }
-        return [this.regs.slice(), this.running, this.pending_reset, this.vic.get_state(), registers];
+        return [this.regs.slice(), this.running, this.pending_reset, this.vic?.get_state() ?? null, registers];
     }
 
     wake_pending()
@@ -108,9 +129,8 @@ export class AppleIOP
         this.regs.set(state[0]);
         this.running = state[1];
         this.pending_reset = state[2];
-        this.vic.set_state(state[3]);
-        if(!this.core["a32_iop_remap"](this.regs[0x110 >>> 2], this.running ? this.regs[0x114 >>> 2] : 0))
-            throw new Error("invalid ARM7M window in snapshot");
+        this.vic?.set_state(state[3]);
+        if(!this.remap(this.running)) throw new Error("invalid IOP window in snapshot");
         if(state[4])
         {
             this.core["a32_iop_select"](true);

@@ -6,6 +6,9 @@
 // tree, Mach-O, XML plists.
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -17,9 +20,15 @@ import { VFDecrypt, vfdecrypt_stream, encrcdsa_header } from "../../src/ios/vfde
 import { udif_trailer, udif_partitions, udif_partition_stream, CHUNK } from "../../src/ios/udif.js";
 import { plist_parse } from "../../src/ios/plist.js";
 import { HFSPlus } from "../../src/ios/hfsplus.js";
-import { keys_parse, check_payload } from "../../src/ios/ipsw.js";
+import { keys_parse, check_payload, ipsw_open, select_ipsw_restore } from "../../src/ios/ipsw.js";
+import { N90_RESTORE, N94_IOS6_RESTORE, N94_IOS9_RESTORE } from "../../src/ios/catalog.js";
+import { prepare_ios_boot_media } from "../../src/ios/assemble.js";
+import { write_ios_media_header, read_ios_media, SYSTEM_OFFSET } from "../../src/ios/boot_media.js";
+import { make_zip } from "../android/fixtures.mjs";
 import { dt_parse, dt_serialize, dt_find, dt_property, dt_strings, dt_cells, dt_set } from "../../src/apple/devicetree.js";
 import { macho_parse, macho_symbols, macho_offset } from "../../src/apple/macho.js";
+import { PPN_DATA } from "../../src/apple/ppn_geometry.js";
+import { n94_restore_source } from "./n94-restore.mjs";
 
 let seed = 12345;
 const random_bytes = n => Uint8Array.from({ length: n }, () => (seed = seed * 1103515245 + 12345 >>> 0) >>> 24);
@@ -317,7 +326,7 @@ function hfsx(contents)
     const data_at = { "a.txt": 5, "b.txt": 6, link: 0, inode: 7 };
     const frag = Array.from({ length: 10 }, (_, i) => [8 + i * 2, 1]);
     const records = [
-        [catalog_key(1, "Volume"), folder(2, 6)],
+        [catalog_key(1, "Volume"), folder(2, 7)],
         [catalog_key(2, ""), thread(3, 1, "Volume")],
         [catalog_key(2, "\0\0\0\0HFS+ Private Data"), folder(18, 1)],
         [catalog_key(2, "a.txt"), file(16, contents.a.length, [[data_at["a.txt"], 1]])],
@@ -325,11 +334,15 @@ function hfsx(contents)
         [catalog_key(2, "dir"), folder(17, 1)],
         [catalog_key(2, "frag.bin"), file(22, 10 * B, frag)],
         [catalog_key(2, "link"), file(23, 0, [], 0, "hlnk", "hfs+", 20)],
+        [catalog_key(2, "private"), folder(24, 1)],
         [catalog_key(16, ""), thread(4, 2, "a.txt")],
         [catalog_key(17, ""), thread(3, 2, "dir")],
         [catalog_key(17, "b.txt"), file(19, contents.b.length, [[data_at["b.txt"], 1]])],
         [catalog_key(18, ""), thread(3, 2, "\0\0\0\0HFS+ Private Data")],
         [catalog_key(18, "iNode20"), file(20, contents.inode.length, [[data_at.inode, 1]])],
+        [catalog_key(24, ""), thread(3, 2, "private")],
+        [catalog_key(24, "var"), folder(25, 0)],
+        [catalog_key(25, ""), thread(3, 24, "var")],
     ];
     const node = (kind, height, recs, next = 0) =>
     {
@@ -400,6 +413,42 @@ function hfsx(contents)
     return image;
 }
 
+test("N94 native restore includes zero-filled system blocks", async () =>
+{
+    const system = hfsx({ a: ascii("a"), b: ascii("b"), c: ascii("c"), inode: ascii("inode") });
+    const directory = fs.mkdtempSync(join(tmpdir(), "v86-n94-restore-"));
+    const media = join(directory, "boot.img");
+    const profile = { ...N94_IOS6_RESTORE, system_bytes: system.length };
+    let source;
+    try
+    {
+        const fd = fs.openSync(media, "wx");
+        try { fs.writeSync(fd, system, 0, system.length, SYSTEM_OFFSET); }
+        finally { fs.closeSync(fd); }
+        source = n94_restore_source(media, profile, "volumes");
+        const geometry = new DataView(new ArrayBuffer(12));
+        geometry.setUint32(0, 4096, true);
+        geometry.setBigUint64(4, 4096n, true);
+        source.write(new Uint8Array(geometry.buffer));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.ok(source.available());
+        assert.ok(system.subarray(8 * PPN_DATA).every(byte => byte === 0), "the fixture ends in zero blocks");
+        for(let at = 0; at < system.length; at += PPN_DATA)
+        {
+            const header = source.read(12);
+            const range = new DataView(header.buffer, header.byteOffset, header.byteLength);
+            assert.equal(range.getBigUint64(0, true), BigInt(PPN_DATA + at));
+            assert.equal(range.getUint32(8, true), PPN_DATA);
+            assert.deepEqual(source.read(PPN_DATA), system.subarray(at, at + PPN_DATA));
+        }
+    }
+    finally
+    {
+        source?.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});
+
 test("HFS+: descent by parent ID, lookup, extents overflow, hard links, decmpfs", async () =>
 {
     const contents = { a: ascii("contents of a\n"), b: ascii("b in a directory\n"), c: ascii("compressed! ".repeat(100)), inode: ascii("the linked file\n") };
@@ -407,7 +456,7 @@ test("HFS+: descent by parent ID, lookup, extents overflow, hard links, decmpfs"
     const volume = await new HFSPlus((offset, length) => image.subarray(offset, offset + length)).open();
     assert.equal(volume.case_sensitive, true);
     const root = await volume.list(2);
-    assert.deepEqual(root.map(e => e.name), ["\0\0\0\0HFS+ Private Data", "a.txt", "c.txt", "dir", "frag.bin", "link"]);
+    assert.deepEqual(root.map(e => e.name), ["\0\0\0\0HFS+ Private Data", "a.txt", "c.txt", "dir", "frag.bin", "link", "private"]);
     assert.deepEqual(await volume.contents(await volume.lookup("/a.txt")), contents.a);
     assert.deepEqual(await volume.contents(await volume.lookup("/dir/b.txt")), contents.b);
     assert.equal(await volume.lookup("/A.TXT"), null);
@@ -498,6 +547,29 @@ test("key files: format, hex lengths, the root filesystem's 36-byte key", () =>
     assert.throws(() => keys_parse({ ...good, images: { Kernelcache: { file: "x", iv: "00", key: "11".repeat(32) } } }), /IV/);
 });
 
+test("bundled public keys select the exact device and build without changing explicit overrides", () =>
+{
+    for(const profile of [N90_RESTORE, N94_IOS6_RESTORE, N94_IOS9_RESTORE])
+    {
+        const keys = keys_parse(undefined, profile);
+        assert.equal(keys.device, profile.model);
+        assert.equal(keys.build, profile.build);
+        assert.deepEqual(Object.keys(keys.images).sort(), ["AppleLogo", "DeviceTree", "Kernelcache", "RestoreRamdisk", "RootFileSystem"]);
+        assert.equal(keys.images.DeviceTree.file, `DeviceTree.${profile.board}.img3`);
+        const original = keys.images.RootFileSystem.key;
+        keys.images.RootFileSystem.key = "00".repeat(36);
+        assert.equal(keys_parse(null, profile).images.RootFileSystem.key, original);
+        assert.throws(() => keys_parse("", profile), /not valid JSON/);
+        assert.throws(() => keys_parse({}, profile), /v86-ios-keys/);
+    }
+    assert.notEqual(keys_parse(null, N90_RESTORE).images.RootFileSystem.key,
+        keys_parse(null, N94_IOS6_RESTORE).images.RootFileSystem.key);
+    assert.notEqual(keys_parse(null, N94_IOS6_RESTORE).images.RootFileSystem.key,
+        keys_parse(null, N94_IOS9_RESTORE).images.RootFileSystem.key);
+    assert.throws(() => keys_parse(null, { model: "iPhone4,1", build: "unknown" }), /No bundled firmware keys/);
+    assert.throws(() => keys_parse(null), /v86-ios-keys/);
+});
+
 test("iPhone 4 keys from The Apple Wiki: row names, IVs and build", () =>
 {
     const file = (filename, key, iv = []) => ({ filename: [filename], key: [key], iv });
@@ -516,6 +588,57 @@ test("iPhone 4 keys from The Apple Wiki: row names, IVs and build", () =>
     });
     assert.throws(() => keys_parse({ [page.replace("iPhone3,1", "iPhone3,3") + "rootfs"]: source[page + "rootfs"] }), /iPhone3,1/);
     assert.throws(() => keys_parse("<html>"), /not valid JSON/);
+});
+
+test("N94 selection uses the erase identity for its own board and checks the decrypted tree before writing", async () =>
+{
+    const profile = N94_IOS6_RESTORE;
+    const identity = (board, behavior, tree) => `<dict><key>Info</key><dict><key>DeviceClass</key><string>${board}</string>` +
+        `<key>RestoreBehavior</key><string>${behavior}</string></dict><key>Manifest</key><dict>` +
+        Object.entries({ KernelCache: "kernel", DeviceTree: tree, RestoreRamDisk: "restore.dmg", OS: "system.dmg" }).map(([key, member]) =>
+            `<key>${key}</key><dict><key>Info</key><dict><key>Path</key><string>${member}</string></dict></dict>`).join("") + "</dict></dict>";
+    const version = `<key>ProductVersion</key><string>${profile.version}</string><key>ProductBuildVersion</key><string>${profile.build}</string>` +
+        "<key>SupportedProductTypes</key><array><string>iPhone4,1</string></array>";
+    const plist = input => ascii(`<plist><dict>${version}${input}</dict></plist>`);
+    const wrong_tree = dt_serialize({ properties: [{ name: "compatible", value: ascii("N90AP\0iPhone3,1\0AppleARM\0"), placeholder: false }], children: [] });
+    const zip = make_zip([
+        { name: "BuildManifest.plist", data: plist("<key>BuildIdentities</key><array>" + identity("n90ap", "Erase", "tree-n90") +
+            identity("n94ap", "Update", "tree-update") + identity("n94ap", "Erase", "tree-n94") + "</array>") },
+        { name: "Restore.plist", data: plist("<key>DeviceMap</key><array><dict><key>BoardConfig</key><string>n94ap</string></dict></array>") },
+        { name: "tree-n94", data: img3_build("dtre", [{ magic: "DATA", data: wrong_tree }]) },
+        ...["kernel", "restore.dmg", "system.dmg"].map(name => ({ name, data: ascii("invalid component") })),
+    ]);
+    const ipsw = await ipsw_open((offset, length) => zip.subarray(offset, offset + length), zip.length);
+    const { components } = select_ipsw_restore(ipsw, profile);
+    assert.equal(components.DeviceTree, "tree-n94");
+    assert.throws(() => select_ipsw_restore(ipsw, N90_RESTORE), /not for iPhone 4 \(GSM\)/);
+    const image = file => ({ file, iv: "00".repeat(16), key: "11".repeat(32) });
+    const key_source = { format: "v86-ios-keys", version: 1, device: profile.model, build: profile.build,
+        images: { Kernelcache: image("kernel"), DeviceTree: image("tree-n94"), RestoreRamdisk: image("restore.dmg"),
+            RootFileSystem: { file: "system.dmg", key: "11".repeat(36) } } };
+    await assert.rejects(prepare_ios_boot_media(ipsw, key_source, profile), /expected board n94ap, found N90AP/);
+    assert.throws(() => keys_parse(key_source, N90_RESTORE), /keys must be for iPhone3,1/);
+    assert.throws(() => keys_parse(key_source, N94_IOS9_RESTORE), /keys must be for iPhone4,1 build 13G37/);
+    const web_keys = Object.fromEntries([["devicetree", "tree-n94"], ["kernelcache", "kernel"]].map(([name, file]) => [
+        `${profile.wiki_keys_title}#2304##${name}`, { filename: [file], iv: [image(file).iv], key: [image(file).key] },
+    ]));
+    assert.equal(keys_parse(web_keys).device, "iPhone4,1");
+});
+
+test("prepared iPhone 4s media retains its build and detects damaged boot files", async () =>
+{
+    const profile = N94_IOS9_RESTORE;
+    const disk = new Uint8Array(8192);
+    const tree = dt_serialize({ properties: [{ name: "compatible", value: ascii("N94AP\0iPhone4,1\0AppleARM\0"), placeholder: false }], children: [] });
+    const kernel = ascii("test kernel");
+    write_ios_media_header({ write: (offset, bytes) => disk.set(bytes, offset) }, profile, { kernel, tree });
+    const read = (offset, length) => disk.subarray(offset, offset + length);
+    const opened = await read_ios_media(read, profile);
+    assert.deepEqual(opened.kernel, kernel);
+    assert.deepEqual(opened.system, { offset: SYSTEM_OFFSET, size: profile.system_bytes });
+    await assert.rejects(read_ios_media(read, N94_IOS6_RESTORE), /does not match iPhone4,1 \(10B329\)/);
+    disk[4096] ^= 255;
+    await assert.rejects(read_ios_media(read, profile), /Corrupt iPhone boot media file: kernel/);
 });
 
 // plutil also builds the binary envelopes in the macOS data-volume tool.

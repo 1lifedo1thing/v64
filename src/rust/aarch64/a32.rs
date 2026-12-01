@@ -1138,6 +1138,7 @@ pub fn clear_exclusive() -> Result<Flow, Exception> {
 
 /// DMB, DSB, ISB (`dsb`: waits for the other cores' maintenance, as A64's)
 pub fn barrier(dsb: bool) -> Result<Flow, Exception> {
+    crate::aarch64::bus::posted_io_fence();
     crate::parallel::full_fence();
     if dsb && !crate::aarch64::tlb::synced() {
         return Ok(Flow::Retry);
@@ -1638,9 +1639,8 @@ fn a32_multiply(word: u32) -> Result<Flow, Exception> {
     }
 }
 
-/// SWP/SWPB on ARM1136 and Cortex-A8. On these single-core machines
-/// neither another guest core nor guest interrupts or DMA run between
-/// the two bus accesses. A fault leaves the destination register untouched.
+/// Legacy SWP/SWPB, atomic against parallel RAM accesses too.
+/// A fault leaves memory and the destination register untouched.
 fn a32_swap(word: u32, arm1136: bool) -> Result<Flow, Exception> {
     let rn = word >> 16 & 15;
     let rd = word >> 12 & 15;
@@ -1651,23 +1651,18 @@ fn a32_swap(word: u32, arm1136: bool) -> Result<Flow, Exception> {
     let size = if word & (1 << 22) != 0 { 1 } else { 4 };
     let address = reg(rn);
     let low = address & (size - 1);
-    // Cortex-A8 requires word alignment. ARM1136 permits a rotated word
+    // Cortex-A8/A9 require word alignment. ARM1136 permits a rotated word
     // read and an aligned store when both SCTLR.A and SCTLR.U are clear.
     if low != 0 && (!arm1136 || sctlr() & (SCTLR_A | (1 << 22)) != 0) {
         return Err(execute::alignment(address as u64, false, Syndrome::NONE));
     }
     let aligned = address - low;
-    let previous = load(aligned, size, false)?;
     let value = reg(rm);
     // The memory helpers take little-endian values.
     let big_endian = !arm1136 && size == 4 && get_pstate() & PSTATE_E != 0;
-    let (previous, value) = if big_endian {
-        (previous.swap_bytes(), value.swap_bytes())
-    }
-    else {
-        (previous.rotate_right(8 * low), value)
-    };
-    memory::write(aligned as u64, size, value as u64, false, syndrome(size))?;
+    let value = if big_endian { value.swap_bytes() } else { value };
+    let previous = memory::swap(aligned as u64, size, value as u64, syndrome(size))? as u32;
+    let previous = if big_endian { previous.swap_bytes() } else { previous.rotate_right(8 * low) };
     set_reg(rd, previous);
     Ok(Flow::Next)
 }
@@ -1677,7 +1672,10 @@ fn a32_synchronization(word: u32, pc: u32) -> Result<Flow, Exception> {
     if word & 0x0FB0_0FF0 == 0x0100_0090 {
         let legacy = arm1136();
         // Cortex-A8 has no SCTLR.SW enable bit (DDI 0344K, table 3-46).
-        if legacy || (cortex_a8() && !bus::iop_active()) {
+        // Cortex-A9 gates legacy swaps with SCTLR.SW (DDI 0388I, table 4-35).
+        if legacy
+            || ((cortex_a8() || cortex_a9() && sctlr() & (1 << 10) != 0) && !bus::iop_active())
+        {
             return a32_swap(word, legacy);
         }
     }

@@ -11,6 +11,8 @@ import { AppleVIC } from "./vic.js";
 import { AppleI2S } from "./audio.js";
 import { AppleAMC } from "./amc.js";
 import { AppleSPI } from "./spi.js";
+import { N90Baseband } from "./n90_baseband.js";
+import { N90SDIO } from "./n90_sdio.js";
 import { AppleMultitouch } from "./multitouch.js";
 import { AppleDART } from "./dart.js";
 import { AppleAK8975B, AppleCT700, AppleLIS331DLH, AppleMPU3100 } from "./sensors.js";
@@ -27,7 +29,7 @@ export const N90_DEVICE_ORDER = [
     "apple_i2c0", "apple_i2c2", "apple_swi", "apple_dart1", "apple_dart2", "apple_sgx", "apple_iop", "apple_fmi0", "apple_fmi1", "apple_nand", ...auxiliary_uarts, ...audio_controllers, ...spi_controllers, "apple_multitouch", "apple_accelerometer", "apple_gyroscope", "apple_compass", "apple_light_sensor", "apple_amc",
 ];
 
-export function create_n90_devices(cpu, bus, screen, buffer)
+export function create_n90_devices(cpu, bus, screen, buffer, cellular)
 {
     const display = new DisplayHub(bus, screen);
     const vic = new AppleVIC(cpu);
@@ -43,7 +45,10 @@ export function create_n90_devices(cpu, bus, screen, buffer)
     const nand = buffer ? new AppleNAND(cpu, buffer) : null;
     const iop = new AppleIOP(cpu);
     const wait_for_io = pending => iop.wait_for_io(pending);
-    const dma = new AppleCDMA(cpu, (n, level) => (n <= 2 || n === 18 || n === 19 || n >= 23 ? vic : iop.vic).set_line(0x30 + n, level));
+    const dma = new AppleCDMA(cpu, (n, level) => {
+        const ap = n <= 2 || n === 18 || n === 19 || n >= 23 || cellular && (n === 16 || n === 17);
+        (ap ? vic : iop.vic).set_line(0x30 + n, level);
+    });
     const devices = {
         display,
         apple_fmi0: new AppleH2FMI(cpu, 0x81200000, 0, nand, level => iop.vic.set_line(34, level), dma, wait_for_io),
@@ -70,10 +75,19 @@ export function create_n90_devices(cpu, bus, screen, buffer)
         apple_dart2: new AppleDART(cpu, "dart2", 0x89D00000),
         apple_sgx: new AppleRegisterWindow(cpu, "sgx", 0x85100000, 0x1000),
     };
+    devices.apple_n90_sdio = new N90SDIO(cpu, dma,
+        level => iop.vic.set_line(0x26, level), level => vic.set_line(0x26, level));
+    gpio.outputs.set(6, level => { if(!level) devices.apple_n90_sdio.card.reset(); });
     auxiliary_uarts.forEach((name, i) => { devices[name] = new AppleUART(cpu, bus, i + 1); });
     audio_controllers.forEach((name, i) => { devices[name] = new AppleI2S(cpu, i, bus, dma); });
     devices.apple_amc = new AppleAMC(cpu, (controller, level) => vic.set_line(0x56 + 7 * (controller + 1), level), dma);
     spi_controllers.forEach((name, i) => { devices[name] = new AppleSPI(cpu, i, level => vic.set_line(29 + i, level), undefined, dma); });
+    if(cellular)
+    {
+        const baseband = devices.apple_n90_baseband = new N90Baseband(gpio, bus);
+        devices.apple_spi2 = new AppleSPI(cpu, 2, level => vic.set_line(31, level),
+            (byte, first, length) => baseband.exchange(byte, first, length), dma);
+    }
     clcd.translate = address => devices.apple_dart2.translate(address, 0);
     const touch = devices.apple_multitouch = new AppleMultitouch(() => gpio.pulse(21), ready => {
         bus.send("mouse-enable", ready);
@@ -107,26 +121,29 @@ export class AppleVectors
     set_state(state) { this.bytes().set(state[0]); }
 }
 
-// The N90 GPIO bank has 22 eight-pin ports. A pin's low bit is the
+// The GPIO bank has eight pins per port. A pin's low bit is the
 // sampled/driven value; its mode and pull configuration share the word.
 export class AppleGPIO
 {
-    constructor(cpu, vic)
+    constructor(cpu, vic, { base = 0xBFA00000, irq = 0x74, ports = 22, groups = 6, buttons = true, button_names = N90_BUTTONS } = {})
     {
         this.vic = vic;
         this.clock = cpu.clock;
+        this.irq = irq;
+        this.button_names = button_names;
+        this.button_count = buttons ? button_names.length : 0;
         this.buttons = 0;
         this.button_active = 0;
         this.button_sampled = 0;
         this.button_due = new Float64Array(N90_BUTTONS.length);
         this.button_queue = N90_BUTTONS.map(() => []);
-        this.pins = new Uint32Array(22 * 8);
-        this.mask = new Uint32Array(6);
-        this.pending = new Uint32Array(6);
+        this.pins = new Uint32Array(ports * 8);
+        this.mask = new Uint32Array(groups);
+        this.pending = new Uint32Array(groups);
         this.outputs = new Map();
         this.inputs = new Map();
         this.reset();
-        cpu.io.register_mmio(0xBFA00000, 0x1000, {
+        cpu.io.register_mmio(base, 0x1000, {
             name: "gpio",
             read: offset => this.read(offset),
             write: (offset, width, value) => this.write(offset, Number(value)),
@@ -140,7 +157,7 @@ export class AppleGPIO
         return groups;
     }
 
-    update_irq() { this.vic.set_line(0x74, !!this.groups()); }
+    update_irq() { this.vic.set_line(this.irq, !!this.groups()); }
 
     // Latch an interrupt from an edge-triggered peripheral.
     pulse(pin)
@@ -151,7 +168,7 @@ export class AppleGPIO
 
     set_button(name, pressed)
     {
-        const pin = N90_BUTTONS.indexOf(name);
+        const pin = this.button_names.indexOf(name);
         if(pin < 0 || typeof pressed !== "boolean") return;
         const bit = 1 << pin;
         if(!!(this.buttons & bit) === pressed) return;
@@ -164,7 +181,7 @@ export class AppleGPIO
     // replacing a press with its release before the guest ever samples it.
     queue_button(name, pressed)
     {
-        const pin = N90_BUTTONS.indexOf(name);
+        const pin = this.button_names.indexOf(name);
         if(pin < 0 || typeof pressed !== "boolean") return;
         const bit = 1 << pin, queue = this.button_queue[pin];
         const last = queue.length ? !!queue[queue.length - 1] : !!(this.buttons & bit);
@@ -185,13 +202,13 @@ export class AppleGPIO
         this.button_active |= bit;
         this.button_sampled &= ~bit;
         this.button_due[pin] = Infinity;
-        this.set_button(N90_BUTTONS[pin], pressed);
+        this.set_button(this.button_names[pin], pressed);
     }
 
     timer(now)
     {
         let next = 100;
-        for(let pin = 0; pin < N90_BUTTONS.length; pin++)
+        for(let pin = 0; pin < this.button_count; pin++)
         {
             const bit = 1 << pin;
             if(!(this.button_active & this.button_sampled & bit) || this.pending[0] & bit) continue;
@@ -211,7 +228,7 @@ export class AppleGPIO
             // These five active-low wires are inputs. Programming a pin's
             // mode does not press a physical button.
             const level = this.buttons & 1 << pin ? 0 : 1;
-            if(pin < N90_BUTTONS.length)
+            if(pin < this.button_count)
             {
                 const bit = 1 << pin;
                 if(this.button_active & bit && !(this.button_sampled & bit))
@@ -293,15 +310,29 @@ export class AppleRegisterWindow
         this.regs = new Uint32Array(size / 4);
         cpu.io.register_mmio(base, size, {
             name,
-            read: offset => this.regs[offset >>> 2],
+            read: offset => this.read(offset),
             write: (offset, width, value) => this.write(offset, Number(value)),
         });
     }
 
+    read(offset) { return this.regs[offset >>> 2]; }
     write(offset, value) { this.regs[offset >>> 2] = value; }
     reset() { this.regs.fill(0); }
     get_state() { return [this.regs.slice()]; }
     set_state(state) { this.regs.set(state[0]); }
+}
+
+export class AppleDSIClock extends AppleRegisterWindow
+{
+    constructor(cpu) { super(cpu, "mipi-clock", 0x3F110000, 0x1000); }
+
+    read(offset)
+    {
+        const value = super.read(offset);
+        // The N94 DSIM driver enables the PLL with bit 0, waits for bit 8,
+        // then enables the output clock with bit 1.
+        return offset === 0 ? (value & ~0x100) | (value & 1) << 8 : value;
+    }
 }
 
 

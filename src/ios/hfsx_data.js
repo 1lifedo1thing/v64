@@ -163,9 +163,13 @@ export async function write_hfsx_data(system, capacity, write, files)
     add("/.HFS+ Private Directory Data\r", { type: "directory", mode: 0o41555, flags: 2, invisible: true });
     for(const file of files)
     {
-        const directory = file.path.slice(0, file.path.lastIndexOf("/"));
-        if(directory && !entries.has(directory))
-            add(directory, { type: "directory", mode: 0o40000 | file.dir_mode, uid: file.uid, gid: file.gid });
+        let directory = "";
+        for(const component of file.path.split("/").slice(1, -1))
+        {
+            directory += "/" + component;
+            if(!entries.has(directory))
+                add(directory, { type: "directory", mode: 0o40000 | file.dir_mode, uid: file.uid, gid: file.gid });
+        }
         add(file.path, { type: "file", mode: 0o100000 | file.mode, uid: file.uid, gid: file.gid }, file.bytes);
     }
 

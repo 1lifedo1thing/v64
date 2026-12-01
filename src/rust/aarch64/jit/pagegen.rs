@@ -2114,6 +2114,15 @@ impl Emitter<'_> {
             Op::DataProc1 => self.data_processing_1(i),
             Op::Hint => {},
             Op::Barrier => {
+                if crate::parallel::active() {
+                    // A posted device write is complete before the guest
+                    // can publish a lock release after this barrier.
+                    self.load32(crate::aarch64::bus::posted_io_address());
+                    self.b.if_void();
+                    let step = self.f().step;
+                    self.leave_to(step, offset as u64);
+                    self.b.block_end();
+                }
                 self.b.guest_fence();
                 if i.sub == 0 && crate::parallel::active() {
                     // (the TLB maintenance this core posted: the DSB steps, and waits)

@@ -1,6 +1,7 @@
 // One controller per running iPhone. The UI uses only V86's public API.
 import { query_append } from "./emulator_bridge.js";
 import { SHA256 } from "../image/sha256.js";
+import { ios_restore, N90_RESTORE } from "../ios/catalog.js";
 const busy=new Set(["checking","preparing","transferring","staged","installing","verifying","committing","opening"]);
 async function remove_scratch(name){
     if(!name) return;
@@ -10,9 +11,13 @@ async function remove_scratch(name){
     }
 }
 export class IOSInstallController extends EventTarget {
-    constructor(emulator,{graphics=true,worker_factory,storage_key=/** @type {string} */ (crypto.randomUUID())}={}){
+    constructor(emulator,{graphics=true,worker_factory,target=undefined,inspect_only=false,storage_key=/** @type {string} */ (crypto.randomUUID())}={}){
         super();this.emulator=emulator;this.graphics=graphics;this.worker_factory=worker_factory||(()=>new Worker("build/ios-install-worker.js"+query_append(),{type:"module"}));
+        this.target=target;
+        this.profile=target === undefined ? N90_RESTORE : ios_restore(target.model,target.build);
+        this.inspect_only=inspect_only;
         this.state={phase:"choose",capability:{available:false,phase:"waiting"}};this.file=null;this.worker=null;this.cancelled=false;
+        if(inspect_only) return;
         this.prefix=new SHA256().update(new TextEncoder().encode(storage_key)).hex().slice(0,24)+"-";
         // The console holds this VM's exclusive lock. Other VMs use a different prefix.
         this.cleanup=(async()=>{try {let d=await navigator.storage.getDirectory();for(const n of ["v86","ipa"])d=await d.getDirectoryHandle(n);
@@ -35,7 +40,7 @@ export class IOSInstallController extends EventTarget {
     cancellable(){return ["checking","preparing","transferring","staged"].includes(this.state.phase)||
         this.state.phase==="interrupted"&&["transferring","staged","interrupted"].includes(this.state.capability.phase);}
     async refresh(){
-        if(this.disposed || this.refreshing) return;
+        if(this.inspect_only || this.disposed || this.refreshing) return;
         this.refreshing=true;
         try {
             const capability=await this.emulator.ios_install_status();this.state.capability=capability;
@@ -59,7 +64,7 @@ export class IOSInstallController extends EventTarget {
                 data.error?reject(new Error(data.error)):resolve(data.result);
             };
             worker.onerror=error=>{worker.terminate();this.worker=null;this.reject_worker=null;reject(new Error(error.message||"The IPA preparation worker could not start"));};
-            worker.postMessage(message);
+            worker.postMessage({...message,target:this.target});
         });
     }
     async choose(file){
@@ -129,6 +134,6 @@ export class IOSInstallController extends EventTarget {
         try {await this.emulator.ios_open_application(bundle);this.update({phase:"installed",launch_status:"Application launch requested."});}
         catch(error){this.update({phase:"installed",error:error.message});}
     }
-    dispose(){this.disposed=true;this.cancelled=true;clearInterval(this.poll);this.emulator.remove_listener("ios-install-progress",this.listener);
+    dispose(){this.disposed=true;this.cancelled=true;clearInterval(this.poll);if(this.listener) this.emulator.remove_listener("ios-install-progress",this.listener);
         this.worker?.terminate();this.worker=null;this.reject_worker?.(new Error("The iPhone was powered off"));this.reject_worker=null;remove_scratch(this.scratch);}
 }

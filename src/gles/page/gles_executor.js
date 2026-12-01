@@ -26,7 +26,7 @@ import { decode_paletted, paletted_layout } from "../paletted.js";
 // one-pixel primitives.
 
 import { GLESShadow } from "../gles_shadow.js";
-import { read_gles_batch } from "../gles_batch.js";
+import { IOSURFACE_READ_FLIP, IOSURFACE_READ_RGBA, read_gles_batch } from "../gles_batch.js";
 import { GL, RENDERBUFFER_FORMATS } from "../gles_formats.js";
 import { CONFIGS, CONFIG_ATTRIBUTES, EGL } from "../gles_caps.js";
 import { decode_etc1, pack_rgba8, to_rgba8 } from "./gles_textures.js";
@@ -167,6 +167,7 @@ GLESExecutor.prototype.submit = async function(bytes, sink)
         }
     }
     this.encoder = this.device.createCommandEncoder({ label: "GLES batch" });
+    this.batch_fence = false;
     this.reads = [];
     this.staging = [];
     for(const record of records)
@@ -192,6 +193,7 @@ GLESExecutor.prototype.submit = async function(bytes, sink)
         this.stats["queue_submits"]++;
         this.stats["submit_cpu_ms"] += performance.now() - submit_started;
     }
+    if(this.batch_fence) await this.device.queue.onSubmittedWorkDone();
     this.encoder = null;
     // (what the batch used and dropped goes only now: its commands were recorded with it)
     for(const object of this.staging) object.destroy();
@@ -312,7 +314,7 @@ GLESExecutor.prototype.run = function(record)
         {
             const cb = this.rc.color_buffers.get(record.color_buffer);
             if(!cb || record.type !== GL.UNSIGNED_BYTE ||
-                record.format !== GL.RGBA && record.format !== GL.BGRA_EXT)
+                record.format !== GL.RGBA && record.format !== GL.BGRA_EXT && record.format !== GL.LUMINANCE_ALPHA)
                 return this.answer_failed(record.request);
             const memory = this.color_buffer_texture(record.color_buffer, true);
             return this.read_texture(memory.texture, record.x, record.y, record.width, record.height, false,
@@ -325,28 +327,44 @@ GLESExecutor.prototype.run = function(record)
                         {
                             const r = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = r;
                         }
+                    if(record.format === GL.LUMINANCE_ALPHA)
+                    {
+                        const la = new Uint8Array(rgba.length / 2);
+                        for(let i = 0; i < la.length; i += 2) { la[i] = rgba[i * 2]; la[i + 1] = rgba[i * 2 + 3]; }
+                        rgba = la;
+                    }
                     this.answer(sink, record.request, rgba);
                 });
         }
         case "IOSURFACE_READ":
         {
             const cb = this.rc.color_buffers.get(record.color_buffer);
-            if(!cb || record.flip > 1 || !record.height || record.y > cb.height || record.height > cb.height - record.y)
+            if(!cb || record.flags > (IOSURFACE_READ_FLIP | IOSURFACE_READ_RGBA) ||
+                !record.height || record.y > cb.height || record.height > cb.height - record.y)
             {
                 this.native_read = null;
                 return this.answer_failed(record.request);
             }
+            const flip = !!(record.flags & IOSURFACE_READ_FLIP);
+            const native_pixels = rgba => {
+                if(!(record.flags & IOSURFACE_READ_RGBA))
+                    for(let i = 0; i < rgba.length; i += 4)
+                    {
+                        const r = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = r;
+                    }
+                return rgba;
+            };
             // The native publication's last strip establishes its memory
             // row order. A window renderbuffer retains GL rows; a compositor
             // sampling this IOSurface must see the same rows as its CPU bytes.
-            if(record.y + record.height === cb.height) cb.native_flip = !!record.flip;
+            if(record.y + record.height === cb.height) cb.native_flip = flip;
             let cached = this.native_read;
             const answer = sink => {
-                const row = record.flip ? cb.height - record.y - record.height : record.y;
+                const row = flip ? cb.height - record.y - record.height : record.y;
                 this.answer(sink, record.request, cached.bytes.subarray(row * cb.width * 4, (row + record.height) * cb.width * 4));
             };
             if(cached && cached.texture === cb.texture && cached.handle === record.color_buffer &&
-                cached.flip === record.flip && record.y === cached.next_y)
+                cached.flags === record.flags && record.y === cached.next_y)
             {
                 cached.next_y += record.height;
                 if(cached.next_y === cb.height) this.native_read = null;
@@ -358,26 +376,15 @@ GLESExecutor.prototype.run = function(record)
             this.native_read = null;
             if(record.y === 0 && record.height < cb.height && cb.width * cb.height * 4 <= 16 * 1024 * 1024)
             {
-                cached = this.native_read = { texture: cb.texture, handle: record.color_buffer, flip: record.flip,
+                cached = this.native_read = { texture: cb.texture, handle: record.color_buffer, flags: record.flags,
                     next_y: record.height, bytes: null };
-                return this.read_texture(cb.texture, 0, 0, cb.width, cb.height, !!record.flip, (rgba, sink) => {
-                    for(let i = 0; i < rgba.length; i += 4)
-                    {
-                        const r = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = r;
-                    }
-                    cached.bytes = rgba;
+                return this.read_texture(cb.texture, 0, 0, cb.width, cb.height, flip, (rgba, sink) => {
+                    cached.bytes = native_pixels(rgba);
                     answer(sink);
                 });
             }
-            return this.read_texture(cb.texture, 0, record.y, cb.width, record.height, !!record.flip,
-                (rgba, sink) =>
-                {
-                    for(let i = 0; i < rgba.length; i += 4)
-                    {
-                        const r = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = r;
-                    }
-                    this.answer(sink, record.request, rgba);
-                });
+            return this.read_texture(cb.texture, 0, record.y, cb.width, record.height, flip,
+                (rgba, sink) => this.answer(sink, record.request, native_pixels(rgba)));
         }
         case "COLOR_BUFFER_BIND":
         {
@@ -435,6 +442,11 @@ GLESExecutor.prototype.command = function(record)
     }
     for(const object of gone) if(object.gpu && object.gpu.destroy && ![...objects.values()].includes(object)) this.staging.push(object.gpu);
     // (GLES 3.x's, and GLES 2.0's of a host with glslang: gles3_executor.js)
+    if(name === "glFinish")
+    {
+        this.batch_fence = true;
+        return undefined;
+    }
     if(c.glslang && this.command3(c, name, args)) return undefined;
     switch(name)
     {

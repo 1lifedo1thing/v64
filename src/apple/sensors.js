@@ -1,12 +1,28 @@
+import { dt_property, dt_set } from "./devicetree.js";
+
+export function fill_sensor_calibration(sensor, key)
+{
+    if(!sensor) return false;
+    const calibration = dt_property(sensor, key);
+    if(calibration?.value.some(byte => byte !== 0)) return false;
+    // The emulated sensor has unit gain and no cross-axis error.
+    const matrix = new Uint8Array(Math.max(40, calibration?.value.length || 0));
+    const view = new DataView(matrix.buffer);
+    for(const at of [0, 16, 32]) view.setUint32(at, 0x10000, true);
+    dt_set(sensor, key, matrix);
+    return true;
+}
+
 // LIS331DLH on N90 I2C2 (0x19). Register semantics follow ST's LIS331DLH
 // datasheet, Doc ID 15094: 12-bit left-aligned acceleration, in sensor axes.
 export class AppleLIS331DLH
 {
-    constructor(interrupt = () => {})
+    constructor(interrupt = () => {}, mounting_angle = 0)
     {
         this.interrupt = interrupt;
+        this.mounting_angle = mounting_angle;
         this.regs = new Uint8Array(64);
-        this.gravity = [1, 0, 0];
+        this.gravity = [0, 0, 0];
         this.next_sample = 0;
         this.lines = [false, false];
         this.read_mask = 0;
@@ -20,7 +36,7 @@ export class AppleLIS331DLH
         this.regs.fill(0);
         this.regs[0x0F] = 0x32;
         this.regs[0x20] = 7;
-        this.gravity = [1, 0, 0]; // N90's device-tree matrix maps this to upright portrait.
+        this.set_orientation(0);
         this.next_sample = 0;
         this.lines = [false, false];
         this.read_mask = 0;
@@ -87,7 +103,7 @@ export class AppleLIS331DLH
     set_orientation(angle)
     {
         if(![0, 90, 180, 270].includes(angle)) return false;
-        const axes = [[1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]][angle / 90];
+        const axes = [[1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]][((angle + this.mounting_angle) % 360) / 90];
         return this.set_gravity(...axes);
     }
 
@@ -301,6 +317,115 @@ export class AppleMPU3100
         if(!state) { this.reset(); return; }
         this.regs.set(state[0]); this.fifo.set(state[1]);
         [this.head, this.count, this.next_sample] = state.slice(2);
+    }
+}
+
+// The D4 register layout accepted by N94's AppleAP3GDL driver. Samples
+// represent a stationary phone, so the FIFO only needs to store its depth.
+export class AppleL3GD20
+{
+    constructor(interrupt)
+    {
+        this.interrupt = interrupt;
+        this.regs = new Uint8Array(0x39);
+        this.next_sample = 0;
+        this.depth = 0;
+        this.ready = false;
+        this.overrun = false;
+        this.irq = false;
+        this.reset();
+    }
+
+    reset()
+    {
+        this.regs.fill(0);
+        this.regs[0x0F] = 0xD4;
+        this.regs[0x20] = 7;
+        this.next_sample = this.depth = 0;
+        this.ready = this.overrun = this.irq = false;
+    }
+
+    fifo_mode() { return this.regs[0x24] & 0x40 ? this.regs[0x2E] >>> 5 : 0; }
+
+    transfer_register(start, position)
+    {
+        const reg = start & 0x7F;
+        if(!(start & 0x80)) return reg;
+        if(this.fifo_mode() && reg >= 0x28 && reg <= 0x2D) return 0x28 + (reg - 0x28 + position) % 6;
+        return (reg + position) & 0x7F;
+    }
+
+    fifo_status()
+    {
+        const watermark = this.regs[0x2E] & 31;
+        return Math.min(this.depth, 31) | (this.depth ? 0 : 0x20) |
+            (this.overrun ? 0x40 : 0) | (this.depth > watermark ? 0x80 : 0);
+    }
+
+    update_irq()
+    {
+        const status = this.fifo_status(), mask = this.regs[0x22];
+        const active = !!((this.ready && (mask & 8)) || ((status >>> 5) & mask & 7));
+        if(active && !this.irq) this.interrupt();
+        this.irq = active;
+    }
+
+    pin_level() { return this.irq !== !!(this.regs[0x22] & 0x20); }
+
+    read(reg)
+    {
+        if(reg === 0x27)
+        {
+            const axes = 8 | this.regs[0x20] & 7;
+            return (this.ready ? axes : 0) | (this.overrun ? axes << 4 : 0);
+        }
+        if(reg === 0x2F) return this.fifo_status();
+        if(reg === 0x2D)
+        {
+            if(this.depth) this.depth--;
+            this.ready = this.depth > 0;
+            this.overrun = false;
+            this.update_irq();
+        }
+        return this.regs[reg] || 0;
+    }
+
+    write(reg, byte)
+    {
+        if(reg === 0x13 || reg >= 0x20 && reg <= 0x25 || reg === 0x2E || reg === 0x30 || reg >= 0x32 && reg <= 0x38)
+            this.regs[reg] = reg === 0x24 ? byte & 0x7F : byte;
+        if(reg === 0x20) this.next_sample = 0;
+        if((reg === 0x24 || reg === 0x2E) && !this.fifo_mode()) this.depth = 0;
+        if((this.regs[0x20] & 15) <= 8) { this.depth = 0; this.ready = this.overrun = false; }
+        this.update_irq();
+    }
+
+    timer(now)
+    {
+        const control = this.regs[0x20];
+        if((control & 15) <= 8) return 100;
+        const period = 1000 / (95 << (control >>> 6));
+        if(!this.next_sample) this.next_sample = now + period;
+        if(now < this.next_sample) return this.next_sample - now;
+        const count = 1 + Math.floor((now - this.next_sample) / period);
+        this.next_sample += count * period;
+        const mode = this.fifo_mode();
+        if(mode && mode !== 4)
+        {
+            this.overrun = this.depth + count > 32;
+            this.depth = Math.min(32, this.depth + count);
+        }
+        else this.overrun = this.ready || count > 1;
+        this.ready = true;
+        this.update_irq();
+        return this.next_sample - now;
+    }
+
+    get_state() { return [this.regs.slice(), this.next_sample, this.depth, this.ready, this.overrun, this.irq]; }
+    set_state(state)
+    {
+        this.regs.set(state[0]);
+        [, this.next_sample, this.depth, this.ready, this.overrun, this.irq] = state;
     }
 }
 

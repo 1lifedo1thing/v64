@@ -150,8 +150,8 @@ label.check { display: flex; gap: 4px; align-items: baseline; }
 .wizard-steps li.done::after { content: " ✓"; }
 .wizard-body { flex: 1; overflow: auto; padding: 8px 18px; display: flex; flex-direction: column; gap: 10px; }
 .wizard-body fieldset { border: 1px solid var(--line); border-radius: 4px; display: flex; flex-direction: column; gap: 6px; }
-.wizard-body .symbian-source { min-inline-size: 0; }
-.symbian-source select { min-inline-size: 0; max-inline-size: 100%; }
+.wizard-body .wizard-source { min-inline-size: 0; }
+.wizard-source select, .wizard-source input[type=file] { min-inline-size: 0; max-inline-size: 100%; }
 .preset-pane { display: grid; grid-template-columns: 230px 1fr; gap: 16px; min-height: 0; }
 .preset-list { list-style: none; margin: 0; padding: 0; overflow: auto; }
 .preset-list li { padding: 6px 10px; border-radius: 4px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; }
@@ -292,9 +292,10 @@ footer { color: var(--muted); padding: 10px 16px; border-top: 1px solid var(--li
     .console-drawer { flex-basis: auto; width: 100%; }
 }
 
-/* the wizard's Android image package (docs/plan/android-images-plan.md I3) */
-.drop-zone { border: 2px dashed var(--line); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+/* the wizard's Android and iOS file pickers */
+.drop-zone { border: 2px dashed var(--line); border-radius: 6px; padding: 8px 12px; overflow-wrap: anywhere; }
 .drop-zone.over { border-color: var(--accent); background: var(--selected); }
+.catalog-parts th { white-space: normal; }
 
 .ios-install-dialog { width: min(38rem, calc(100vw - 2rem)); }
 .ios-install-dialog input[type=file] { display: block; max-width: 100%; margin-top: .6rem; }

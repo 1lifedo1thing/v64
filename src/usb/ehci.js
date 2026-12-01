@@ -14,8 +14,8 @@
 // their S-mask; isochronous descriptors are skipped: no device has them),
 // then the asynchronous schedule's ring of queue heads (control and bulk),
 // pass after pass while transactions happen, up to a budget of bytes; a
-// pass without any ends it (the reclamation). Interrupt on Async Advance is
-// at once: nothing of the schedule is kept between passes. No split
+// pass without any ends it (the reclamation). An async advance waits
+// for the cursor to reach the current ring before acknowledging. No split
 // transactions (no hubs), no 64-bit buffer pointers above the guest's
 // memory, no isochronous transfers.
 
@@ -25,8 +25,7 @@ import { dbg_log } from "../log.js";
 import { PID_IN, PID_OUT, PID_SETUP, SPEED_FULL, SPEED_HIGH, SPEED_LOW, USB_NAK, USB_STALL } from "./usb.js";
 
 const MMIO_SIZE = 0x1000;
-/** The operational registers' offset (CAPLENGTH) */
-const OP = 0x20;
+const PCI_CAP_LENGTH = 0x20;
 export const EHCI_PORTS = 6;
 const PORTS_PER_COMPANION = 2, COMPANIONS = 3;
 
@@ -79,14 +78,18 @@ const MS_BEHIND = 100;
  * @constructor
  * @param {!Object} machine the EHCI function's machine (src/device_machine.js)
  * @param {!Array<!Object>} companions the UHCI controllers of ports 0-1, 2-3, 4-5
+ * @param {{port_count: number, cap_length: number}=} platform a fixed MMIO controller without PCI or companions
  */
-export function EHCIController(machine, companions)
+export function EHCIController(machine, companions, platform)
 {
     this.machine = machine;
     this.companions = companions;
+    this.platform = platform;
+    this.port_count = platform ? platform.port_count : EHCI_PORTS;
+    this.cap_length = platform ? platform.cap_length : PCI_CAP_LENGTH;
     this.name = "ehci";
     /** @type {!Array<?Object>} the device in each root port, whichever controller has it */
-    this.devices = new Array(EHCI_PORTS).fill(null);
+    this.devices = new Array(this.port_count).fill(null);
     this.irq_level = false;
     this.bar0 = 0;
     this.mmio = -1;
@@ -95,15 +98,18 @@ export function EHCIController(machine, companions)
     this.interrupts = 0;
     this.reset();
 
-    machine.register_pci({
-        pci_space: create_pci_space(),
-        pci_bars: [{ size: MMIO_SIZE, on_move: base => { this.bar0 = base; this.update_decode(); } }],
-        on_command_change: () => { this.update_decode(); this.update_irq(); },
-        on_config_restore: () => this.update_decode(),
-        on_upstream_change: () => this.update_decode(),
-        on_config_write: (offset, size) => this.config_written(offset, size),
-    });
-    machine.add_timer(now => this.timer(now));
+    if(!platform)
+    {
+        machine.register_pci({
+            pci_space: create_pci_space(),
+            pci_bars: [{ size: MMIO_SIZE, on_move: base => { this.bar0 = base; this.update_decode(); } }],
+            on_command_change: () => { this.update_decode(); this.update_irq(); },
+            on_config_restore: () => this.update_decode(),
+            on_upstream_change: () => this.update_decode(),
+            on_config_write: (offset, size) => this.config_written(offset, size),
+        });
+        machine.add_timer(now => this.timer(now));
+    }
 }
 
 /** @return {!Array<number>} */
@@ -148,6 +154,7 @@ EHCIController.prototype.config_written = function(offset, size)
 
 EHCIController.prototype.update_decode = function()
 {
+    if(this.platform) return;
     const base = this.bar0 && this.machine.memory_decoded(this.bar0, MMIO_SIZE) ? this.bar0 : -1;
     if(base === this.mmio) return;
     if(this.mmio !== -1) this.machine.mmap_unregister_range(this.mmio, MMIO_SIZE);
@@ -173,10 +180,10 @@ EHCIController.prototype.reset = function()
     this.periodic_base = 0;
     this.async_address = 0;
     this.configflag = 0;
-    this.portsc = new Array(EHCI_PORTS).fill(PORT_PP | PORT_PO);
+    this.portsc = new Array(this.port_count).fill(this.platform ? PORT_PP : PORT_PP | PORT_PO);
     /** the machine time of the next millisecond's work (while running) */
     this.next_ms = 0;
-    for(let port = 0; port < EHCI_PORTS; port++) this.route(port);
+    for(let port = 0; port < this.port_count; port++) this.route(port);
     this.update_irq();
 };
 
@@ -194,7 +201,7 @@ EHCIController.prototype.reset_all = function()
  */
 EHCIController.prototype.owns = function(port)
 {
-    return this.configflag !== 0 && !(this.portsc[port] & PORT_PO);
+    return !!this.platform || this.configflag !== 0 && !(this.portsc[port] & PORT_PO);
 };
 
 /**
@@ -217,7 +224,7 @@ EHCIController.prototype.route = function(port)
         }
         return;
     }
-    if(companion.devices[companion_port]) companion.attach(companion_port, null);
+    if(companion?.devices[companion_port]) companion.attach(companion_port, null);
     if(device && !(this.portsc[port] & PORT_CCS))
     {
         this.portsc[port] = this.portsc[port] & ~(PORT_PED | PORT_SUSPEND) | PORT_CCS | PORT_CSC;
@@ -234,6 +241,16 @@ EHCIController.prototype.disconnected = function(port)
 {
     const enabled = this.portsc[port] & PORT_PED;
     this.portsc[port] = this.portsc[port] & ~(PORT_CCS | PORT_PED | PORT_SUSPEND) | PORT_CSC | (enabled ? PORT_PEDC : 0);
+    this.port_change();
+};
+
+// A built-in device on the bus can signal resume while the schedule is stopped.
+EHCIController.prototype.signal_port_resume = function(port)
+{
+    const state = this.portsc[port];
+    const suspended = PORT_CCS | PORT_PED | PORT_SUSPEND;
+    if((state & (suspended | PORT_FPR)) !== suspended) return;
+    this.portsc[port] = state | PORT_FPR;
     this.port_change();
 };
 
@@ -265,7 +282,8 @@ EHCIController.prototype.attach = function(port, device)
 /** After a snapshot's registers and devices: the companions' ports have the devices their owners had */
 EHCIController.prototype.restore_routing = function()
 {
-    for(let port = 0; port < EHCI_PORTS; port++)
+    if(this.platform) return;
+    for(let port = 0; port < this.port_count; port++)
     {
         this.companions[port / PORTS_PER_COMPANION | 0].devices[port % PORTS_PER_COMPANION] = this.owns(port) ? null : this.devices[port];
     }
@@ -278,7 +296,7 @@ EHCIController.prototype.restore_routing = function()
 EHCIController.prototype.port_connected = function(port)
 {
     const companion = this.companions[port / PORTS_PER_COMPANION | 0];
-    return !!(this.portsc[port] & PORT_CCS) || companion.port_connected(port % PORTS_PER_COMPANION);
+    return !!(this.portsc[port] & PORT_CCS) || !!companion?.port_connected(port % PORTS_PER_COMPANION);
 };
 
 // registers
@@ -290,24 +308,25 @@ EHCIController.prototype.port_connected = function(port)
  */
 EHCIController.prototype.register = function(offset)
 {
+    const op = this.cap_length;
     switch(offset)
     {
         // CAPLENGTH, HCIVERSION
-        case 0x00: return OP | 0x0100 << 16;
-        case 0x04: return HCSPARAMS;
-        case 0x08: return HCCPARAMS;
-        case OP + R_USBCMD: return this.cmd;
-        case OP + R_USBSTS: return this.status;
-        case OP + R_USBINTR: return this.intr;
-        case OP + R_FRINDEX: return this.frindex;
-        case OP + R_CTRLDSSEGMENT: return this.segment;
-        case OP + R_PERIODICLISTBASE: return this.periodic_base;
-        case OP + R_ASYNCLISTADDR: return this.async_address;
-        case OP + R_CONFIGFLAG: return this.configflag;
+        case 0x00: return op | 0x0100 << 16;
+        case 0x04: return this.platform ? this.port_count : HCSPARAMS;
+        case 0x08: return this.platform ? 0 : HCCPARAMS;
+        case op + R_USBCMD: return this.cmd;
+        case op + R_USBSTS: return this.status;
+        case op + R_USBINTR: return this.intr;
+        case op + R_FRINDEX: return this.frindex;
+        case op + R_CTRLDSSEGMENT: return this.segment;
+        case op + R_PERIODICLISTBASE: return this.periodic_base;
+        case op + R_ASYNCLISTADDR: return this.async_address;
+        case op + R_CONFIGFLAG: return this.configflag;
     }
-    if(offset >= OP + R_PORTSC && offset < OP + R_PORTSC + 4 * EHCI_PORTS)
+    if(offset >= op + R_PORTSC && offset < op + R_PORTSC + 4 * this.port_count)
     {
-        const port = offset - OP - R_PORTSC >> 2;
+        const port = offset - op - R_PORTSC >> 2;
         let value = this.portsc[port];
         // the line status of a connected, not enabled port: J for a
         // full-speed device, K for a low-speed one
@@ -351,10 +370,11 @@ EHCIController.prototype.write = function(offset, size, value)
  */
 EHCIController.prototype.write_register = function(offset, bits, mask)
 {
+    const op = this.cap_length;
     const merge = old => (old & ~mask | bits & mask) >>> 0;
     switch(offset)
     {
-        case OP + R_USBCMD:
+        case op + R_USBCMD:
         {
             const value = merge(this.cmd) & CMD_MASK;
             if(value & CMD_HCRESET)
@@ -376,45 +396,44 @@ EHCIController.prototype.write_register = function(offset, bits, mask)
                 this.status |= STS_HALTED;
             }
             this.status = this.status & ~(STS_PSS | STS_ASS) | (this.cmd & CMD_PSE ? STS_PSS : 0) | (this.cmd & CMD_ASE ? STS_ASS : 0);
-            if(this.cmd & CMD_IAAD)
+            if(this.cmd & CMD_IAAD && (this.cmd & (CMD_RS | CMD_ASE)) !== (CMD_RS | CMD_ASE))
             {
-                // Interrupt on Async Advance: no queue head of the
-                // schedule is kept between passes, so the driver may free
-                // the one it took out at once
+                // A stopped schedule cannot resume from an in-flight queue head.
                 this.cmd &= ~CMD_IAAD;
                 this.status |= STS_IAA;
             }
             this.update_irq();
             break;
         }
-        case OP + R_USBSTS:
+        case op + R_USBSTS:
             this.status &= ~(bits & mask & STS_WRITE_CLEAR);
             this.update_irq();
             break;
-        case OP + R_USBINTR:
+        case op + R_USBINTR:
             this.intr = merge(this.intr) & 0x3F;
             this.update_irq();
             break;
-        case OP + R_FRINDEX:
+        case op + R_FRINDEX:
             // (only while halted)
             if(this.status & STS_HALTED) this.frindex = merge(this.frindex) & 0x3FFF;
             break;
-        case OP + R_CTRLDSSEGMENT:
+        case op + R_CTRLDSSEGMENT:
             this.segment = merge(this.segment);
             break;
-        case OP + R_PERIODICLISTBASE:
+        case op + R_PERIODICLISTBASE:
             this.periodic_base = merge(this.periodic_base) & ~0xFFF;
             break;
-        case OP + R_ASYNCLISTADDR:
+        case op + R_ASYNCLISTADDR:
             this.async_address = merge(this.async_address) & ~0x1F;
             break;
-        case OP + R_CONFIGFLAG:
+        case op + R_CONFIGFLAG:
         {
             const value = merge(this.configflag) & 1;
             if(value === this.configflag) break;
             this.configflag = value;
+            if(this.platform) break;
             // (set: every port the EHCI's, to be reset; cleared: the companions')
-            for(let port = 0; port < EHCI_PORTS; port++)
+            for(let port = 0; port < this.port_count; port++)
             {
                 this.portsc[port] = value ? this.portsc[port] & ~PORT_PO : this.portsc[port] | PORT_PO;
                 this.route(port);
@@ -422,9 +441,9 @@ EHCIController.prototype.write_register = function(offset, bits, mask)
             break;
         }
         default:
-            if(offset >= OP + R_PORTSC && offset < OP + R_PORTSC + 4 * EHCI_PORTS)
+            if(offset >= op + R_PORTSC && offset < op + R_PORTSC + 4 * this.port_count)
             {
-                this.write_port(offset - OP - R_PORTSC >> 2, bits & mask);
+                this.write_port(offset - op - R_PORTSC >> 2, bits & mask);
             }
     }
 };
@@ -440,7 +459,7 @@ EHCIController.prototype.write_port = function(port, value)
     if(!(value & PORT_PED)) portsc &= ~PORT_PED;
     // the port to the other controller (Port Owner, with CONFIGFLAG set)
     const owner = value & PORT_PO;
-    if(owner !== (portsc & PORT_PO) && this.configflag)
+    if(!this.platform && owner !== (portsc & PORT_PO) && this.configflag)
     {
         this.portsc[port] = portsc & ~PORT_PO | owner;
         this.route(port);
@@ -510,7 +529,7 @@ EHCIController.prototype.timer = function(now)
 /** A millisecond: eight micro-frames of the periodic schedule, then the asynchronous one */
 EHCIController.prototype.process_ms = function()
 {
-    if(!this.machine.is_bus_master())
+    if(!this.platform && !this.machine.is_bus_master())
     {
         this.advance_frindex(8);
         return;
@@ -575,6 +594,8 @@ EHCIController.prototype.process_periodic = function()
  */
 EHCIController.prototype.process_async = function()
 {
+    if(this.cmd & CMD_IAAD && !this.reclaim_async()) return false;
+
     this.async_bytes = ASYNC_BYTES;
     let qh = this.async_address, start = qh, progress = false;
     for(let n = 0; n < ASYNC_QHS && this.async_bytes > 0; n++)
@@ -598,6 +619,30 @@ EHCIController.prototype.process_async = function()
 };
 
 /**
+ * Follow the horizontal links before allowing software to free an unlinked head.
+ * @return {boolean}
+ */
+EHCIController.prototype.reclaim_async = function()
+{
+    const visited = new Set();
+    let qh = this.async_address;
+    while(visited.size < ASYNC_QHS && !visited.has(qh))
+    {
+        visited.add(qh);
+        const link = this.dma_read32(this.address(qh));
+        if(link === null) return this.host_error();
+        if(link & LINK_TERMINATE || (link >> 1 & 3) !== TYPE_QH) break;
+        qh = link & ~0x1F;
+    }
+    // A removed head can still point into the schedule. Start from the ring
+    // it reaches, since any earlier heads may be freed once IAA is visible.
+    this.async_address = qh;
+    this.cmd &= ~CMD_IAAD;
+    this.interrupts |= STS_IAA;
+    return true;
+};
+
+/**
  * A 64-bit data structure address from its low dword (CTRLDSSEGMENT)
  * @param {number} low
  * @return {number}
@@ -614,7 +659,7 @@ EHCIController.prototype.address = function(low)
  */
 EHCIController.prototype.device_at = function(address)
 {
-    for(let port = 0; port < EHCI_PORTS; port++)
+    for(let port = 0; port < this.port_count; port++)
     {
         const device = this.devices[port];
         if(device && this.owns(port) && this.portsc[port] & PORT_PED && !(this.portsc[port] & PORT_SUSPEND) && device.address === address)

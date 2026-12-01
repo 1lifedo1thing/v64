@@ -1,10 +1,9 @@
-// N90's N1 SPI endpoint. The guest supplies its own firmware; only the
+// The N1 SPI endpoint. The guest supplies its own firmware; only the
 // wire protocol is modelled here. Uploaded ARM code is not retained.
 const word = (bytes, at) => (bytes[at + 2] << 24 | bytes[at + 3] << 16 | bytes[at] << 8 | bytes[at + 1]) >>> 0;
 const wire_word = value => [value >>> 8 & 255, value & 255, value >>> 24, value >>> 16 & 255];
 const sum = bytes => bytes.reduce((total, byte) => total + byte, 0) >>> 0;
 const reports = new Map([
-    [0xD1, [0x55, 0, 0, 0]], // N1F55 family
     [0xD3, [1, 15, 10, 1, 0, 0, 0, 0]], // little endian, rows, columns, BCD version
     [0xD0, [0, 0, 0, 0]],
     [0xA1, [0, 0, 0, 0]],
@@ -18,11 +17,12 @@ const SENSOR_X = [-83, 4664], SENSOR_Y = [-84, 7284];
 
 export class AppleMultitouch
 {
-    constructor(interrupt = () => {}, ready = () => {}, timestamp = () => 0)
+    constructor(interrupt = () => {}, ready = () => {}, timestamp = () => 0, family = 0x55)
     {
         this.interrupt = interrupt;
         this.ready = ready;
         this.timestamp = timestamp;
+        this.family = family;
         this.pointer = [0, 0, false];
         this.host_ids = new Map();
         this.frames = [];
@@ -110,7 +110,7 @@ export class AppleMultitouch
             else
             {
                 bytes[1] = id || 0;
-                const report = reports.get(id);
+                const report = id === 0xD1 ? [this.family, 0, 0, 0] : reports.get(id);
                 if(command === 0xE3)
                 {
                     bytes[2] = report ? 0 : 1;
@@ -167,6 +167,13 @@ export class AppleMultitouch
     finish()
     {
         const packet = this.packet;
+        // The native driver enters the bootloader again when waking N1.
+        // A new firmware session cannot replay an old contact or sequence.
+        if(packet.length === 2 && packet[0] === 0x19 && packet[1] === 0xC1)
+        {
+            this.reset();
+            return;
+        }
         if(this.running && packet[0] === 0xEB && packet[2] === 1 && this.frame &&
             this.length === this.frame.length + 7)
         {

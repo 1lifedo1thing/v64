@@ -229,9 +229,9 @@ export function jit_options()
  * result block is done (or `timeout` ms). A64_WASM selects the core
  * (default build/v86-arm64.wasm), TEST_RELEASE_BUILD=1 the compiled library,
  * A64_JIT=1 the page tier (jit_options); `setup(cpu)` runs before the first
- * instruction.
+ * instruction; optional `inspect(cpu)` collects test-specific state before destroy.
  */
-export async function actual(directory, { cores = 1, memory = 128, timeout = 60000, options = {}, setup = null } = {})
+export async function actual(directory, { cores = 1, memory = 128, timeout = 60000, options = {}, setup = null, inspect = null } = {})
 {
     const { V86 } = await import(+process.env.TEST_RELEASE_BUILD ? "../../build/libv86.mjs" : "../../src/main.js");
     const emulator = new V86({
@@ -269,6 +269,7 @@ export async function actual(directory, { cores = 1, memory = 128, timeout = 600
         result.serial = serial;
         // (with A64_JIT=1 on stderr: what the page tier did)
         result.page_tier = cpu.page_tier_stats();
+        if(inspect) result.inspection = inspect(cpu);
         if(+process.env.A64_JIT) console.error("page tier: " + JSON.stringify(result.page_tier));
         fs.writeFileSync(directory + "v86.bin", Buffer.from(block()));
         return result;

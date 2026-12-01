@@ -1,6 +1,7 @@
 //! Derived scanout buffers: compare visible XRGB channels before the JS
 //! panel recolors pixels. They are not guest RAM or snapshot state. Only
-//! the machine/device thread uses them, with guest cores stopped.
+//! the machine/device thread uses them. JS first copies guest pixels into
+//! SOURCE, so concurrently running guest cores cannot alter the snapshot.
 static mut SOURCE: Vec<u32> = Vec::new();
 static mut SHADOW: Vec<u32> = Vec::new();
 
@@ -8,7 +9,7 @@ static mut SHADOW: Vec<u32> = Vec::new();
 /// here, before JS takes views: changed() must never grow Wasm memory.
 #[no_mangle]
 pub fn a64_video_prepare(words: u32) -> u32 {
-    if words == 0 || words > 16 * 1024 * 1024 || crate::parallel::active() {
+    if words == 0 || words > 16 * 1024 * 1024 || crate::parallel::is_worker() {
         return 0;
     }
     unsafe {
@@ -50,7 +51,7 @@ fn same_rgb(a: &[u32], b: &[u32]) -> bool {
 /// to the shadow, before converting the staging pixels for presentation.
 #[no_mangle]
 pub fn a64_video_rgb_changed() -> u32 {
-    if crate::parallel::active() {
+    if crate::parallel::is_worker() {
         return 1;
     }
     unsafe {
@@ -76,7 +77,7 @@ pub fn a64_video_changed() -> u32 { a64_video_rgb_changed() }
 /// Return the OR of the source color channels for black-panel detection.
 #[no_mangle]
 pub fn a64_video_convert_bgra() -> u32 {
-    if crate::parallel::active() {
+    if crate::parallel::is_worker() {
         return 0;
     }
     unsafe {

@@ -1,4 +1,4 @@
-// Assemble an independent debug ramdisk from the owner's 10B329 restore
+// Assemble an independent debug ramdisk from the owner's restore
 // volume. Keep launchd's existing catalog record, allocation and resource
 // map. Its type-4 decmpfs resource has ample space for the static shell.
 import assert from "node:assert/strict";
@@ -11,8 +11,8 @@ const [source, program, output] = process.argv.slice(2);
 if(!output) throw new Error("usage: recovery-ramdisk.mjs restore.dmg recovery-shell new-output.dmg");
 const image = fs.readFileSync(source), shell = fs.readFileSync(program);
 const executable = macho_parse(shell);
-if(executable.is64 || executable.cputype !== CPU_TYPE_ARM || !executable.entry || shell.length > 65536)
-    throw new Error("expected a static ARM shell of at most 64 KiB");
+if(executable.is64 || executable.cputype !== CPU_TYPE_ARM || executable.filetype !== 2 || shell.length > 65536)
+    throw new Error("expected an ARM shell executable of at most 64 KiB");
 const open = () => new HFSPlus((at, size) => image.subarray(at, at + size)).open();
 const volume = await open();
 const file = await volume.lookup("/sbin/launchd");
@@ -22,7 +22,7 @@ assert.equal(attr.readUInt32LE(4), 4, "resource-fork compression");
 assert.equal(attr.length, 16);
 function forkBytes(fork)
 {
-    assert.equal(fork.extents.length, 1, "expected a contiguous 10B329 fork");
+    assert.equal(fork.extents.length, 1, "expected a contiguous restore ramdisk fork");
     const e = fork.extents[0], start = e.start * volume.block_size;
     assert.ok(e.count * volume.block_size >= fork.size && start + fork.size <= image.length);
     return image.subarray(start, start + fork.size);

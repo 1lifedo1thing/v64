@@ -49,6 +49,8 @@ import { android_bootloader, ANDROID_DEVICES } from "../android/bootloader.js";
 import { DEFAULT_GLES_VERSION, GLES_VERSIONS, ranchu_gpu_mode } from "../android/devices.js";
 import { PartitionBuffer } from "../android/partition_buffer.js";
 import { read_nand_boot } from "../ios/nand_boot.js";
+import { ios_media_size, read_ios_media } from "../ios/boot_media.js";
+import { ios_restore } from "../ios/catalog.js";
 import { attach_ios_install_api } from "../ios/install_api.js";
 import { FS } from "../../lib/filesystem.js";
 
@@ -139,7 +141,7 @@ V86.prototype.create_adapter_renderer = async function(options, host)
     // compositor of its own takes over the screen canvas, as the proxy's
     // does, so that a posted frame is a layer over the screen and is not read
     // back, docs/plan/gles-proxy-plan.md E5; the 2D canvas again if it cannot start)
-    if(!compositor && this.gles_host && this.machine_type !== "s5l8930" && this.machine_type !== SYBORG_MACHINE)
+    if(!compositor && this.gles_host && !["s5l8930", "s5l8940", SYBORG_MACHINE].includes(this.machine_type))
         compositor = await this.gles_screen_compositor();
     const layer = compositor ? compositor["createLayer"]("display adapter") : null;
     const renderer_options = layer ? { "canvas": layer["canvas"], "executorOptions": { "host": layer["host"] }, "scanoutLayer": layer } :
@@ -377,6 +379,8 @@ export function V86(options)
         // the ARM core: device registers of the virt machine (src/virt/io.js)
         "a64_mmio_read": (owner, offset, width) => cpu.io.mmio_read(owner, offset, width),
         "a64_mmio_write": (owner, offset, width, value) => { cpu.io.mmio_write(owner, offset, width, value); },
+        // Primary device accesses are already synchronous on this thread.
+        "a64_io_fence": () => {},
         // the arm32 GLES backdoor's calls (src/arm/backdoor_a32.js): r0 to r3, the answer for r0
         "a32_backdoor": (r0, r1, r2, r3) => cpu.backdoor_call(r0, r1, r2, r3),
         // extended RAM pages (src/extended_memory.js)
@@ -622,12 +626,13 @@ V86.prototype.continue_init = async function(emulator, options)
 
     settings.acpi = options.acpi;
     settings.machine_type = this.machine_type;
+    settings.ios_display = this.machine_type === "s5l8940" && !!(options.ios?.display || options.gles_backdoor);
     settings.pcie_root_ports = options.pcie_root_ports;
     settings.hpet = options.hpet;
     settings.smbus = options.smbus;
     settings["ahci_test_drives"] = options["ahci_test_drives"]; // (tests only, see cpu.js)
     settings["ahci_test_pci_id"] = options["ahci_test_pci_id"];
-    settings.cpu_cores = options.cpu_cores;
+    settings.cpu_cores = options.cpu_cores ?? (this.machine_type === "s5l8940" ? 2 : undefined);
     settings.qemu_compatible = options.qemu_compatible;
     settings.parallel = this.parallel_requested;
     settings.parallel_fault = options["parallel_fault"];   // (test hook, src/parallel/vcpu.js)
@@ -651,7 +656,7 @@ V86.prototype.continue_init = async function(emulator, options)
     settings["x87_jit_cache"] = options["x87_jit_cache"];
     settings.load_devices = true;
     settings.memory_size = options.memory_size || (this.machine_type === SYBORG_MACHINE ? SYBORG_PROFILE.ram_size :
-        (this.machine_type === "s5l8930" ? 512 : 64) * 1024 * 1024);
+        (["s5l8930", "s5l8940"].includes(this.machine_type) ? 512 : 64) * 1024 * 1024);
     settings.high_memory_size = options.high_memory_size;
     settings.extended_memory_size = options.extended_memory_size;
     settings.extended_memory_cache = options.extended_memory_cache;
@@ -668,7 +673,8 @@ V86.prototype.continue_init = async function(emulator, options)
     settings.uart3 = options.uart3;
     settings.parallel1 = options.parallel1;
     settings.cmdline = options.ios ? options.ios.boot_args : options.cmdline;
-    settings.ios_network = !!options.ios?.network;
+    settings.ios_cellular = !!options.ios?.cellular;
+    settings.ios_cellular_cdc = options.apple_build === "10B329";
     settings.symbian = options["symbian"];
     settings.syborg_media = {};
     settings.preserve_mac_from_state_image = options.preserve_mac_from_state_image;
@@ -768,7 +774,7 @@ V86.prototype.continue_init = async function(emulator, options)
     }
     if(!options.disable_mouse)
     {
-        this.mouse_adapter = new MouseAdapter(this.bus, screen_options.container, this.machine_type === "s5l8930");
+        this.mouse_adapter = new MouseAdapter(this.bus, screen_options.container, ["s5l8930", "s5l8940"].includes(this.machine_type));
     }
 
     // Pointer lock is not needed while the guest uses absolute pointer
@@ -1019,6 +1025,9 @@ V86.prototype.continue_init = async function(emulator, options)
             case "ios_nand":
                 settings.ios_nand = buffer;
                 break;
+            case "ios_boot_media":
+                settings.ios_boot_media = buffer;
+                break;
             case "ios_bootlogo":
                 settings.ios_bootlogo = buffer.buffer;
                 break;
@@ -1189,6 +1198,21 @@ V86.prototype.continue_init = async function(emulator, options)
         if(options.ios?.nand_boot && (!options.ios.nand || options.ios.kernelcache || options.ios.devicetree))
             throw new Error("ios.nand_boot requires a NAND image and supplies its own kernel and device tree");
     }
+    const n94_media = options.ios?.boot_media;
+    if(n94_media && this.machine_type !== "s5l8940") throw new Error("ios.boot_media requires an iPhone 4s");
+    const n94_profile = n94_media ? ios_restore("iPhone4,1", options.apple_build) : null;
+    if(this.machine_type === "s5l8940")
+    {
+        if(options.ios?.nand_boot || options.kernel || options.dtb || options.initrd)
+            throw new Error("Use the ios boot options on the iPhone 4s");
+        if(n94_media)
+        {
+            if(!n94_profile || !options.ios.nand || options.ios.kernelcache || options.ios.devicetree || options.ios.ramdisk || options.ios.bootlogo)
+                throw new Error("iPhone 4s boot media requires apple_build, a prepared NAND and no separate boot files");
+        }
+        else if(!options.ios?.kernelcache || !options.ios.devicetree)
+            throw new Error("iPhone 4s boot requires ios.kernelcache and ios.devicetree, or ios.boot_media and ios.nand");
+    }
     if(this.machine_type === SYBORG_MACHINE)
     {
         for(const key of SYBORG_BOOT_FILES) add_file("symbian_" + key, options["symbian"][key]);
@@ -1196,6 +1220,8 @@ V86.prototype.continue_init = async function(emulator, options)
     add_file("initrd", options.ios ? options.ios.ramdisk : options.initrd);
     add_file("kernel", options.ios ? options.ios.kernelcache : options.kernel);
     if(options.ios?.nand) add_file("ios_nand", options.ios.nand.get ? options.ios.nand : Object.assign({}, options.ios.nand, { async: true }));
+    if(n94_media?.disk_option === "read_write" || n94_media?.get)
+        add_file("ios_boot_media", n94_media.get ? n94_media : Object.assign({}, n94_media, { async: true }));
     add_file("ios_bootlogo", options.ios && options.ios.bootlogo);
     add_file("dtb", options.ios ? options.ios.devicetree : options.dtb);
     add_file("android_vendor_ramdisk", options.android && options.android.vendor_ramdisk);
@@ -1372,6 +1398,26 @@ V86.prototype.continue_init = async function(emulator, options)
             settings.kernel = boot.kernel;
             settings.dtb = boot.tree;
             settings.ios_bootlogo = boot.logo;
+            if(boot.install) settings.ios_install_boot = boot;
+        }
+        if(n94_media)
+        {
+            const buffer = settings.ios_boot_media;
+            const source = buffer ? null : is_opfs_url(n94_media.url) ? await opfs_file(n94_media.url, "iPhone 4s boot media") : n94_media.buffer;
+            const size = buffer?.byteLength ?? (source instanceof ArrayBuffer ? source.byteLength : source?.size ?? n94_media.size);
+            if(size !== undefined && size !== ios_media_size(n94_profile)) throw new Error("Incorrect iPhone 4s boot media size");
+            const boot = await read_ios_media(async (offset, length) => {
+                if(buffer) return new Promise((resolve, reject) => buffer.get(offset, length, (bytes, error) => error ? reject(error) : resolve(bytes)));
+                if(source instanceof ArrayBuffer) return new Uint8Array(source.slice(offset, offset + length));
+                if(source) return new Uint8Array(await source.slice(offset, offset + length).arrayBuffer());
+                if(!n94_media.url) throw new Error("Missing iPhone 4s boot media file");
+                const data = await load_whole_file("iPhone 4s boot media", n94_media.url, { range: { start: offset, length } });
+                return new Uint8Array(/** @type {!ArrayBuffer|!Uint8Array} */ (data));
+            }, n94_profile);
+            settings.kernel = new Uint8Array(boot.kernel).buffer;
+            settings.dtb = new Uint8Array(boot.tree).buffer;
+            settings.ios_bootlogo = boot.logo ? new Uint8Array(boot.logo).buffer : undefined;
+            settings.ios_no_effaceable = n94_profile.build === "13G37";
             if(boot.install) settings.ios_install_boot = boot;
         }
         // (a floppy written back is used as it is: a floppy format's size)

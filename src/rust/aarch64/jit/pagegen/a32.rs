@@ -34,14 +34,18 @@ pub struct Inst32 {
 #[derive(Clone, Copy)]
 pub enum Kind {
     Nop,
+    /// ARMv7 barriers: a host fence, with an interpreter retry for pending I/O/TLBI.
+    Barrier {
+        dsb: bool,
+    },
     /// PL1 CPSID without a mode change: only sets A/I/F mask bits.
     MaskInterrupts {
         mask: u32,
     },
     /// the interpreter's execute (pages::a32_page_helper)
     Helper,
-    /// A known synchronization helper's explicit GPR operands. It still
-    /// commits/reloads every live local around the original interpreter.
+    /// A known synchronization helper's explicit GPR operands. Only these
+    /// locals need synchronization around the original interpreter.
     RegisterHelper {
         mask: u16,
     },
@@ -186,6 +190,13 @@ pub enum Kind {
         rm: u8,
         cond: u8,
     },
+    /// UQSUB8: four unsigned saturating byte differences. No NZCV/Q/GE effects.
+    ByteSubSaturate {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        cond: u8,
+    },
     /// VLDR, VSTR (`single`: one register at Rn plus or minus `imm`; Rn 15
     /// a literal), VLDM, VSTM, VPUSH, VPOP: `count` S (or with `double` D)
     /// registers from `first`, word aligned and in one page (Q6.3)
@@ -298,6 +309,7 @@ impl Kind {
             Self::FpHelper
             | Self::ItFpHelper { .. }
             | Self::Nop
+            | Self::Barrier { .. }
             | Self::MaskInterrupts { .. }
             | Self::It
             | Self::Neon { .. }
@@ -329,6 +341,7 @@ impl Kind {
             Self::Multiply { rd, rn, rm, ra, .. } => reg(rd) | reg(rn) | reg(rm) | reg(ra),
             Self::MultiplyLong { lo, hi, rn, rm, .. } => reg(lo) | reg(hi) | reg(rn) | reg(rm),
             Self::Extend { rd, rn, rm, .. } => reg(rd) | reg(rn) | reg(rm),
+            Self::ByteSubSaturate { rd, rn, rm, .. } => reg(rd) | reg(rn) | reg(rm),
             Self::Dual { rt, rt2, rn, .. } => reg(rt) | reg(rt2) | reg(rn),
             Self::Bits { rd, rm, .. } => reg(rd) | reg(rm),
             Self::FpMemory { rn, .. } => reg(rn),
@@ -376,6 +389,7 @@ pub enum NeonForm {
 pub fn kind_name(kind: &Kind) -> String {
     match kind {
         Kind::Nop => "nop".into(),
+        Kind::Barrier { dsb } => if *dsb { "dsb" } else { "dmb/isb" }.into(),
         Kind::MaskInterrupts { .. } => "cpsid".into(),
         Kind::Helper => "helper".into(),
         Kind::RegisterHelper { .. } => "register-helper".into(),
@@ -396,6 +410,7 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::Extend { cond, .. } => format!("extend/{}", cond),
         Kind::Dual { .. } => "dual".into(),
         Kind::Bits { cond, .. } => format!("bits/{}", cond),
+        Kind::ByteSubSaturate { cond, .. } => format!("uqsub8/{}", cond),
         Kind::FpMemory { .. } => "fpmem".into(),
         Kind::FpArith { .. } => "fparith".into(),
         Kind::FpCompare { .. } => "fpcmp".into(),
@@ -1193,6 +1208,25 @@ fn synchronization_gprs(word: u32, thumb: bool) -> Option<u16> {
     Some(reg(rn) | reg(rt) | if pair { reg(rt2) } else { 0 } | if load { 0 } else { reg(status) })
 }
 
+fn native_barrier(word: u32, thumb: bool) -> Option<Kind> {
+    let encoding = word & 0xFFFF_FFF0;
+    let dsb = if thumb {
+        match encoding {
+            0xF3BF_8F40 => true,
+            0xF3BF_8F50 | 0xF3BF_8F60 => false,
+            _ => return None,
+        }
+    }
+    else {
+        match encoding {
+            0xF57F_F040 => true,
+            0xF57F_F050 | 0xF57F_F060 => false,
+            _ => return None,
+        }
+    };
+    Some(Kind::Barrier { dsb })
+}
+
 /// A32: the instruction's kind at `offset`; None: a single step
 fn a32(word: u32, offset: u16) -> Option<Kind> {
     let cond = (word >> 28) as u8;
@@ -1383,6 +1417,12 @@ fn t32(word: u32, length: u8, offset: u16) -> Option<Kind> {
                 if hw1 & 0xFFF0 == 0xE8D0 && hw2 & 0xFFE0 == 0xF000 {
                     return None;
                 }
+                // LDREX's fixed 1111 field is not a second destination.
+                // Keep validated exclusives in the synchronization helper,
+                // which also handles reservations, faults and spin yields.
+                if synchronization_gprs(word, true).is_some() {
+                    return Some(Kind::Helper);
+                }
                 let load = hw1 & 1 << 4 != 0;
                 return (!(load && (rt == 15 || rd == 15))).then_some(Kind::Helper);
             }
@@ -1508,7 +1548,13 @@ fn multiple(
 fn a32_native(word: u32) -> Option<Kind> {
     let cond = (word >> 28) as u8;
     if cond == 15 {
-        return None;
+        // The interpreter treats these exact PLD/PLDW/PLI forms as hints;
+        // even an unmapped address causes no memory access or exception.
+        return (word & 0xFF30_F000 == 0xF510_F000
+            || word & 0xFF30_F010 == 0xF710_F000
+            || word & 0xFF70_F000 == 0xF450_F000
+            || word & 0xFF70_F010 == 0xF650_F000)
+            .then_some(Kind::Nop);
     }
     if word & 0x0FFF_FFFF == 0x0320_F000 {
         return Some(Kind::Nop);
@@ -1519,6 +1565,14 @@ fn a32_native(word: u32) -> Option<Kind> {
     }
     let rn = (word >> 16 & 15) as u8;
     let rm = (word & 15) as u8;
+    if cfg!(target_feature = "simd128") && word & 0x0FF0_0FF0 == 0x0660_0FF0 {
+        return (rd != 15 && rn != 15 && rm != 15).then_some(Kind::ByteSubSaturate {
+            rd,
+            rn,
+            rm,
+            cond,
+        });
+    }
     let p = word & 1 << 24 != 0;
     let u = word & 1 << 23 != 0;
     let w = word & 1 << 21 != 0;
@@ -2104,9 +2158,16 @@ fn t32_native32(hw1: u32, hw2: u32, rn: u8, rd: u8, rt: u8, rm: u8, s: bool) -> 
     }
     if hw1 >> 11 == 0b11110 && hw2 & 0x8000 == 0 {
         if hw1 & 1 << 9 == 0 {
+            let op = hw1 >> 5 & 15;
+            if rd == 13
+                && rn != 13
+                && (op != 0b1101 || s || !crate::aarch64::t32::ios_sub_sp_from_register(rn.into()))
+            {
+                return None;
+            }
             let (value, carry) =
                 thumb_expand((hw1 >> 10 & 1) << 11 | (hw2 >> 12 & 7) << 8 | hw2 & 0xFF)?;
-            return t32_data(hw1 >> 5 & 15, s, rd, rn, Operand::Imm { value, carry });
+            return t32_data(op, s, rd, rn, Operand::Imm { value, carry });
         }
         // the plain binary immediates: ADDW, SUBW (ADR with the PC), MOVW, MOVT
         let imm12 = (hw1 >> 10 & 1) << 11 | (hw2 >> 12 & 7) << 8 | hw2 & 0xFF;
@@ -2195,6 +2256,17 @@ fn t32_native32(hw1: u32, hw2: u32, rn: u8, rd: u8, rt: u8, rm: u8, s: bool) -> 
         let load = hw1 & 1 << 4 != 0;
         let signed = hw1 & 1 << 8 != 0;
         let size = (hw1 >> 5 & 3) as u8;
+        if load && rt == 15 && size < 2 {
+            // PLD/PLI: validate the addressing form just as t32_load_store
+            // does, then issue no load. Invalid registers/writeback must
+            // still reach the interpreter's exception path.
+            let valid = rn == 15
+                || hw1 & 0x80 != 0
+                || hw2 & 0xFC0 == 0 && rm != 13 && rm != 15
+                || hw2 & 0xF00 == 0xE00
+                || hw2 & 0xD00 == 0xC00;
+            return valid.then_some(Kind::Nop);
+        }
         if size == 3 || rt == 15 || rt == 13 && !(size == 2 && !signed) {
             return None;
         }
@@ -2304,9 +2376,19 @@ fn t32_native32(hw1: u32, hw2: u32, rn: u8, rd: u8, rt: u8, rm: u8, s: bool) -> 
             cond: 14,
         });
     }
+    if cfg!(target_feature = "simd128") && hw1 & 0xFFF0 == 0xFAC0 && hw2 & 0xF0F0 == 0xF050 {
+        return (![rd, rn, rm].iter().any(|&r| r == 13 || r == 15)).then_some(
+            Kind::ByteSubSaturate {
+                rd,
+                rn,
+                rm,
+                cond: 14,
+            },
+        );
+    }
     if hw1 >> 7 == 0b111110100 && hw2 >> 12 == 15 && hw2 & 0xF0 == 0 {
         // LSL, LSR, ASR, ROR of a register (Rm the amount)
-        if rd >= 13 || rn >= 13 || rm >= 13 {
+        if [rd, rn, rm].iter().any(|&r| r == 13 || r == 15) {
             return None;
         }
         return Some(Kind::Data {
@@ -2528,8 +2610,17 @@ fn t32_native_it(word: u32, length: u8, itstate: u8) -> Option<Kind> {
     {
         return Some(Kind::ItFpHelper { cond });
     }
-    let mut kind =
-        t32_native(word, length).or_else(|| last.then(|| t32_return(word, length)).flatten())?;
+    let mut kind = t32_native(word, length)
+        .or_else(|| last.then(|| t32_return(word, length)).flatten())
+        .or_else(|| {
+            // Only the exact last-slot BX LR form. Other branches/calls
+            // retain their existing interpreted IT-state handling.
+            (last && length == 2 && word == 0x4770).then_some(Kind::Exchange {
+                rm: 14,
+                link: false,
+                cond,
+            })
+        })?;
     match &mut kind {
         Kind::Nop => {},
         Kind::Data { op, s, cond: c, .. } => {
@@ -2544,9 +2635,11 @@ fn t32_native_it(word: u32, length: u8, itstate: u8) -> Option<Kind> {
         | Kind::Multiply { cond: c, .. }
         | Kind::MultiplyLong { cond: c, .. }
         | Kind::Extend { cond: c, .. }
+        | Kind::ByteSubSaturate { cond: c, .. }
         | Kind::Bits { cond: c, .. } => *c = cond,
         Kind::Mem { rt, cond: c, .. } if *rt != 15 || last => *c = cond,
         Kind::Multiple { list, cond: c, .. } if last && *list & 0x8000 != 0 => *c = cond,
+        Kind::Exchange { cond: c, .. } if last => *c = cond,
         _ => return None,
     }
     Some(kind)
@@ -2648,7 +2741,8 @@ pub(super) fn discover(
                 if thumb { t32_native(word, length) } else { a32_native(word) }.or_else(|| {
                     (length == 4)
                         .then(|| {
-                            fp_memory(word, thumb)
+                            native_barrier(word, thumb)
+                                .or_else(|| fp_memory(word, thumb))
                                 .or_else(|| fp_data(word, thumb))
                                 .or_else(|| transfer(word, thumb, env.el1))
                                 .or_else(|| env.neon.then(|| neon_data(word, thumb)).flatten())
@@ -3561,6 +3655,18 @@ impl Emitter<'_> {
     /// (pages::a32_page_helper), a refusal retried in the interpreter
     fn a32_helper(&mut self, word: u32, length: u8, offset: u16) {
         self.a32_helper_sync(word, length, offset, true);
+    }
+
+    fn a32_register_helper(&mut self, word: u32, length: u8, offset: u16, mask: u16) {
+        // The validated instruction only reads/writes its named operands.
+        // PC and access-cache state still use the usual helper protocol.
+        // Restore the page mask before emitting any later instructions or
+        // the common exit epilogue, which commits ALL live locals on retry,
+        // exception or a completed load-exclusive's spin yield.
+        let page_mask = self.a32_gpr_mask;
+        self.a32_gpr_mask &= mask;
+        self.a32_helper_sync(word, length, offset, true);
+        self.a32_gpr_mask = page_mask;
     }
 
     /// The decoded scalar/NEON arithmetic and comparisons use only FP
@@ -4633,6 +4739,19 @@ impl Emitter<'_> {
                 e.dual(load, rt, rt2, rn, imm, add, ix, writeback, offset)
             }),
             Kind::Bits { op, rd, rm, cond } => self.when(cond, |e| e.bits(op, rd, rm)),
+            Kind::ByteSubSaturate { rd, rn, rm, cond } => self.when(cond, |e| {
+                // Host SIMD only: this integer instruction does not access
+                // guest FP/vector state or depend on CPACR/FPEXC. Portable
+                // Wasm builds retain the interpreter's original helper.
+                e.r32(rn);
+                e.b.simd(0x11); // i32x4.splat
+                e.r32(rm);
+                e.b.simd(0x11);
+                e.b.simd(0x73); // i8x16.sub_sat_u
+                e.b.simd_lane(0x1B, 0); // i32x4.extract_lane
+                e.si(A0);
+                e.set_r32(rd, A0);
+            }),
             Kind::FpMemory {
                 load,
                 double,
@@ -4685,6 +4804,19 @@ impl Emitter<'_> {
                 cond,
             } => self.when(cond, |e| e.fp_move(kind, double, d, n, m, offset)),
             Kind::It | Kind::Nop => {},
+            Kind::Barrier { dsb } => {
+                if crate::parallel::active() {
+                    self.load32(crate::aarch64::bus::posted_io_address());
+                    if dsb {
+                        self.load32(crate::aarch64::tlb::pending_address());
+                        self.b.or_i32();
+                    }
+                    // Retry materializes every live register before the
+                    // original barrier drains I/O or waits for remote TLBI.
+                    self.retry_if(offset);
+                }
+                self.b.guest_fence();
+            },
             Kind::Neon { form, q, d, n, m } => {
                 self.neon(form, q, d, n, m, i.word, i.length, offset)
             },
@@ -4699,7 +4831,10 @@ impl Emitter<'_> {
             } => self.when(cond, |e| {
                 e.transfer(op, rt, address, size, signed, q, offset)
             }),
-            Kind::Helper | Kind::RegisterHelper { .. } => self.a32_helper(i.word, i.length, offset),
+            Kind::Helper => self.a32_helper(i.word, i.length, offset),
+            Kind::RegisterHelper { mask } => {
+                self.a32_register_helper(i.word, i.length, offset, mask)
+            },
             Kind::FpHelper => self.a32_fp_helper(i.word, i.length, offset),
             Kind::ItFpHelper { cond } => {
                 self.when(cond, |e| e.a32_fp_helper(i.word, i.length, offset))

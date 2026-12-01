@@ -20,3 +20,12 @@ test("a failed durable flush never publishes trust or resumes the CPU",async()=>
  await assert.rejects(persist_install_boot(emulator,install),/storage unavailable/);
  assert.equal(events[0],"stop");assert.equal(events[1].phase,"interrupted");assert.ok(!events.includes("publish"));assert.ok(!events.includes("run"));
 });
+test("N94 refuses a readonly boot image before starting an IPA transfer", async () => {
+ const emulator = new Emulator(); let began = false;
+ emulator.is_running = () => true;
+ emulator.v86 = {cpu:{devices:{apple_nand:{buffer:{writeback:true}},ios_install:{
+  state:{model:"iPhone4,1",build:"13G37"},begin:()=>{began=true;},status:()=>({available:true})}},ios_boot_media:{writeback:false}}};
+ assert.equal((await emulator.ios_install_status()).phase,"readonly");
+ await assert.rejects(emulator.ios_install_begin({}),/writable iPhone boot media/);
+ assert.equal(began,false);
+});

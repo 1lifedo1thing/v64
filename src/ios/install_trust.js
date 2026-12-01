@@ -1,4 +1,4 @@
-import { N90_TRUST_CAPACITY, n90_kernel_hashes, n90_trust_kernel } from "./guest_load.js";
+import { install_target, install_kernel_hashes, trust_install_kernel } from "./install_target.js";
 import { SHA256 } from "../image/sha256.js";
 
 const fail = message => { throw new Error("iPhone install state: " + message); };
@@ -9,19 +9,22 @@ export function install_hashes(state)
     validate_install_state(state);
     const all = [...state.system_hashes, ...state.apps.flatMap(a => a.hashes), ...(state.pending?.hashes || [])];
     const hashes = [...new Set(all)].sort();
-    if(hashes.length > N90_TRUST_CAPACITY) fail("application code trust capacity exceeded");
+    if(hashes.length > install_target(state).capacity) fail("application code trust capacity exceeded");
     return hashes;
 }
 
 export function validate_install_state(state)
 {
-    if(!state || state.format !== "v86-ios-install-state" || state.version !== 1 || state.build !== "10B329" ||
+    let capacity;
+    try { capacity = install_target(state || {}).capacity; }
+    catch{ fail("invalid or unsupported state target"); }
+    if(!state || state.format !== "v86-ios-install-state" || state.version !== 1 || !state.build ||
         !Number.isSafeInteger(state.generation) || state.generation < 1 || state.generation > 0xFFFFFFFF ||
         typeof state.token !== "string" || !/^[0-9a-f]{64}$/.test(state.token) ||
-        !Array.isArray(state.system_hashes) || !state.system_hashes.length || !Array.isArray(state.apps) || state.apps.length > N90_TRUST_CAPACITY)
+        !Array.isArray(state.system_hashes) || !state.system_hashes.length || !Array.isArray(state.apps) || state.apps.length > capacity)
         fail("invalid or unsupported state");
     const check = hashes => {
-        if(!Array.isArray(hashes) || !hashes.length || hashes.length > N90_TRUST_CAPACITY || hashes.some(h => typeof h !== "string" || !/^[0-9a-f]{40}$/.test(h)))
+        if(!Array.isArray(hashes) || !hashes.length || hashes.length > capacity || hashes.some(h => typeof h !== "string" || !/^[0-9a-f]{40}$/.test(h)))
             fail("invalid code hashes");
     };
     check(state.system_hashes);
@@ -40,11 +43,13 @@ export function validate_install_state(state)
     return state;
 }
 
-export function initial_install_state(kernel, offline = true)
+export function initial_install_state(kernel, offline = true, selected = undefined)
 {
-    const system_hashes = n90_kernel_hashes(kernel).map(hex);
+    const target = install_target(selected);
+    const system_hashes = install_kernel_hashes(kernel, target).map(hex);
     const token = hex(globalThis.crypto.getRandomValues(new Uint8Array(32)));
-    return validate_install_state({ format: "v86-ios-install-state", version: 1, build: "10B329", generation: 1,
+    return validate_install_state({ format: "v86-ios-install-state", version: 1, build: target.build,
+        ...(selected ? { model: target.model } : {}), generation: 1,
         token, offline, system_hashes, apps: [], pending: null });
 }
 
@@ -58,7 +63,7 @@ export function stage_install_trust(kernel, state, manifest, install_id)
         prepared_sha256: manifest.prepared_sha256, hashes: manifest.trusted.flatMap(c => c.cdhashes) };
     const next = { ...state, generation: state.generation + 1, pending };
     const hashes = install_hashes(next);
-    return { kernel: n90_trust_kernel(kernel, hashes.map(unhex)), state: next };
+    return { kernel: trust_install_kernel(kernel, hashes.map(unhex), state), state: next };
 }
 
 export function finish_install_trust(state, installed)
@@ -74,7 +79,7 @@ export function reset_install_trust(kernel, state)
 {
     validate_install_state(state);
     const next = { ...state, generation: state.generation + 1, apps: [], pending: null };
-    return { kernel: n90_trust_kernel(kernel, install_hashes(next).map(unhex)), state: next };
+    return { kernel: trust_install_kernel(kernel, install_hashes(next).map(unhex), state), state: next };
 }
 
 export function install_allowlist(state)

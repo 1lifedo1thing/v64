@@ -1,12 +1,12 @@
 // An iPhone's IPSW (docs/plan/iphone4-plan.md S0): a zip of the restore
-// firmware. The user brings it and the keys (The Apple Wiki's key page, as
-// the key file below); this decrypts and checks each image and takes out
+// firmware. The user supplies the archive; public decryption parameters for
+// supported builds are bundled. This decrypts and checks each image and takes out
 // what the s5l8930 machine boots: the kernelcache (a Mach-O), the device
 // tree, the restore ramdisk (HFS+) and the root filesystem's system
 // partition (HFSX). The archive is read through read(offset, length), which
 // returns bytes or a promise of them (a file in node, a File's slices).
 //
-// The key file (never in the repository: docs/plan/iphone4-plan.md "法律与分发"):
+// An optional key file can override the bundled parameters:
 //   { "format": "v86-ios-keys", "version": 1, "device": "iPhone3,1", "build": "10B329", ...,
 //     "images": { "<the key page's item>": { "file": "<name in the IPSW>", "iv": "<hex>", "key": "<hex>" } } }
 // RootFileSystem has a 36-byte key and no IV.
@@ -21,41 +21,54 @@ import { udif_trailer, udif_partitions, udif_partition_stream, inflate_zlib, CHU
 import { SHA1 } from "./crypto.js";
 import { dt_parse, dt_property, dt_strings, dt_walk } from "../apple/devicetree.js";
 import { macho_parse, CPU_TYPE_ARM } from "../apple/macho.js";
-import { N90_RESTORE } from "./catalog.js";
+import { IOS_RESTORES, ios_restore_label } from "./catalog.js";
+import { read_restore_tree } from "./boot_media.js";
+import { firmware_keys } from "./firmware_keys.js";
+
+export { read_restore_tree };
 
 export const KEY_FORMAT = "v86-ios-keys";
 
 // The Apple Wiki's JSON names each row after the firmware key page and image.
-function wiki_n90_keys(source)
+function wiki_keys(source, profile)
 {
-    const model = N90_RESTORE;
     const names = new Map([["kernelcache", "Kernelcache"], ["devicetree", "DeviceTree"],
         ["restoreramdisk", "RestoreRamdisk"], ["rootfs", "RootFileSystem"], ["applelogo", "AppleLogo"]]);
     const images = {};
     for(const [id, row] of Object.entries(source))
     {
-        if(!id.startsWith(model.wiki_keys_title + "#")) continue;
+        if(!id.startsWith(profile.wiki_keys_title + "#")) continue;
         const name = names.get(id.split("##").at(-1));
         if(!name) continue;
         if(Object.hasOwn(images, name)) throw new Error(`keys: more than one entry for ${name}`);
         images[name] = { file: row?.filename?.[0], key: row?.key?.[0], iv: row?.iv?.[0] };
     }
-    return Object.keys(images).length ? { format: KEY_FORMAT, version: 1, device: model.model, build: model.build, images } : source;
+    return Object.keys(images).length ? { format: KEY_FORMAT, version: 1, device: profile.model, build: profile.build, images } : null;
 }
 
 /**
  * A key file, checked
- * @param {string|Object} source
+ * @param {string|Object|null|undefined} source null/undefined selects the bundled profile
+ * @param {typeof IOS_RESTORES[number]} [profile]
  * @return {Object}
  */
-export function keys_parse(source)
+export function keys_parse(source, profile)
 {
+    if((source === null || source === undefined) && profile) source = firmware_keys(profile.model, profile.build);
     let keys;
     try { keys = typeof source === "string" ? JSON.parse(source) : source; }
     catch{ throw new Error("The keys file is not valid JSON. Save or paste the full response from JSON → Keys."); }
-    if(keys && typeof keys === "object" && !keys.format) keys = wiki_n90_keys(keys);
+    const profiles = profile ? [profile] : IOS_RESTORES;
+    if(keys && typeof keys === "object" && !keys.format)
+    {
+        const matches = profiles.map(p => wiki_keys(keys, p)).filter(Boolean);
+        if(matches.length > 1) throw new Error("The keys JSON contains several firmware builds. Select a firmware build first.");
+        keys = matches[0];
+    }
     if(keys?.format !== KEY_FORMAT || keys.version !== 1)
-        throw new Error(`Choose the iPhone3,1 (10B329) keys JSON from The Apple Wiki or a ${KEY_FORMAT} version 1 file.`);
+        throw new Error(`Choose the keys JSON for ${profiles.map(p => `${p.model} (${p.build})`).join(", ")} from The Apple Wiki or a ${KEY_FORMAT} version 1 file.`);
+    if(profile && (keys.device !== profile.model || keys.build !== profile.build))
+        throw new Error(`The keys must be for ${profile.model} build ${profile.build}`);
     if(typeof keys.images !== "object" || !keys.images) throw new Error("keys: no images");
     for(const [name, image] of Object.entries(keys.images))
     {
@@ -72,6 +85,19 @@ export function keys_parse(source)
     return keys;
 }
 
+const MANIFEST_COMPONENTS = { Kernelcache: "KernelCache", DeviceTree: "DeviceTree", RestoreRamdisk: "RestoreRamDisk",
+    RootFileSystem: "OS", AppleLogo: "AppleLogo" };
+
+function identity_components(identity)
+{
+    return Object.fromEntries(Object.entries(MANIFEST_COMPONENTS).map(([name, key]) => [name, identity?.Manifest?.[key]?.Info?.Path ?? null]));
+}
+
+function erase_identity(identities)
+{
+    return identities.find(i => i.Info?.RestoreBehavior === "Erase" || /Erase/.test(i.Info?.Variant || ""));
+}
+
 /**
  * The archive's members and what its plists say
  * @param {function(number, number): (!Uint8Array|!Promise<!Uint8Array>)} read
@@ -86,25 +112,62 @@ export async function ipsw_open(read, size)
     const manifest = await plist("BuildManifest.plist");
     const restore = await plist("Restore.plist");
     if(!manifest && !restore) throw new Error("IPSW: neither BuildManifest.plist nor Restore.plist: not an IPSW");
-    // (the erase install's identity names the files)
-    const identity = manifest?.BuildIdentities?.find(i => /Erase/.test(i.Info?.Variant || "")) ?? manifest?.BuildIdentities?.[0];
-    const path_of = key => identity?.Manifest?.[key]?.Info?.Path ?? null;
+    const identities = manifest?.BuildIdentities || [];
+    const components = identity_components(erase_identity(identities) || identities[0]);
     return {
-        read, size, entries,
+        read, size, entries, identities,
         version: manifest?.ProductVersion ?? restore?.ProductVersion,
         build: manifest?.ProductBuildVersion ?? restore?.ProductBuildVersion,
         product_types: manifest?.SupportedProductTypes ?? (restore?.SupportedProductTypes || [restore?.ProductType]).filter(Boolean),
         boards: (restore?.DeviceMap || []).map(d => d.BoardConfig).filter(Boolean),
-        kernelcache: path_of("KernelCache"),
-        devicetree: path_of("DeviceTree"),
-        restore_ramdisk: path_of("RestoreRamDisk"),
-        system_image: path_of("OS"),
+        kernelcache: components.Kernelcache,
+        devicetree: components.DeviceTree,
+        restore_ramdisk: components.RestoreRamdisk,
+        system_image: components.RootFileSystem,
         /** @param {string} file @return {?Object} the member whose name ends in file */
         member(file)
         {
             return entries.find(e => e.name === file || e.name.endsWith("/" + file)) || null;
         },
     };
+}
+
+// Select the board before selecting its erase identity. Two different phones
+// can share a build number, and an archive can name more than one board.
+export function select_ipsw_restore(ipsw, expected)
+{
+    const profile = expected || IOS_RESTORES.find(p => p.build === ipsw.build && p.version === ipsw.version &&
+        ipsw.product_types.includes(p.model) && ipsw.boards.some(board => board.toLowerCase() === p.board));
+    if(!profile) throw new Error(`Unsupported IPSW: ${ipsw.product_types.join(", ")} (${ipsw.build || "unknown build"}), boards ${ipsw.boards.join(", ") || "unknown"}`);
+    if(ipsw.build !== profile.build || ipsw.version !== profile.version || !ipsw.product_types.includes(profile.model))
+        throw new Error(`The IPSW is not for ${ios_restore_label(profile)}. Found ${ipsw.product_types.join(", ")} (${ipsw.build || "unknown build"})`);
+    if(!ipsw.boards.some(board => board.toLowerCase() === profile.board))
+        throw new Error(`Restore.plist: expected board ${profile.board}, found ${ipsw.boards.join(", ") || "no board"}`);
+    const boards = ipsw.identities.filter(i => i.Info?.DeviceClass?.toLowerCase() === profile.board);
+    const identity = erase_identity(boards);
+    if(!identity) throw new Error(`BuildManifest.plist: no erase identity for board ${profile.board}`);
+    return { profile, identity, components: identity_components(identity) };
+}
+
+export async function inspect_ipsw_restore(read, size, expected, progress = () => {})
+{
+    if(expected?.size !== undefined && size !== expected.size)
+        throw new Error(`Choose the original ${expected.file} (${expected.size} bytes)`);
+    const ipsw = await ipsw_open(read, size);
+    const restore = select_ipsw_restore(ipsw, expected);
+    if(await ipsw_sha1(read, size, done => progress("Checking IPSW", done, size)) !== restore.profile.sha1)
+        throw new Error(`The IPSW's SHA-1 does not match ${restore.profile.file}`);
+    return { ...ipsw, ...restore, kernelcache: restore.components.Kernelcache, devicetree: restore.components.DeviceTree,
+        restore_ramdisk: restore.components.RestoreRamdisk, system_image: restore.components.RootFileSystem };
+}
+
+export function ipsw_restore_key(ipsw, components, keys, name)
+{
+    const path = components[name];
+    const image = keys.images[name];
+    const entry = image && ipsw.member(image.file);
+    if(!path || !entry || entry.name !== path) throw new Error(`${name}: missing key or wrong IPSW member for ${path || "the selected BuildIdentity"}`);
+    return image;
 }
 
 /**
@@ -176,7 +239,7 @@ export function check_payload(type, plain)
     {
         const signature = latin1(plain, 0x400, 0x402);
         if(signature !== "H+" && signature !== "HX") throw new Error("ramdisk: no HFS+ volume header at 0x400");
-        return `HFS+ volume of ${u32be(plain, 0x428) * u32be(plain, 0x42C) >> 20} MiB`;
+        return `HFS+ volume of ${Math.floor(u32be(plain, 0x428) * u32be(plain, 0x42C) / (1 << 20))} MiB`;
     }
     if(type === "ibot" || type === "ibss" || type === "ibec" || type === "illb")
     {
@@ -253,7 +316,7 @@ async function rootfs_ends(ipsw, image, head, tail, progress)
  * @param {Object} ipsw
  * @param {Object} image
  * @param {function(number)=} progress
- * @return {!Promise<{summary: string, partitions: !Array<Object>, system: Object, trailer: Object}>}
+ * @return {!Promise<{summary: string, format: string, partitions: !Array<Object>, system: Object, trailer: Object}>}
  */
 export async function check_rootfs(ipsw, image, progress)
 {
@@ -271,8 +334,8 @@ export async function check_rootfs(ipsw, image, progress)
     const sector0 = first.type === CHUNK.ZLIB ? await inflate_zlib(raw) : raw;
     const summary = check_payload("rdsk", sector0).replace("HFS+ volume", "system partition: HFS+ volume");
     return {
-        summary: `DMG of ${trailer.sectors * 512 >> 20} MiB, ${partitions.length} partitions; ${system.name}; ${summary}`,
-        partitions, system, trailer,
+        summary: `DMG of ${Math.floor(trailer.sectors / 2048)} MiB, ${partitions.length} partitions; ${system.name}; ${summary}`,
+        format: latin1(sector0, 0x400, 0x402) === "HX" ? "HFSX" : "HFS+", partitions, system, trailer,
     };
 }
 
@@ -282,9 +345,10 @@ export async function check_rootfs(ipsw, image, progress)
  * @param {Object} keys keys_parse's
  * @param {function(string, boolean, string)} report
  * @param {function(string, number)=} progress
+ * @param {typeof IOS_RESTORES[number]} [profile]
  * @return {!Promise<number>} the failures
  */
-export async function ipsw_check(ipsw, keys, report, progress)
+export async function ipsw_check(ipsw, keys, report, progress, profile)
 {
     let failures = 0;
     for(const [name, image] of Object.entries(keys.images))
@@ -299,6 +363,7 @@ export async function ipsw_check(ipsw, keys, report, progress)
             else
             {
                 const payload = await ipsw_image(ipsw, image);
+                if(name === "DeviceTree" && profile) read_restore_tree(payload.data, profile);
                 text = `[${payload.type}] ` + check_payload(payload.type, payload.data);
             }
             report(name, true, text);
@@ -319,11 +384,11 @@ export async function ipsw_check(ipsw, keys, report, progress)
  * @param {Object} image the key file's RootFileSystem
  * @param {function(number, !Uint8Array): (Promise|undefined)} out
  * @param {function(string, number)=} progress
- * @return {!Promise<{size: number, name: string}>} the partition's
+ * @return {!Promise<{size: number, name: string, format: string}>} the partition's
  */
 export async function extract_system_partition(ipsw, image, out, progress)
 {
-    const { system, trailer } = await check_rootfs(ipsw, image, progress && (n => progress("check", n)));
+    const { system, trailer, format } = await check_rootfs(ipsw, image, progress && (n => progress("check", n)));
     const entry = ipsw.member(image.file);
     const partition = udif_partition_stream(system, out, trailer.data_fork_offset);
     const stream = vfdecrypt_stream(image.key, bytes => partition.write(bytes));
@@ -336,5 +401,5 @@ export async function extract_system_partition(ipsw, image, out, progress)
     });
     await stream.end();
     await partition.end();
-    return { size: system.sectors * 512, name: system.name };
+    return { size: system.sectors * 512, name: system.name, format };
 }

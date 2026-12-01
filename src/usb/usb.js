@@ -68,7 +68,7 @@ export function device_descriptor(d)
 /**
  * A configuration descriptor with what follows it (interfaces, class
  * descriptors, endpoints), its total length filled in
- * @param {{value: number, attributes: number, max_power: number, interfaces: number}} c
+ * @param {{value: number, attributes: number, max_power: number, interfaces: number, string_index: (number|undefined)}} c
  * @param {!Array<!Array<number>>} parts
  * @return {!Array<number>}
  */
@@ -76,7 +76,8 @@ export function configuration_descriptor(c, parts)
 {
     const rest = [].concat(...parts);
     const total = 9 + rest.length;
-    return [9, DESCRIPTOR_CONFIGURATION, total & 0xFF, total >> 8, c.interfaces, c.value, 0, c.attributes, c.max_power, ...rest];
+    return [9, DESCRIPTOR_CONFIGURATION, total & 0xFF, total >> 8, c.interfaces, c.value, c.string_index || 0,
+        c.attributes, c.max_power, ...rest];
 }
 
 /**

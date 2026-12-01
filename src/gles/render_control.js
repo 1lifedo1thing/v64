@@ -16,6 +16,7 @@
 // host's: here they give nothing.
 
 import { CONFIGS, CONFIG_ATTRIBUTES, EGL, EGL_STRINGS, choose_configs, configs_for, gl_string } from "./gles_caps.js";
+import { GL } from "./gles_formats.js";
 
 /** rcGetFBParam's parameters (gfxstream's host/FrameBuffer.h) */
 const FB_WIDTH = 1;
@@ -57,7 +58,7 @@ RenderControl.prototype.reset = function()
     this.contexts = new Map();
     /** @type {!Map<number, {config: number, width: number, height: number, color_buffer: number, owner: string}>} */
     this.surfaces = new Map();
-    /** @type {!Map<number, {width: number, height: number, format: number, refs: !Map<string, number>, updates: number, iosurface: (number|undefined), cpu_seed: (number|undefined)}>} */
+    /** @type {!Map<number, {width: number, height: number, format: number, refs: !Map<string, number>, updates: number, iosurface: (number|undefined), iosurface_format: (number|undefined), cpu_seed: (number|undefined)}>} */
     this.color_buffers = new Map();
     /** @type {!Map<number, {context: number, target: number, buffer: number, owner: string}>} */
     this.images = new Map();
@@ -220,7 +221,8 @@ const HANDLERS = {
     "v86UploadIOSurface": (rc, conn, [handle, seed, pixels]) =>
     {
         const cb = rc.color_buffers.get(handle);
-        if(!cb || !cb.iosurface || !cb.refs.has(owner_of(conn)) || !pixels || pixels.length !== cb.width * cb.height * 4) return 0;
+        const texel = cb?.iosurface_format === GL.LUMINANCE_ALPHA ? 2 : 4;
+        if(!cb || !cb.iosurface || !cb.refs.has(owner_of(conn)) || !pixels || pixels.length !== cb.width * cb.height * texel) return 0;
         if(cb.cpu_seed !== seed)
         {
             cb.updates++;
@@ -228,7 +230,8 @@ const HANDLERS = {
             // The native non-inverted texture attachment maps its first
             // texel row to IOSurface row zero. QuartzCore sets its own
             // texture and projection coordinates for that storage.
-            rc.events("color_buffer_update", handle, 0, 0, cb.width, cb.height, 0x80e1, 0x1401, pixels);
+            rc.events("color_buffer_update", handle, 0, 0, cb.width, cb.height, cb.iosurface_format ?? GL.BGRA_EXT,
+                GL.UNSIGNED_BYTE, pixels);
             cb.cpu_seed = seed;
         }
         return 1;
@@ -374,7 +377,8 @@ RenderControl.prototype.create_color_buffer = function(conn, width, height, form
 {
     if(!width || !height || width > 0x4000 || height > 0x4000) return 0;
     handle = handle || this.handle();
-    this.color_buffers.set(handle, { width, height, format, refs: new Map([[owner_of(conn), 1]]), updates: 0, iosurface: undefined, cpu_seed: undefined });
+    this.color_buffers.set(handle, { width, height, format, refs: new Map([[owner_of(conn), 1]]), updates: 0,
+        iosurface: undefined, iosurface_format: undefined, cpu_seed: undefined });
     this.events("color_buffer_create", handle, width, height, format);
     return handle;
 };
@@ -384,16 +388,31 @@ RenderControl.prototype.create_color_buffer = function(conn, width, height, form
  * semantics apply to all owners, including connections in other processes. */
 RenderControl.prototype.acquire_iosurface = function(conn, id, width, height, fourcc)
 {
-    if(!id || fourcc !== 0x42475241) return 0; // kCVPixelFormatType_32BGRA
+    if(!id || !width || !height || width > 0x4000 || height > 0x4000) return 0;
+    let format;
+    switch(fourcc)
+    {
+        case 0x42475241: format = GL.BGRA_EXT; break; // 'BGRA'
+        case 0x52474241: format = GL.RGBA; break; // 'RGBA'
+        case 0x4c413838: format = GL.LUMINANCE_ALPHA; break; // 'LA88' glyphs
+        default: return 0;
+    }
     for(const [handle, buffer] of this.color_buffers)
     {
-        if(buffer.iosurface !== id) continue;
-        if(buffer.width !== width || buffer.height !== height) return 0;
+        // The kernel can reuse an ID while a former owner's host lease is
+        // still open. Existing handles retain their own size and format.
+        if(buffer.iosurface !== id || buffer.width !== width || buffer.height !== height ||
+            (buffer.iosurface_format ?? GL.BGRA_EXT) !== format) continue;
         this.open_color_buffer(conn, handle);
         return handle;
     }
-    const handle = this.create_color_buffer(conn, width, height, 0x1908, 0);
-    if(handle) this.color_buffers.get(handle).iosurface = id;
+    const handle = this.create_color_buffer(conn, width, height, format === GL.LUMINANCE_ALPHA ? format : GL.RGBA, 0);
+    if(handle)
+    {
+        const buffer = this.color_buffers.get(handle);
+        buffer.iosurface = id;
+        buffer.iosurface_format = format;
+    }
     return handle;
 };
 

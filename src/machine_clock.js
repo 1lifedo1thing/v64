@@ -11,6 +11,10 @@ export function MachineClock(options)
     this.mode = options["mode"] || "normal";
     this.instructions_per_ms = options["instructions_per_ms"] === undefined ? 100000 : options["instructions_per_ms"];
     this.max_host_delta_ms = options["max_host_delta_ms"] === undefined ? 1000 : options["max_host_delta_ms"];
+    // A parallel machine cannot discard a gap seen by just one host thread:
+    // another core may have observed that interval already. Explicit pauses
+    // still park every worker and exclude the paused interval on resume.
+    this.shared_host_time = false;
     // (normal time: guest milliseconds per host millisecond, at most 1; below
     // 1 the guest's timeouts get more host time, for a CPU much slower than
     // the guest's software expects, as Bochs's ips; the wall clock lags)
@@ -73,12 +77,13 @@ MachineClock.prototype.now = function()
         else
         {
             this.host_last = host;
-            if(delta > this.max_host_delta_ms)
+            const limit = this.shared_host_time ? Infinity : this.max_host_delta_ms;
+            if(delta > limit)
             {
                 this.host_pause_count++;
                 this.discarded_host_ms += delta - this.max_host_delta_ms;
             }
-            this.time_ms += Math.min(delta, this.max_host_delta_ms) * this.rate;
+            this.time_ms += Math.min(delta, limit) * this.rate;
         }
     }
     return this.time_ms;

@@ -13,6 +13,7 @@ import { LOG_CPU } from "../const.js";
 import { CORE_STATE_RANGES } from "../state_layout.js";
 import { image_size, PAGE_SIZE } from "./relocate.js";
 import * as C from "./control.js";
+import { PostedFIFO } from "./posted_fifo.js";
 
 /* global __dirname, V86_BUNDLE */
 
@@ -55,6 +56,12 @@ export class ParallelMachine
         this.pending_reset = null;
         this.destroyed = false;
         this.served = 0;
+        // A5 register writes are posted in order, with bounded backpressure.
+        // Reads, barriers and parking drain them; every device stays here.
+        this.mmio_fifos = [];
+        this.wake_mmio = () => this.exports["parallel_kick"](0);
+        if(cpu.devices.apple_a5_smp)
+            for(let core = 1; core < this.cores; core++) this.mmio_fifos[core] = new PostedFIFO();
         this.sync_clock();
     }
 
@@ -100,6 +107,15 @@ export class ParallelMachine
                 "base": base, "core": core, "cores": this.cores,
                 "mem8": this.cpu.mem8.byteOffset, "memory_size": this.cpu.memory_size[0],
                 "settings": this.settings, "log": false, "cpu_type": this.cpu.cpu_type || "x86",
+                "a32_backdoor": !!this.cpu.devices.backdoor,
+                "a5_counters": this.cpu.devices.apple_a5_smp ? {
+                    "aic": this.cpu.io.ranges.findIndex(r => r?.base === 0x3F200000 && r.handler.name === "aic1"),
+                    "pmgr": this.cpu.io.ranges.findIndex(r => r?.base === 0x3F100000 && r.handler.name === "a5-pmgr"),
+                    "pmgr_regs": this.cpu.devices.apple_a5_smp.share_pmgr(),
+                    "pl310": this.cpu.io.ranges.findIndex(r => r?.base === 0x3E000000 && r.handler.name === "pl310"),
+                    "pl310_regs": this.cpu.devices.apple_pl310?.share_regs(),
+                    "mmio_fifo": this.mmio_fifos[core]?.buffer,
+                } : null,
                 "extended": this.cpu.extended_store ? this.cpu.extended_store.transfer() : null,
             });
         }
@@ -132,6 +148,17 @@ export class ParallelMachine
         for(let core = 1; core < this.cores; core++)
         {
             const at = w => C.core_word(core, w);
+            const fifo = this.mmio_fifos[core];
+            if(fifo)
+            {
+                cpu.io_core = core;
+                const drained = fifo.drain_mmio((addr, low, high, value_low, value_high) =>
+                    cpu.io.mmio_write(addr & 0xFFFFFF, BigInt(high >>> 0) << 32n | BigInt(low >>> 0), addr >>> 24,
+                        BigInt(value_high >>> 0) << 32n | BigInt(value_low >>> 0)), this.wake_mmio);
+                ctrl[at(C.IO_COUNT)] += drained;
+                count += drained;
+                cpu.io_core = -1;
+            }
             if(Atomics.load(ctrl, at(C.IO_STATE)) !== C.IO_REQUEST) continue;
             const op = ctrl[at(C.IO_OP)], addr = ctrl[at(C.IO_ADDR)];
             const v0 = ctrl[at(C.IO_V0)], v1 = ctrl[at(C.IO_V1)], v2 = ctrl[at(C.IO_V2)], v3 = ctrl[at(C.IO_V3)];
@@ -164,6 +191,33 @@ export class ParallelMachine
                     cpu.io.mmio_write(addr & 0xFFFFFF, BigInt(v1 >>> 0) << 32n | BigInt(v0 >>> 0), addr >>> 24,
                         BigInt(v3 >>> 0) << 32n | BigInt(v2 >>> 0));
                     break;
+                case C.OP_A32_BACKDOOR:
+                {
+                    const device = cpu.devices.backdoor;
+                    if(!device) { result = -0x80000000; break; }
+                    const address = v0 >>> 0, length = v1 >>> 0;
+                    const count = Math.ceil(((address & 4095) + length) / 4096);
+                    const pages = length <= (80 << 20) && address + length <= 0x100000000 && v3 ?
+                        new Uint32Array(cpu.wasm_memory.buffer, v3 >>> 0, count) : null;
+                    result = device.call(addr, v0, v1, v2, {
+                        translate_user(va) {
+                            const page = (va >>> 12) - (address >>> 12);
+                            return pages && page >= 0 && page < pages.length && pages[page] !== 0xFFFFFFFF ?
+                                pages[page] + (va & 4095) : -1;
+                        },
+                        read_blob_physical: (pa, bytes) => cpu.read_blob_physical(pa, bytes),
+                        write_blob_physical: (bytes, pa) => cpu.write_blob_physical(bytes, pa),
+                    });
+                    break;
+                }
+                case C.OP_A32_BACKDOOR_READ_READY:
+                {
+                    const device = cpu.devices.backdoor, conn = device?.connections.get(addr >>> 0);
+                    result = !device ? -0x80000000 : (v0 >>> 0) > (80 << 20) || !conn ? -3 :
+                        conn.service.available() ? 0 : -2;
+                    if(device && result !== 0) device.calls++;
+                    break;
+                }
                 default: dbg_log("vCPU " + core + ": unknown request " + op, LOG_CPU);
             }
             cpu.io_core = -1;
@@ -309,6 +363,8 @@ export class ParallelMachine
         const at = w => this.ctrl[C.core_word(core, w)] >>> 0;
         return { slices: at(C.SLICES), steps: at(C.STEPS), waits: at(C.WAITS), io: at(C.IO_COUNT), jit: at(C.JIT_ENTRIES),
             refused: at(C.REFUSED), tlbi_posted: at(C.RING_STATS), dsb_waits: at(C.RING_STATS + 1), tlbi_taken: at(C.RING_STATS + 2),
+            dsb_wait_ms: at(C.DSB_WAIT_US) / 1000, dsb_wait_intervals: at(C.DSB_WAIT_INTERVALS),
+            dsb_wait_max_ms: at(C.DSB_WAIT_MAX_US) / 1000,
             kicked: at(C.KICKED) };
     }
 

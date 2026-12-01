@@ -32,6 +32,7 @@ const vectorCases = [
     ["glGetTexEnviv", [0x2300, 0x2201], 4, true], ["glGetTexParameterfv", [0xde1, 0x8b9d], 4, true],
     ["glClipPlanef", [0x3000], 4, false], ["glGetClipPlanex", [0x3000], 4, true],
     ["glDrawTexsvOES", [], 5, false],
+    ["glDrawTexivOES", [], 5, false], ["glDrawTexxvOES", [], 5, false], ["glDrawTexfvOES", [], 5, false],
 ];
 for(const [i, [name, args, count, output]] of vectorCases.entries())
 {
@@ -103,12 +104,20 @@ const c = `#include <stdio.h>
 #include <string.h>
 #include "gl-slots.h"
 void __aeabi_memclr8(void *p,size_t n){memset(p,0,n);}
+void __aeabi_memclr4(void *p,size_t n){memset(p,0,n);}
 void __aeabi_memcpy8(void *p,const void *q,size_t n){memcpy(p,q,n);}
 ${defs.join("\n")}
 typedef size_t usize;typedef uintptr_t driver_word;
 #define N90_ATTRIBS 16
 struct client_attrib {const void *data;unsigned type;int size,stride;unsigned char normalized,enabled,client;};
-struct context {struct {unsigned connection;int ok;}driver;unsigned error,api,framebuffer,frame_dirty,client_texture,texture_limit,unpack_row_bytes,client_storage;struct client_attrib attribs[16],fixed_arrays[36];};
+struct buffer_mapping {struct buffer_mapping *next;unsigned name,size,access;unsigned char bytes[];};
+struct group {struct buffer_mapping *mapped_buffers;};
+struct context {struct {unsigned connection;int ok;}driver;struct group *group;unsigned error,api,framebuffer,frame_dirty,client_texture,texture_limit,unpack_row_bytes,client_storage;struct client_attrib attribs[16],fixed_arrays[36];};
+static volatile int lock;
+static void OSSpinLockLock(volatile int *p){if(*p)abort();*p=1;}
+static void OSSpinLockUnlock(volatile int *p){if(!*p)abort();*p=0;}
+static unsigned invalid_operation(struct context *c){if(!c->error)c->error=0x502;return 0;}
+static int gles_call(unsigned op,const void *p,unsigned n,unsigned conn){(void)op;(void)p;(void)n;(void)conn;abort();}
 ${requests}
 static const struct {const unsigned char *req;unsigned n;const unsigned char *reply;unsigned r;} packets[]={${rows}};
 static unsigned sent,reading,read_at,buffer_binding,element_binding;
@@ -128,7 +137,7 @@ extern void glClientActiveTexture(unsigned),glEnableClientState(unsigned),glDisa
 extern void glDrawElements(unsigned,int,unsigned,const void *);
 extern void glGetIntegerv(unsigned,int *);
 static driver_word tls[64],table[N90_GL_TABLE_WORDS];
-int main(void) {struct context ctx={.driver={27,1},.api=1,.framebuffer=17,.texture_limit=4};driver_word p=(driver_word)tls;
+int main(void) {struct group group={0};struct context ctx={.driver={27,1},.group=&group,.api=1,.framebuffer=17,.texture_limit=4};driver_word p=(driver_word)tls;
 __asm__ volatile("mcr p15,0,%0,c13,c0,3\\n\\tisb"::"r"(p):"memory");tls[30]=(driver_word)table;table[4]=(driver_word)&ctx;
 install_query_functions(table+5);install_fixed_functions(table+5);install_draw_functions(table+5);
 ${body.join("\n")}

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { AppleAK8975B, AppleCT700, AppleLIS331DLH, AppleMPU3100 } from "../../src/apple/sensors.js";
+import { AppleAK8975B, AppleCT700, AppleL3GD20, AppleLIS331DLH, AppleMPU3100 } from "../../src/apple/sensors.js";
 import { AppleI2C } from "../../src/apple/i2c.js";
 
 const edges = [], sensor = new AppleLIS331DLH((line, level) => edges.push([line, level]));
@@ -28,6 +28,25 @@ for(const [angle, values] of [[90, [0, 16000, 0]], [180, [-16000, 0, 0]], [270, 
 assert.equal(sensor.set_orientation(45), false);
 assert.equal(sensor.set_gravity(NaN, 0, 0), false);
 console.log("PASS: LIS331DLH identity, sampling period, data-ready lines, signed physical acceleration and four orientations");
+
+const n94_accel = new AppleLIS331DLH(undefined, 90);
+n94_accel.write(0x20, 0x27);
+n94_accel.timer(10);
+for(const angle of [0, 90, 180, 270])
+{
+    sensor.set_orientation(angle);
+    n94_accel.set_orientation(angle);
+    sensor.timer(sensor.next_sample);
+    n94_accel.timer(n94_accel.next_sample);
+    const n90_data = raw();
+    const n94_data = Buffer.from(Array.from({ length: 6 }, (_, i) => n94_accel.read(0x28 + i)));
+    // Apply each board's original 3x4 signed-byte mounting matrix.
+    assert.equal(n90_data.readInt16LE(2) + n94_data.readInt16LE(0), 0);
+    assert.equal(n90_data.readInt16LE(0), n94_data.readInt16LE(2));
+}
+n94_accel.reset();
+assert.deepEqual(n94_accel.gravity, [0, 1, 0]);
+sensor.set_orientation(0);
 
 sensor.write(0x23, 0x80);
 sensor.set_gravity(0.25, -0.5, 1);
@@ -158,3 +177,32 @@ assert.equal(light.asserted(), false);
 set(0x29, 0x80, [0]);
 assert.equal(bytes(0x29, 0x93, 1)[0], 0);
 console.log("PASS: CT700 room light and far proximity, burst layout, separate interrupt causes and power-down");
+
+let n94_gyro_irqs = 0;
+const n94_gyro = new AppleL3GD20(() => n94_gyro_irqs++);
+assert.equal(n94_gyro.read(0x0F), 0xD4);
+assert.equal(n94_gyro.read(0x2F), 0x20, "FIFO starts empty");
+n94_gyro.write(0x24, 0x40);
+n94_gyro.write(0x2E, 0x41);
+n94_gyro.write(0x22, 4);
+n94_gyro.write(0x20, 0x4F);
+const period = n94_gyro.timer(0);
+assert.equal(period, 1000 / 190);
+n94_gyro.timer(period);
+assert.equal(n94_gyro.read(0x2F), 1);
+assert.equal(n94_gyro_irqs, 0);
+n94_gyro.timer(2 * period);
+assert.equal(n94_gyro.read(0x2F), 0x82);
+assert.equal(n94_gyro_irqs, 1);
+assert.equal(n94_gyro.pin_level(), true);
+const n94_gyro_state = n94_gyro.get_state();
+assert.deepEqual(Array.from({ length: 12 }, (_, i) => n94_gyro.read(n94_gyro.transfer_register(0xA8, i))), Array(12).fill(0));
+assert.equal(n94_gyro.read(0x2F), 0x20);
+assert.equal(n94_gyro.pin_level(), false);
+n94_gyro.set_state(n94_gyro_state);
+assert.equal(n94_gyro.read(0x2F), 0x82);
+assert.equal(n94_gyro_irqs, 1, "restoring a pending interrupt does not pulse again");
+n94_gyro.write(0x20, 7);
+assert.equal(n94_gyro.timer(20), 100);
+assert.equal(n94_gyro.read(0x2F), 0x20);
+console.log("PASS: N94 gyroscope samples, FIFO watermark, burst wrap, interrupt level and restore");
