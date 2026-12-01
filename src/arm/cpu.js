@@ -1443,7 +1443,8 @@ A64CPU.prototype.get_state = function(skip_memory = false)
     }
     else
     {
-        // (a single-buffer snapshot does not hold extended RAM: the stream does)
+        // Legacy packed RAM omits extended pages. The v11 writer includes
+        // those pages in their own records.
         if(this.extended_store)
         {
             this.flush_extended_memory();

@@ -27,6 +27,7 @@ import { transfer_paths, show_file_transfer, choose_install_package, SYBORG_TRAN
 import { make_transfer_card, transfer_card_packages } from "../../symbian/transfer_card.js";
 import { syborg_controls } from "./syborg_controls.js";
 import { hardware_rows } from "./describe.js";
+import { is_state_stream } from "../../state_format.js";
 import { SYBORG_DEVICE } from "../../symbian/catalog.js";
 import { ios_restore, ios_saved_label } from "../../ios/catalog.js";
 
@@ -937,10 +938,7 @@ function console_ui(layout, emulator, ctx)
         ctx.set_status("Loading the state ...");
         try
         {
-            // (streams, large machines', are read from the file as needed:
-            // odd versions, 7 and 9; src/state.js)
-            const header = new DataView(await file.slice(0, 8).arrayBuffer());
-            const stream = header.byteLength === 8 && header.getUint32(0, true) === 0x86768676 && header.getUint32(4, true) % 2 === 1;
+            const stream = is_state_stream(new Uint8Array(await file.slice(0, 8).arrayBuffer()));
             const was_running = emulator.is_running();
             if(was_running) await emulator.stop();
             release_phone();

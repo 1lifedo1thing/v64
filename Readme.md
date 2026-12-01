@@ -246,7 +246,7 @@ copyright). The following third-party dependencies are
 included in the repository under their own licenses:
 
 - [`lib/softfloat/softfloat.c`](lib/softfloat/softfloat.c)
-- [`lib/zstd/zstddeclib.c`](lib/zstd/zstddeclib.c)
+- [`lib/zstd/zstd.c`](lib/zstd/zstd.c) (Zstandard, [BSD license](lib/zstd/LICENSE))
 - [`tests/kvm-unit-tests/`](tests/kvm-unit-tests)
 - [`tests/qemu/`](tests/qemu)
 - [`src/floppy.js/`](src/floppy.js) contains parts ported from qemu under the MIT license, see LICENSE.MIT.

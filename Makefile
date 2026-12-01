@@ -176,7 +176,7 @@ CARGO_FLAGS_PARALLEL=$(CARGO_FLAGS) -C target-feature=+atomics \
 CORE_FILES=cjs.js const.js io.js machine_clock.js machine_options.js main.js lib.js buffer.js ide.js pci.js floppy.js \
 	   dma.js pit.js display.js device_plugin.js graphics_adapter.js ps2.js rtc.js uart.js parallel.js vmware.js \
 	   acpi.js acpi_tables.js smbios.js pflash.js tpm/store.js platform.js q35.js ahci.js pcie_root_port.js hpet.js smbus.js ich9_tco.js state_layout.js cpu_features.js jit_switches.js iso9660.js \
-	   state.js state_io.js block_backend.js disk_options.js disk_writeback.js disk_service.js opfs_disk.js mac_address.js virtio.js virtio_console.js virtio_net.js virtio_balloon.js \
+	   state.js state_format.js state_io.js block_backend.js disk_options.js disk_writeback.js disk_service.js opfs_disk.js mac_address.js virtio.js virtio_console.js virtio_net.js virtio_balloon.js \
 	   virtio_mmio.js virtio_blk.js virtio_rng.js virtio_input.js virtio_vsock.js virtio_snd.js \
 	   virtio_devices.js \
 	   bus.js log.js cpu.js \
@@ -559,13 +559,13 @@ build/softfloat_arm.o: lib/softfloat/softfloat.c tools/softfloat_arm.mjs
 	    -o build/softfloat_arm.o \
 	    build/softfloat_arm.c
 
-build/zstddeclib.o: lib/zstd/zstddeclib.c
+build/zstddeclib.o: lib/zstd/snapshot.c lib/zstd/zstd.c $(wildcard lib/zstd/wasm/*.h)
 	mkdir -p build
 	clang -c -Wall \
 	    --target=wasm32 -O3 -flto -nostdlib -fvisibility=hidden -ffunction-sections -fdata-sections \
-	    -DZSTDLIB_VISIBILITY="" \
+	    -DNDEBUG -DZSTDLIB_VISIBILITY="" -I lib/zstd/wasm \
 	    -o build/zstddeclib.o \
-	    lib/zstd/zstddeclib.c
+	    lib/zstd/snapshot.c
 
 clean:
 	-rm build/libv86.js
@@ -980,7 +980,7 @@ disk-image-browser-tests: build/libv86.mjs build/cpu-worker.js build/v86.wasm $(
 # stays its own file: index.html's import map names it "v86"), checked by tsc
 # against v86.d.ts. The tools are package.json's devDependencies (npm ci).
 APP_FILES=$(shell find src/app -name '*.js') $(wildcard src/android/*.js src/ios/*.js) src/browser/vm_options.js src/browser/query_compat.js \
-	src/machine_options.js $(wildcard src/symbian/*.js) src/disk_options.js
+	src/machine_options.js $(wildcard src/symbian/*.js) src/disk_options.js src/state_format.js
 node_modules/.bin/esbuild node_modules/.bin/tsc: package.json package-lock.json
 	npm ci
 	touch node_modules/.bin/esbuild node_modules/.bin/tsc

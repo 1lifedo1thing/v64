@@ -184,9 +184,9 @@ try {
     await assertIRBackend("post-device workload Worker");
     const state2=await vm.save_state();
     await vm.destroy();vm=null;
-    // Boot directly from a saved state, including the graphics checkpoint.
+    // Boot directly from a File, including the graphics checkpoint.
     vm=new V86({graphics_adapter: "bochs_vga", cpu_worker:true,cpu_worker_url:"../../build/cpu-worker.js",wasm_path: corePath, ...jitOptions,
-        bios:{url:"../../build/cpu-worker-test.bin"},initial_state:{buffer:state2},memory_size:32<<20,
+        bios:{url:"../../build/cpu-worker-test.bin"},initial_state:{buffer:new File([state2],"worker.bin")},memory_size:32<<20,
         screen:{container:document.getElementById("screen")},disable_keyboard:true,disable_mouse:true,disable_speaker:true,
         filesystem:{},net_device:{type:"none"},graphics_proxy:fakeGraphics,autostart:false});
     await new Promise((r,j)=>{vm.add_listener("emulator-loaded",r);vm.add_listener("emulator-error",j);});
@@ -202,9 +202,9 @@ try {
     await assertIRBackend("main-thread restore");
     await vm.restore_state(state2);
     check(vm.read_memory(0x101000,1)[0]===13,"main-thread mode loads a worker snapshot");
-    const legacy=await vm.save_state();await vm.destroy();vm=null;
+    const mainState=await vm.save_state();await vm.destroy();vm=null;
     vm=new V86({graphics_adapter: "bochs_vga", cpu_worker:true,cpu_worker_url:"../../build/cpu-worker.js",wasm_path: corePath, ...jitOptions,
-        bios:{url:"../../build/cpu-worker-test.bin"},initial_state:{buffer:legacy},memory_size:32<<20,
+        bios:{url:"../../build/cpu-worker-test.bin"},initial_state:{buffer:mainState},memory_size:32<<20,
         screen:{container:document.getElementById("screen")},disable_keyboard:true,disable_mouse:true,disable_speaker:true,
         filesystem:{},net_device:{type:"none"},graphics_proxy:fakeGraphics,autostart:false});
     await new Promise((r,j)=>{vm.add_listener("emulator-loaded",r);vm.add_listener("emulator-error",j);});

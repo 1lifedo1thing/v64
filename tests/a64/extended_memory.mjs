@@ -10,8 +10,8 @@
 // page tier: the page tier compiles it from extended RAM, the DMA write
 // retires it), a walk storing to and loading from 512 pages of it through
 // the 256 frames (the page tier's access cache holds frames, released at
-// the run loop's safe points, P9.2), a single-buffer snapshot
-// refused, a snapshot stream restored into another machine, power-on
+// the run loop's safe points, P9.2), a single-buffer snapshot and a
+// snapshot stream restored into another machine, power-on
 // clearing it.
 //
 //   node tests/a64/extended_memory.mjs   (A64_WASM: the core, default build/v86-arm64.wasm)
@@ -223,8 +223,8 @@ for(const jit of [false, true])
 
         if(jit)
         {
-            // a single-buffer snapshot does not hold extended RAM; a stream does
-            await assert.rejects(emulator.save_state(), /save_state_stream/);
+            const single = await emulator.save_state();
+            assert.equal(new DataView(single).getUint32(4, true), 11);
             const chunks = [];
             await emulator.save_state_stream(chunk => { chunks.push(chunk.slice()); });
             const snapshot = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
@@ -233,8 +233,10 @@ for(const jit of [false, true])
             const second = await start(true);
             try
             {
-                await second.restore_state_stream({ size: snapshot.length, read: async (offset, length) => snapshot.subarray(offset, offset + length) });
                 const c = second.v86.cpu;
+                await second.restore_state(single);
+                assert.deepEqual(c.read_blob_physical(EXT + 3 * MiB + 1234, 10000), blob, "single-buffer extended RAM");
+                await second.restore_state_stream({ size: snapshot.length, read: async (offset, length) => snapshot.subarray(offset, offset + length) });
                 assert.deepEqual(c.read_blob_physical(EXT + 3 * MiB + 1234, 10000), blob, "the restored DMA blob");
                 for(let pa = EXT + 5 * MiB; pa < EXT + EXTENDED; pa += 512) assert.equal(BigInt.asUintN(64, c.wm.exports.a64_bus_read(...split(pa), 8)), pattern(pa));
                 assert.equal(run_program(c, "restored"), 0x777, "the restored program");

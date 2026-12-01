@@ -2,8 +2,8 @@
 <title>Archlinux</title>
 
 <script src="../build/libv86.js"></script>
-<script>
-"use strict";
+<script type="module">
+import { is_state_stream } from "../src/state_format.js";
 
 window.onload = function()
 {
@@ -45,22 +45,18 @@ window.onload = function()
         this.blur();
     };
 
-    document.getElementById("restore_file").onchange = function()
+    document.getElementById("restore_file").onchange = async function()
     {
         if(this.files.length)
         {
-            var filereader = new FileReader();
-            emulator.stop();
-
-            filereader.onload = async function(e)
-            {
-                await emulator.restore_state(e.target.result);
-                emulator.run();
-            };
-
-            filereader.readAsArrayBuffer(this.files[0]);
-
+            const file = this.files[0];
             this.value = "";
+            await emulator.stop();
+            if(is_state_stream(new Uint8Array(await file.slice(0, 8).arrayBuffer())))
+                await emulator.restore_state_stream(file);
+            else
+                await emulator.restore_state(await file.arrayBuffer());
+            emulator.run();
         }
 
         this.blur();

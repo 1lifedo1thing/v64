@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Measure x86 single-buffer state files without retaining their RAM or journal.
+// Measure x86 snapshots without retaining their RAM or journal.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { PassThrough, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createZstdDecompress } from "node:zlib";
+import { crc32, createZstdDecompress, zstdDecompressSync } from "node:zlib";
 
 async function inspect(stream)
 {
@@ -13,6 +13,7 @@ async function inspect(stream)
 
     async function read(length, keep)
     {
+        if(!Number.isSafeInteger(length) || length < 0) throw new Error("Invalid read length");
         const result = keep ? Buffer.alloc(length) : null;
         for(let offset = 0; offset < length;)
         {
@@ -33,56 +34,120 @@ async function inspect(stream)
 
     const header = await read(16, true);
     const version = header.readUInt32LE(4);
-    const total = header.readUInt32LE(8);
     const metadata = header.readUInt32LE(12);
-    if(header.readUInt32LE(0) !== 0x86768676 || ![6, 8].includes(version) ||
-        metadata > Math.min(32 * 1024 ** 2, total - 16))
-        throw new Error("Expected an x86 v6 or v8 single-buffer snapshot");
+    if(header.readUInt32LE(0) !== 0x86768676 || metadata > 32 * 1024 ** 2)
+        throw new Error("Invalid x86 snapshot header");
+    if(version === 11) return inspect_stream(header, read, () => position, finish);
+    if(![6, 8].includes(version)) throw new Error("Expected an x86 v6, v8 or v11 snapshot");
+    const total = header.readUInt32LE(8);
+    if(metadata > total - 16) throw new Error("Invalid snapshot metadata length");
     const { state, buffer_infos } = JSON.parse(await read(metadata, true));
     const buffersAt = Math.ceil(position / 4) * 4;
-
-    function buffer(node)
+    const layout = describe(state, buffer_infos.map(buffer => buffer.length), null);
+    let proxyFormat = null;
+    if(layout.proxy >= 8)
     {
-        if(node?.buffer_id === undefined) return { length: 0, offset: 0 };
-        const info = buffer_infos[node.buffer_id];
-        if(!info || !Number.isSafeInteger(info.offset) || !Number.isSafeInteger(info.length) ||
-            info.offset < 0 || info.length < 0 || info.offset + info.length > total - buffersAt)
-            throw new Error("Invalid buffer reference");
-        return info;
+        const { offset, length } = buffer_infos[layout.proxyId];
+        if(!Number.isSafeInteger(offset) || offset < 0 || offset + length > total - buffersAt)
+            throw new Error("Invalid proxy buffer range");
+        await read(buffersAt + offset - position, false);
+        proxyFormat = proxy_format(await read(8, true));
     }
+    await read(total - position, false);
+    await finish();
+    return { version, total, metadata, ...layout.report, proxy: layout.proxy, proxyFormat };
 
-    function bufferBytes(node)
+    async function finish()
     {
-        if(Array.isArray(node)) return node.reduce((sum, entry) => sum + bufferBytes(entry), 0);
-        if(node?.__state_type__ === "Map") return bufferBytes(node.args);
-        return buffer(node).length;
+        if(chunk.length || !(await chunks.next()).done) throw new Error("Unexpected bytes after snapshot");
     }
+}
 
+function proxy_format(prefix)
+{
+    const magic = prefix.toString("ascii", 0, 4);
+    return { magic, version: magic === "VGS2" ? prefix.readUInt16LE(4) : prefix.readUInt32LE(4) };
+}
+
+function ids(node)
+{
+    if(Array.isArray(node)) return node.flatMap(ids);
+    if(node?.__state_type__ === "Map") return ids(node.args);
+    return node?.buffer_id === undefined ? [] : [node.buffer_id];
+}
+
+function describe(state, lengths, ram)
+{
+    const sum = indexes => indexes.reduce((size, id) => {
+        const length = lengths[id];
+        if(!Number.isSafeInteger(length) || length < 0) throw new Error("Invalid buffer reference");
+        return size + length;
+    }, 0);
     const adapter = state[52];
     const tagged = adapter?.[0] === "graphics_adapter";
     const displayDevice = tagged ? adapter[2] : adapter ? "bochs_vga" : "none";
     const display = tagged ? adapter[3] : adapter;
-    const vga = displayDevice === "geforce_6800" ? display[2] : displayDevice === "bochs_vga" ? display : null;
+    const vga = displayDevice === "geforce_6800" ? display[2] :
+        displayDevice === "bochs_vga" ? display : display?.[3];
     const drives = state[85] ?? [state[56] ?? state[57]];
-    const ideMedia = Object.fromEntries(["hda", "hdb", "hdc", "hdd"].map((name, i) => [name,
-        bufferBytes(drives[i >> 1]?.[i & 1]?.[28])]));
+    const media = Object.fromEntries(["hda", "hdb", "hdc", "hdd"].map((name, i) => [name,
+        ids(drives[i >> 1]?.[i & 1]?.[28])]));
     const directory = state[92];
-    const proxy = buffer(directory?.[0] === "virtio_devices" ?
-        directory.find(entry => Array.isArray(entry) && entry[0] === "v86gl")?.[3] : directory?.[8]);
-    let proxyFormat = null;
-    if(proxy.length >= 8)
-    {
-        await read(buffersAt + proxy.offset - position, false);
-        const prefix = await read(8, true);
-        const magic = prefix.toString("ascii", 0, 4);
-        proxyFormat = { magic, version: magic === "VGS2" ? prefix.readUInt16LE(4) : prefix.readUInt32LE(4) };
-    }
-    await read(total - position, false);
-    if(chunk.length || !(await chunks.next()).done) throw new Error("Unexpected bytes after snapshot");
+    const proxyId = (directory?.[0] === "virtio_devices" ?
+        directory.find(entry => Array.isArray(entry) && entry[0] === "v86gl")?.[3] : directory?.[8])?.buffer_id;
+    const report = {
+        ram: ram ?? sum(ids(state[77])), ramBitmap: sum(ids(state[78])),
+        displayDevice, displayBuffers: sum(ids(display)), vram: vga ? sum(ids(vga[39])) : null,
+        ideMedia: Object.fromEntries(Object.entries(media).map(([name, indexes]) => [name, sum(indexes)])),
+    };
+    return { report, displayIds: ids(display), vramId: vga?.[39]?.buffer_id, media, proxyId,
+        proxy: proxyId === undefined ? 0 : sum([proxyId]) };
+}
 
-    return { version, total, metadata, ram: buffer(state[77]).length, ramBitmap: buffer(state[78]).length,
-        displayDevice, displayBuffers: bufferBytes(display), vram: vga ? buffer(vga[39]).length : null,
-        ideMedia, proxy: proxy.length, proxyFormat };
+async function inspect_stream(prefix, read, position, finish)
+{
+    const header = Buffer.concat([prefix, await read(16, true)]);
+    const metadata = header.readUInt32LE(12);
+    const manifest = await read(metadata, true);
+    if(crc32(manifest) !== header.readUInt32LE(28)) throw new Error("Invalid manifest checksum");
+    const { state, buffers, extended_pages } = JSON.parse(manifest);
+    const layout = describe(state, buffers, header.readUInt32LE(24));
+    const byId = new Map();
+    let ram = 0, extendedRam = 0, displayBitmaps = 0, payloadBytes = 0, records = 0, proxyFormat = null;
+    let digest = crc32(header);
+    while(true)
+    {
+        const info = await read(32, true);
+        const kind = info.readUInt32LE(0);
+        if(kind === 0x54494D43)
+        {
+            if(info.readUInt32LE(4) !== 11 || info.readBigUInt64LE(8) !== BigInt(records) ||
+                info.readBigUInt64LE(16) !== BigInt(position()) || info.readUInt32LE(24) !== digest ||
+                info.readUInt32LE(28) !== crc32(info.subarray(0, 28))) throw new Error("Invalid commit record");
+            break;
+        }
+        const id = info.readUInt32LE(4);
+        const raw = info.readUInt32LE(16), encoded = info.readUInt32LE(20), codec = info.readUInt32LE(24);
+        if(kind < 1 || kind > 4 || raw > 1024 * 1024 - 32 || !encoded || encoded > raw || codec > 1)
+            throw new Error("Invalid snapshot record");
+        records++;
+        payloadBytes += encoded;
+        digest = crc32(info, digest);
+        if(kind === 1) byId.set(id, (byId.get(id) ?? 0) + encoded);
+        if(kind === 2) ram += encoded;
+        if(kind === 3) extendedRam += encoded;
+        if(kind === 4) displayBitmaps += encoded;
+        const peek = kind === 1 && id === layout.proxyId && info.readBigUInt64LE(8) === 0n && raw >= 8;
+        const payload = await read(encoded, peek);
+        if(peek) proxyFormat = proxy_format(codec ? zstdDecompressSync(payload, { maxOutputLength: raw }) : payload);
+    }
+    await finish();
+    const size_of = indexes => indexes.reduce((sum, id) => sum + (byId.get(id) ?? 0), 0);
+    return { version: 11, total: position(), metadata, ...layout.report, proxy: layout.proxy, proxyFormat,
+        extendedRam: (extended_pages || 0) * 4096, records, framing: position() - metadata - payloadBytes,
+        encoded: { ram, extendedRam, displayBuffers: size_of(layout.displayIds), displayBitmaps,
+            vram: byId.get(layout.vramId) ?? 0, proxy: byId.get(layout.proxyId) ?? 0,
+            ideMedia: Object.fromEntries(Object.entries(layout.media).map(([name, indexes]) => [name, size_of(indexes)])) } };
 }
 
 if(process.argv.length < 3)

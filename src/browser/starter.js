@@ -10,6 +10,7 @@ import { CPUWorkerController, encode_worker_file } from "./cpu_worker.js";
 import * as iso9660 from "../iso9660.js";
 import { get_jit_switches } from "../jit_switches.js";
 import { v86 } from "../main.js";
+import { is_state_stream } from "../state_format.js";
 import { LOG_CPU, LOG_VGA, WASM_TABLE_OFFSET, WASM_TABLE_SIZE } from "../const.js";
 import { get_rand_int, load_file, read_sized_string_from_mem } from "../lib.js";
 import { dbg_assert, dbg_trace, dbg_log, set_log_level } from "../log.js";
@@ -1187,7 +1188,9 @@ V86.prototype.continue_init = async function(emulator, options)
     add_file("hdb", options.hdb);
     add_file("fda", options.fda);
     add_file("fdb", options.fdb);
-    add_file("initial_state", options.initial_state);
+    const initial_blob = options.initial_state?.buffer;
+    if(typeof Blob !== "undefined" && initial_blob instanceof Blob) settings.initial_state = initial_blob;
+    else add_file("initial_state", options.initial_state);
     add_file("multiboot", options.multiboot);
     add_file("bzimage", options.bzimage);
     if(this.machine_type === "s5l8930")
@@ -1603,7 +1606,14 @@ V86.prototype.continue_init = async function(emulator, options)
 
         if(settings.initial_state)
         {
-            await this.restore_state(settings.initial_state);
+            const state = settings.initial_state;
+            if(typeof Blob !== "undefined" && state instanceof Blob)
+            {
+                const header = new Uint8Array(await state.slice(0, 8).arrayBuffer());
+                if(is_state_stream(header)) await this.restore_state_stream(state);
+                else await this.restore_state(await state.arrayBuffer());
+            }
+            else await this.restore_state(state);
 
             // The GC can't free settings, since it is referenced from
             // several closures. This isn't needed anymore, so we delete it
@@ -2099,7 +2109,7 @@ V86.prototype.save_state = async function()
 };
 
 /**
- * Save a V7 snapshot with bounded RAM buffers and writer backpressure.
+ * Save a snapshot with bounded RAM buffers and writer backpressure.
  * @param {function(!Uint8Array): (void|!Promise<void>)} write
  * @return {!Promise<void>}
  */
@@ -2115,7 +2125,7 @@ V86.prototype.save_state_stream = async function(write)
 };
 
 /**
- * Restore a V7 stream from a Blob or a random-access byte source.
+ * Restore a snapshot stream from a Blob or a random-access byte source.
  * A read failure during restoration leaves the machine stopped.
  * @param {*} source
  * @return {!Promise<void>}

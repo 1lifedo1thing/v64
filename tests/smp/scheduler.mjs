@@ -113,27 +113,27 @@ const single = await machine(1);
 try
 {
     const cpu = single.v86.cpu;
-    const bytes = new Uint8Array(cpu.wasm_memory.buffer);
+    const bytes = () => new Uint8Array(cpu.wasm_memory.buffer);
     cpu.apic_enabled[0] = 0;
-    bytes[cpu.state_base + STATE_OFFSETS.nmi_blocked] = 1;
+    bytes()[cpu.state_base + STATE_OFFSETS.nmi_blocked] = 1;
     cpu.apic_restore_core_events(0, 1, true);
     const saved = await single.save_state();
     cpu.apic_enabled[0] = 1;
-    bytes[cpu.state_base + STATE_OFFSETS.nmi_blocked] = 0;
+    bytes()[cpu.state_base + STATE_OFFSETS.nmi_blocked] = 0;
     cpu.apic_restore_core_events(0, 0, false);
     await single.restore_state(saved);
     assert.equal(cpu.apic_enabled[0], 0);
-    assert.equal(bytes[cpu.state_base + STATE_OFFSETS.nmi_blocked], 1);
+    assert.equal(bytes()[cpu.state_base + STATE_OFFSETS.nmi_blocked], 1);
     assert.equal(cpu.apic_core_nmi_pending(0), 1);
     assert.equal(cpu.apic_peek_core_events(0), 1);
 
-    // The existing version-6 format accepts old positional arrays. Absent
+    // The restore path accepts old positional arrays. Absent
     // new fields must reset the state, not retain NMI state from this machine.
     const set_state = cpu.set_state.bind(cpu);
-    cpu.set_state = state => { state.length = 94; set_state(state); };
+    cpu.set_state = (state, ram_loaded) => { state.length = 94; set_state(state, ram_loaded); };
     await single.restore_state(saved);
     assert.equal(cpu.apic_enabled[0], 1);
-    assert.equal(bytes[cpu.state_base + STATE_OFFSETS.nmi_blocked], 0);
+    assert.equal(bytes()[cpu.state_base + STATE_OFFSETS.nmi_blocked], 0);
     assert.equal(cpu.apic_core_nmi_pending(0), 0);
     assert.equal(cpu.apic_peek_core_events(0), 0);
 }

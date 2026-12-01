@@ -65,7 +65,7 @@ type V86BufferImage =
 /**
  * The type of disk/bios/state images.
  *
- * Note that bios, initial state, bzimage, initrd, multiboot and floppy disk
+ * Note that bios, bzimage, initrd, multiboot and floppy disk
  * images are always loaded synchronously.
  *
  * State images and fixed-size chunks (but not other image types) that end with
@@ -885,10 +885,11 @@ export interface V86Options {
     multiboot?: V86Image;
 
     /**
-     * An initial state to load
+     * An initial state to load. URLs are loaded in full before boot.
+     * A v11, v9 or v7 Blob is read in bounded chunks.
      * @see {@link V86.prototype.save_state}
      */
-    initial_state?: V86Image;
+    initial_state?: V86Image | { buffer: Blob };
 
     /**
      * Should the MAC address be preserved from the state image, for operating systems that
@@ -1536,16 +1537,15 @@ export class V86 {
 
     /**
      * Asynchronously save the current state of the emulator, in one buffer:
-     * less than 2 GiB (the RAM in use, the video memory, the devices' state).
-     * A larger state rejects with a RangeError; save_state_stream saves any
-     * machine (and is needed with extended RAM).
+     * a v11 record stream with a 2 GiB encoded size limit.
+     * A larger state rejects with a RangeError. Use save_state_stream for a file sink.
      */
     save_state(): Promise<ArrayBuffer>;
 
-    /** Save a V7 snapshot, awaiting each bounded chunk before producing the next. */
+    /** Save a v11 snapshot, awaiting each bounded chunk before producing the next. */
     save_state_stream(write: (chunk: Uint8Array) => void | Promise<void>): Promise<void>;
 
-    /** Restore a V7 snapshot. Failed restoration leaves the machine stopped. */
+    /** Restore a v7, v9 or v11 snapshot. Failed restoration leaves the machine stopped. */
     restore_state_stream(source: Blob | {
         size: number;
         read(offset: number, length: number): Uint8Array | Promise<Uint8Array>;

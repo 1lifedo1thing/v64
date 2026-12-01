@@ -7,6 +7,7 @@
   "files": [
     "Readme.md",
     "LICENSE",
+    "lib/zstd/LICENSE",
     "v86.d.ts",
     "build/libv86*.js",
     "build/cpu-worker.js",
