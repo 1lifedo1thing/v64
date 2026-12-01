@@ -29,11 +29,10 @@ untagged, which the SB16 plugin reads as it is. A snapshot restores only into
 a machine with the same card; otherwise `restore_state` fails before it
 changes anything ("The snapshot is from a machine with audio_device: …").
 
-Since M1 snapshots have format 8, streams 9 (src/state.js; single files keep
-even versions, streams odd ones: 7 was already the stream's), so that a v86
-from before refuses them ("Version mismatch") instead of reading a tagged
-slot as the card's registers. A v86 since M1 reads 6 and 8, streams 7 and 9.
-A site that moves to it cannot go back with the saves made since. An
+M1 introduced formats 8 and 9 for tagged device slots. The current writer
+uses format 11 for both single-buffer and streamed saves. It reads formats
+6, 7, 8 and 9 as well. Previously deployed v86 builds can reject a newer
+format at the header with "Version mismatch". An
 embedder deploys `build/v86-sb16.js` and `build/v86-ne2k.js` beside its
 libv86 bundle (or names them: `audio_device_path`, `net_device.plugin_path`).
 

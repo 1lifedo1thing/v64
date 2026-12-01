@@ -1220,6 +1220,7 @@ fn d9_ps_main() -> @location(0) vec4<f32> {
             this.frameReplayer = new FrameReplayer(this);
             this.readyPromise = null;
             this.pendingReadbacks = new Set();
+            this.textureViewFormats = new WeakMap();
             this.work = Promise.resolve();
             // Host exceptions, kept in strict mode for tests to assert on
             this.hostErrors = [];
@@ -1636,10 +1637,20 @@ fn d9_ps_main() -> @location(0) vec4<f32> {
 
         idle() { return this.work; }
 
+        hasCheckpointState() {
+            return this.sessionStates.size > 0 || this.sessionKey !== null || this.pendingReadbacks.size > 0;
+        }
+
         async checkpointIdle() {
             await this.work;
             while (this.pendingReadbacks.size)
                 await Promise.all(Array.from(this.pendingReadbacks));
+        }
+
+        createSnapshotTexture(descriptor) {
+            const texture = this.device.createTexture(descriptor);
+            if (descriptor.viewFormats) this.textureViewFormats.set(texture, descriptor.viewFormats);
+            return texture;
         }
 
         flushForCheckpoint() {
@@ -2239,12 +2250,12 @@ fn d9_ps_main() -> @location(0) vec4<f32> {
             }
             state.hasDepth = !!enabled;
             if (!enabled || !width || !height) return;
-            state.depthTexture = this.device.createTexture({
+            state.depthTexture = this.createSnapshotTexture({
                 label: "D3D9 auto depth-stencil",
                 size: { width, height, depthOrArrayLayers: 1 },
                 format: DEPTH_FORMAT,
                 sampleCount: state.sampleCount || 1,
-                usage: TEXTURE_USAGE_RENDER_ATTACHMENT | ((state.sampleCount || 1) === 1
+                usage: TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING | ((state.sampleCount || 1) === 1
                     ? TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST : 0),
             });
             state.depthView = state.depthTexture.createView();

@@ -6,6 +6,7 @@
 // also the single-core snapshots from before machine core state; and a
 // snapshot restores only into a machine with its CPU features.
 import assert from "node:assert/strict";
+import { crc32 } from "node:zlib";
 import { CORE_STATE_RANGES, STATE_OFFSETS } from "../../src/state_layout.js";
 const { V86 } = await import(+process.env.TEST_RELEASE_BUILD ? "../../build/libv86.mjs" : "../../src/main.js");
 
@@ -50,19 +51,27 @@ function check_reset_xstate(cpu, core, label)
 /** A snapshot with its state (the JSON part) edited */
 function rewrite(snapshot, edit)
 {
-    const header = new Int32Array(snapshot, 0, 4);
-    const info = JSON.parse(new TextDecoder().decode(new Uint8Array(snapshot, 16, header[3])));
+    const header = Buffer.from(snapshot, 0, 32);
+    const old_start = header.length + header.readUInt32LE(12);
+    const info = JSON.parse(Buffer.from(snapshot, header.length, old_start - header.length));
     edit(info.state);
-    const json = new TextEncoder().encode(JSON.stringify(info));
-    const old_start = 16 + header[3] + 3 & ~3, start = 16 + json.length + 3 & ~3;
-    const result = new Uint8Array(start + snapshot.byteLength - old_start);
-    result.set(new Uint8Array(snapshot, 0, 16));
-    result.set(json, 16);
-    result.set(new Uint8Array(snapshot, old_start), start);
-    const out = new Int32Array(result.buffer, 0, 4);
-    out[2] = result.length;
-    out[3] = json.length;
-    return result.buffer;
+    const manifest = Buffer.from(JSON.stringify(info));
+    const result = new ArrayBuffer(header.length + manifest.length + snapshot.byteLength - old_start);
+    const out = Buffer.from(result);
+    header.copy(out);
+    out.writeUInt32LE(manifest.length, 12);
+    out.writeUInt32LE(crc32(manifest), 28);
+    manifest.copy(out, header.length);
+    const start = header.length + manifest.length;
+    Buffer.from(snapshot, old_start).copy(out, start);
+    const footer_at = out.length - 32;
+    let digest = crc32(out.subarray(0, header.length));
+    for(let at = start; at < footer_at; at += 32 + out.readUInt32LE(at + 20))
+        digest = crc32(out.subarray(at, at + 32), digest);
+    out.writeBigUInt64LE(BigInt(out.length), footer_at + 16);
+    out.writeUInt32LE(digest, footer_at + 24);
+    out.writeUInt32LE(crc32(out.subarray(footer_at, footer_at + 28)), footer_at + 28);
+    return result;
 }
 const XSTATE_RANGE = CORE_STATE_RANGES.findIndex(([start]) => start === STATE_OFFSETS.xcr0);
 assert.ok(XSTATE_RANGE !== -1 && CORE_STATE_RANGES[XSTATE_RANGE][1] === STATE_OFFSETS.ymm_hi + 256);

@@ -1968,6 +1968,10 @@
                 await Promise.all(Array.from(this.pendingReadbacks));
         }
 
+        hasCheckpointState() {
+            return this.contexts.size > 0 || this.drawables.size > 0 || this.pendingReadbacks.size > 0 || this.pending.length > 0;
+        }
+
         saveSnapshot() {
             const snapshot = nodeRequire ? nodeRequire("./gl_renderer_snapshot.js") : global.GLRendererSnapshot;
             return snapshot.capture(this);
@@ -2251,6 +2255,16 @@
         // pipelines cached by its program names (review S1-4)
         endOwnerSessions() {
             this.destroyContext(null);
+            for (const drawable of this.drawables.values()) {
+                this.retire(drawable.backBuffer);
+                this.retire(drawable.depthTarget);
+                this.retire(drawable.multisampleTarget);
+                this.retire(drawable.accumBuffer?.currentTexture);
+                this.retire(drawable.accumBuffer?.nextTexture);
+            }
+            this.drawables.clear();
+            this.currentDrawable = { backBufferWidth: 0, backBufferHeight: 0 };
+            this.releaseRetired();
             this.pipelineCache.clear();
             this.bindGroupCache.clear();
             this.activeQuery = null;

@@ -230,9 +230,9 @@ try
     run();
     assert.equal(statistics(cpu)[0].retired_instructions, 4);
     const set_state = cpu.set_state.bind(cpu);
-    cpu.set_state = state => {
+    cpu.set_state = (state, ram_loaded) => {
         state.length = 96; // keep the clock, omit the optional per-core extension
-        set_state(state);
+        set_state(state, ram_loaded);
     };
     await legacy_vm.restore_state(saved);
     assert.deepEqual(statistics(cpu)[0], Object.fromEntries(fields.map(field => [field, 0])),

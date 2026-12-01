@@ -13,7 +13,7 @@
 //   reset), the SB16 plays (samples to a speaker that takes them at the
 //   sampling rate, how many are not silent), the NE2000 sends what it sends;
 //   the two builds' figures side by side
-// - this build saves it again (format 8, tagged slots): the save restores in
+// - this build saves it again (format 11, tagged slots): the save restores in
 //   this build and goes on; the build before M1 refuses it ("Version
 //   mismatch") instead of reading tagged slots as registers
 //
@@ -316,11 +316,11 @@ for(const id of wanted)
         entry.new = await run(emulator, SECONDS);
         const resaved = await emulator.save_state();
         await emulator.destroy();
-        assert.equal(new Int32Array(resaved, 0, 2)[1], 8, "saved again: format 8");
+        assert.equal(new DataView(resaved).getUint32(4, true), 11, "saved again: format 11");
 
         // its own save (the slots tagged), back in this build
-        const header = new Int32Array(resaved, 0, 4);
-        const tagged = JSON.parse(Buffer.from(resaved, 16, header[3]).toString("utf8")).state;
+        const header = new DataView(resaved);
+        const tagged = JSON.parse(Buffer.from(resaved, 32, header.getUint32(12, true)).toString("utf8")).state;
         assert.deepEqual([tagged[59][0], tagged[59][2], tagged[61][0], tagged[61][2]], ["net_adapter", "ne2k", "audio_device", "sb16"]);
         emulator = await machine(V86, game, gl);
         await emulator.restore_state(resaved);

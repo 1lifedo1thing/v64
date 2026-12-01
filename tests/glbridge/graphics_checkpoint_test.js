@@ -24,6 +24,17 @@ async function fixture() {
     await gl.initialize();
     const direct9 = d9.makeExecutor();
     direct9.fake.device.queue.onSubmittedWorkDone = () => Promise.resolve();
+    direct9.fake.device.pushErrorScope = () => {};
+    direct9.fake.device.popErrorScope = async () => null;
+    direct9.fake.device.createComputePipeline = () => ({ getBindGroupLayout: () => ({ bindings: new Set([0, 1]) }) });
+    const createRenderPipeline = direct9.fake.device.createRenderPipeline;
+    direct9.fake.device.createRenderPipeline = descriptor => Object.assign(createRenderPipeline(descriptor), {
+        getBindGroupLayout: () => ({ bindings: new Set(descriptor.fragment.module.code.includes("@binding(1)") ? [0, 1] : [0]) }),
+    });
+    const createEncoder = direct9.fake.device.createCommandEncoder;
+    direct9.fake.device.createCommandEncoder = () => Object.assign(createEncoder(), {
+        beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+    });
     const bridge = global.installV86GLNetworkBridge(null, null, {
         compositor: new V86WebGPUCompositor({ width: 64, height: 64 }),
         managedState: true, glExecutor: gl,
@@ -82,8 +93,13 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
         dd.command(dd.OP.DD_BLT, dd.bltPayload({ sourceHandle: 0x300,
             sourceRect: [0, 0, 2, 2], destinationRect: [0, 0, 2, 2] })),
     ], { sessionLow: 2 })));
+    // The fake D3D device records texture uploads but does not render or
+    // populate the result of GPU readbacks. Seed this one with known pixels.
+    const indexed = a.direct9.executor.resources.get(0x300).gpuTexture;
+    indexed.readbackPitch = 2;
+    indexed.readbackData = indices;
     const snapshot = await a.save();
-    assert.ok(a.bridge.parseCheckpoint(snapshot).resourceState, "GL uses a live resource checkpoint");
+    assert.ok((await a.bridge.parseCheckpoint(snapshot)).gl, "GL uses a live resource checkpoint");
     assert.equal(a.bridge.glJournalBytes, 0, "GL commands no longer accumulate in the journal");
     const queryState = a.gl.queries.get(7);
     assert.equal(queryState.ended, false);
@@ -101,7 +117,7 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
         assert.equal(session.devices.get(d9.DEVICE).renderStates.get(7), 0);
         const surface = b.direct9.executor.resources.get(0x300);
         assert.equal(surface.ddIndexed, true);
-        const upload = d9.flushTextureUploads(b.direct9.executor, b.direct9.find).filter(call => call[1].texture === surface.gpuTexture).pop();
+        const upload = b.direct9.find("writeTexture").filter(call => call[1].texture === surface.gpuTexture).pop();
         assert.ok(upload, "restore reconstructs the GPU index upload");
         assert.deepEqual(upload[2].slice(0, 4), new Uint8Array(indices));
         assert.equal(surface.textureShadows, undefined);
@@ -138,8 +154,8 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
     c.send(large.bytes());
     assert.equal(c.gl.stats.commands - commands, 150000);
     const malformed = snapshot.slice();
-    new DataView(malformed.buffer).setUint32(32, 0xffffffff, true);
-    assert.throws(() => c.bridge.parseCheckpoint(malformed), /invalid/i);
+    malformed[4] = [];
+    await assert.rejects(c.bridge.parseCheckpoint(malformed), /invalid/i);
     // A fence response must reach guest memory before save resolves. Executor
     // idle() intentionally waits only for decoding; checkpointIdle() includes
     // asynchronous query completion as well.
@@ -181,11 +197,16 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
         executor.sessionKey !== "0000000000000007";
     assert.ok(ended(r.direct9.executor), "the owner's D3D9 session ended");
     assert.equal(r.gl.contexts.size, 0, "the owner's GL contexts ended");
+    assert.equal(r.bridge.graphicsJournal.count, 0, "the last release discards history before saving");
     const releasedSnapshot = await r.save();
+    assert.equal(releasedSnapshot.byteLength, 0, "released desktop has no proxy payload");
     const s2 = await fixture();
+    assert.equal((await s2.save()).byteLength, 0, "cold desktop has no proxy payload");
+    s2.bridge.resetForStateRestore = () => assert.fail("empty restore must keep the shared GPU");
+    const coldBatches = s2.direct9.executor.stats.batches;
     await s2.restore(releasedSnapshot);
-    assert.ok(ended(s2.direct9.executor), "the release replays");
-    assert.equal(s2.gl.contexts.size, 0);
+    assert.equal(s2.direct9.executor.stats.batches, coldBatches, "cold desktop restore replays zero batches");
+    assert.equal(s2.writes(), 0, "cold desktop restore writes no proxy replies");
 
     // Two arenas may carry identical guest session/device/resource handles.
     // Retire A immediately, before its asynchronous submit has executed, and
@@ -211,6 +232,7 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
     ], { sessionLow: 7 })), 0, 33);
     assert.equal(scoped.direct9.executor.getStats().resourcesLive, 1);
     assert.equal(scoped.direct9.executor.stats.batchesFailed, 0);
+    scoped.bridge.hideLayers(true);
     const scopedSaved = await scoped.save(), cold = await fixture();
     await cold.restore(scopedSaved);
     assert.equal(cold.direct9.executor.getStats().resourcesLive, 1, "owner namespaces and scoped retirement replay");
@@ -220,6 +242,29 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
     assert.equal(cold.direct9.executor.getStats().resourcesLive, 1, "legacy retirement preserves owner 22");
     await cold.send(global.V86GLNetworkBridge.ownerReleasedRecord());
     assert.equal(cold.direct9.executor.getStats().resourcesLive, 0, "old unscoped retirement remains an all-owner barrier");
+
+    scoped.bridge.resetForStateRestore = () => assert.fail("empty restore must keep the shared GPU");
+    const hotBatches = scoped.direct9.executor.stats.batches;
+    const hotWrites = scoped.writes();
+    await scoped.restore(releasedSnapshot);
+    assert.equal(scoped.direct9.executor.stats.batches, hotBatches);
+    assert.equal(scoped.direct9.executor.getStats().devicesLive, 0);
+    assert.equal(scoped.writes(), hotWrites);
+    assert.equal(scoped.gl.drawables.size, 0);
+    assert.equal(scoped.bridge.activeOwner, null);
+    assert.equal(scoped.bridge.graphicsJournal.count, 0);
+    // Repeated exits discard the old journal even if saving immediately after
+    // the release was queued. The next submit still creates a working device.
+    for (let i = 0; i < 10; ++i) {
+        scoped.bridge.transportOwnerCount = 1;
+        await scoped.send(ownerBatch(192), 0, 22);
+        assert.equal(scoped.direct9.executor.getStats().devicesLive, 1);
+        scoped.bridge.transportOwnerCount = 0;
+        const release = scoped.send(global.V86GLNetworkBridge.ownerReleasedRecord(22));
+        assert.equal((await scoped.save()).byteLength, 0);
+        await release;
+        assert.equal(scoped.bridge.graphicsJournal.count, 0);
+    }
 
     console.log("graphics_checkpoint_test: owner release, GL, D3D9 and DDraw, hot/cold restore, query continuation, DMA isolation and large batches passed");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => clearTimeout(timeout));

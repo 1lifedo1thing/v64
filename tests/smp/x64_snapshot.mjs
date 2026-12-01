@@ -76,16 +76,17 @@ try
     console.log("PASS full-machine snapshot preserves high RAM/window and two independent wide TLB records");
 
     const original_set_state = cpu.set_state.bind(cpu);
+    const original_validate_state = cpu.validate_state.bind(cpu);
     for(const kind of ["physical", "tlb"])
     {
         const old_generation = generation(), old_epoch = cpu.execution_epoch;
-        cpu.set_state = state => {
+        cpu.validate_state = state => {
             if(kind === "physical") state[97][1][1] = 16;
             else state[96][6][1][12][6] = 16;
-            original_set_state(state);
+            original_validate_state(state);
         };
         try { await assert.rejects(emulator.restore_state(snapshot), /Invalid/); }
-        finally { cpu.set_state = original_set_state; }
+        finally { cpu.validate_state = original_validate_state; }
         assert.equal(generation(), old_generation);
         assert.equal(cpu.execution_epoch, old_epoch, "invalid snapshot rejected before architectural mutation");
         assert.deepEqual(cpu.get_physical_windows(), windows);
@@ -94,10 +95,10 @@ try
     }
     console.log("PASS invalid physical/wide-TLB snapshot rejected before any live architectural state changes");
 
-    cpu.set_state = state => {
+    cpu.set_state = (state, ram_loaded) => {
         state.length = 97; // prior state images have no physical map extension
         for(const core of state[96][6]) core.length = 12; // no portable x64 TLB extension
-        original_set_state(state);
+        original_set_state(state, ram_loaded);
     };
     try { await emulator.restore_state(snapshot); }
     finally { cpu.set_state = original_set_state; }

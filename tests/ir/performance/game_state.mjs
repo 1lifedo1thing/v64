@@ -85,14 +85,15 @@ class SyncDisk {
     set_state() {}
 }
 
-// The state's info block (an uncompressed v6 state): memory and VRAM sizes.
+// The metadata of an uncompressed legacy or record-stream state: memory and VRAM sizes.
 let raw = null, memory_size = Number(option("memory", 256)) << 20, vga_memory_size = 16 << 20;
 if(state_path) {
     raw = fs.readFileSync(state_path);
     const header = new DataView(raw.buffer, raw.byteOffset, 16);
     if(header.getInt32(0, true) !== (0x86768676 | 0))
         throw new Error("expected an uncompressed v86 state (decompress .zst first)");
-    const info = JSON.parse(raw.subarray(16, 16 + header.getUint32(12, true)).toString("utf8"));
+    const info_start = header.getUint32(4, true) % 2 ? 32 : 16;
+    const info = JSON.parse(raw.subarray(info_start, info_start + header.getUint32(12, true)).toString("utf8"));
     memory_size = info.state[0];
     // state[52]: ["graphics_adapter", version, name, VGA state], or before
     // display adapter plugins the Bochs VGA's own state

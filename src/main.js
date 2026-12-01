@@ -130,7 +130,11 @@ v86.prototype.yield_callback = function(tick)
 
 v86.prototype.stop = function()
 {
-    if(this.state_busy) { this.state_busy.resume = false; return; }
+    if(this.state_busy)
+    {
+        this.state_busy.resume = this.state_busy.resume_clock = false;
+        return;
+    }
     if(this.running)
     {
         this.stopping = true;
@@ -334,7 +338,10 @@ v86.prototype.state_transaction = function(operation, resume_on_error)
 {
     const previous = this.state_operation || Promise.resolve();
     const next = previous.then(async () => {
-        const transaction = { resume: this.running && !this.stopping };
+        const transaction = {
+            resume: this.running && !this.stopping,
+            resume_clock: !this.cpu.clock.paused && !this.stopping,
+        };
         this.state_busy = transaction;
         ++this.tick_counter;
         this.running = this.stopping = false;
@@ -357,6 +364,11 @@ v86.prototype.state_transaction = function(operation, resume_on_error)
             success = true;
             return result;
         }
+        catch(error)
+        {
+            if(error?.name === "GraphicsCheckpointPreflightError") success = true;
+            throw error;
+        }
         finally
         {
             this.state_busy = null;
@@ -365,10 +377,18 @@ v86.prototype.state_transaction = function(operation, resume_on_error)
                 input.send = send;
                 for(const args of pending) send.apply(input, args);
             }
-            if(transaction.resume && (success || resume_on_error)) this.run();
+            if(success || resume_on_error)
+            {
+                if(transaction.resume) this.run();
+                else if(transaction.resume_clock) this.cpu.clock.resume();
+            }
         }
     });
-    this.state_operation = next.then(() => {}, () => {});
+    const finish = () => {
+        if(this.state_operation === pending_operation) this.state_operation = null;
+    };
+    const pending_operation = next.then(finish, finish);
+    this.state_operation = pending_operation;
     return next;
 };
 
@@ -444,25 +464,13 @@ v86.prototype.save_state = function()
         }, true);
     }
     if(this.cpu.parallel) return this.state_transaction(() => this.parallel_save(() => save_state(this.cpu)), true);
-    // (disk I/O in flight: the commands complete first, their devices are
-    // then in a state a snapshot can hold)
-    if(this.state_busy || this.cpu["snapshot_io_pending"]) return this.state_transaction(() => save_state(this.cpu), true);
-    if(this.cpu.in_cpu) return Promise.resolve().then(() => this.save_state());
-    const paused = this.cpu.clock.paused;
-    this.cpu.clock.pause();
-    try { return save_state(this.cpu); }
-    finally { if(!paused) this.cpu.clock.resume(); }
+    return this.state_transaction(() => save_state(this.cpu), true);
 };
 
 v86.prototype.restore_state = function(state)
 {
     if(this.cpu.parallel) return this.state_transaction(() => this.parallel_restore(() => restore_state(this.cpu, state)), false);
-    if(this.state_busy) return this.state_transaction(() => restore_state(this.cpu, state), false);
-    if(this.cpu.in_cpu) return Promise.resolve().then(() => this.restore_state(state));
-    const paused = this.cpu.clock.paused;
-    this.cpu.clock.pause();
-    try { return restore_state(this.cpu, state); }
-    finally { if(!paused) this.cpu.clock.resume(); }
+    return this.state_transaction(() => restore_state(this.cpu, state), false);
 };
 
 /* global require */

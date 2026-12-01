@@ -30,6 +30,7 @@ import { LOG_DISK } from "./const.js";
 /** a snapshot's reference of a disk written back */
 export const WRITEBACK_STATE = "v86-writeback";
 export const WRITEBACK_STATE_VERSION = 1;
+export const DISK_EXTENT_STATE = "v86-disk-extents";
 
 /** the timed flush: after the last write, at the latest after the first */
 export const FLUSH_IDLE_MS = 1000;
@@ -97,6 +98,13 @@ export function node_file_reference(path)
     };
 }
 
+/** @param {string} path @return {!Array<string|number>} */
+export function node_disk_snapshot_identity(path)
+{
+    const stat = node_fs["statSync"](path, { "bigint": true });
+    return ["local", String(stat["dev"]), String(stat["ino"]), String(stat["mtimeNs"]), String(stat["ctimeNs"]), Number(stat["size"])];
+}
+
 /**
  * @param {*} a
  * @param {*} b
@@ -142,6 +150,11 @@ function reference_of(buffer)
  */
 export function check_disk_state(name, buffer, saved)
 {
+    if(Array.isArray(saved) && saved[0] === DISK_EXTENT_STATE)
+    {
+        if(saved[1] !== buffer) throw new Error("The snapshot's disk " + name + " does not match its saved extent target");
+        return;
+    }
     if(typeof buffer.check_state === "function")
     {
         buffer.check_state(saved);
@@ -177,6 +190,12 @@ export function check_disk_state(name, buffer, saved)
  */
 export function restore_disk_state(buffer, saved)
 {
+    if(Array.isArray(saved) && saved[0] === DISK_EXTENT_STATE)
+    {
+        check_disk_state(buffer.disk_name || "disk", buffer, saved);
+        buffer.install_disk_snapshot(saved[2]);
+        return;
+    }
     if(is_writeback_state(saved) && !buffer.writeback)
     {
         // (a read_only disk of the same image in the same generation: no
@@ -206,6 +225,12 @@ export async function check_loaded_disks(disks)
         disks.some(([, buffer, file]) => path_of(buffer, file)))
     {
         await ensure_node_fs();
+        for(const [, buffer] of disks)
+        {
+            if(!buffer?.disk_snapshot || buffer.writeback || !buffer.filename || buffer.basename || buffer.snapshot_local_identity) continue;
+            try { buffer.snapshot_local_identity = JSON.stringify(node_disk_snapshot_identity(buffer.filename)); }
+            catch(_) {} // The normal disk I/O path reports read errors.
+        }
     }
     const written = disks.filter(([, buffer]) => buffer && buffer.writeback && buffer.identity && buffer.identity["ino"]);
     if(!written.length) return;

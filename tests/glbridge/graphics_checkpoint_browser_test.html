@@ -40,7 +40,7 @@ const P = D9WGProtocol;
             net_device: { type: "none" }, autostart: false,
             graphics_proxy: { graphicsJournalMemoryBytes: 1, hostOptions: { gpu }, gl: { hostOptions: { gpu } } },
             initial_state: state ? { buffer: state } : undefined });
-        await new Promise(resolve => emulator.add_listener("emulator-loaded", resolve));
+        await new Promise((resolve, reject) => { emulator.add_listener("emulator-loaded", resolve); emulator.add_listener("emulator-error", reject); });
         emulator.v86.cpu.devices.vga.graphical_mode = true;
         emulator.screen_adapter.set_mode(true);
         return emulator;
@@ -50,8 +50,8 @@ const P = D9WGProtocol;
         values.forEach((value, i) => view.setUint32(i * 4, value >>> 0, true));
         return bytes;
     };
-    const batch = (session, commands) => {
-        const packet = P.encodeBatch(commands, { session_id_low: session });
+    const batch = (session, commands, flags = 0) => {
+        const packet = P.encodeBatch(commands, { session_id_low: session, flags });
         const bytes = new Uint8Array(8 + packet.length), view = new DataView(bytes.buffer);
         view.setUint16(0, P.C.V86GL_CTRL_D3D9_BATCH, true);view.setUint16(2, 0xffff, true);view.setUint32(4, packet.length, true);bytes.set(packet, 8);return bytes;
     };
@@ -63,23 +63,35 @@ const P = D9WGProtocol;
         writeGuestMemory() {}, batchAddr: 0x100020, descAddr: 0x100000 });
     const createDevice = { opcode: P.OP.CREATE_DEVICE, payload: P.encode("CreateDevice", { device_handle: 2, hwnd: 0x1234, x: 0, y: 0, width: 64, height: 64, backbuffer_format: 22, windowed: 1, behavior_flags: 0x20, enable_auto_depth_stencil: 0, auto_depth_stencil_format: 75, multisample_type: 0, multisample_quality: 0 }) };
     const color = (value) => ({ opcode: P.OP.CLEAR, payload: P.encode("Clear", { device_handle: 2, clear_flags: 1, color: value, depth: 1, stencil: 0, rect_count: 0 }) });
+    const present = { opcode: P.OP.PRESENT, payload: P.encode("Present", { device_handle: 2, hwnd: 0x1234, width: 64, height: 64 }) };
+    const query = (opcode, id) => ({ opcode, payload: P.encode("QueryIssue", { device_handle: 2, resource_handle: 0x309, response_offset: 16, request_id: id }) });
+    const chain = { device_handle: 2, swap_chain_handle: 0x310, hwnd: 0x5678, x: 7, y: 9, width: 64, height: 64 };
+    const presentChain = { opcode: P.OP.PRESENT_SWAP_CHAIN, payload: P.encode("PresentSwapChain", chain) };
+    const fill = value => ({ opcode: P.OP.DD_BLT, payload: P.encode("DDBlt", { device_handle: 2, destination_handle: 0x302,
+        flags: 16, destination_rect: [0, 0, 64, 64], fill_color: value }) });
     let emulator = await create();
     const { GLStream, GL } = GLTestStream;
     send(emulator, new GLStream().makeCurrent(1, 0, 0, 64, 64)
         .call("CLEAR_COLOR", 1, 1, 1, 1).call("CLEAR", GL.COLOR_BUFFER_BIT).bytes(), 1);
-    await sendD3D(emulator, batch(9, [createDevice,
+    await sendD3D(emulator, batch(9, [createDevice, color(0xff223344), present], P.C.D9WG_BATCH_FLAG_PRESENT));
+    await sendD3D(emulator, batch(9, [color(0xff040506),
         { opcode: P.OP.CREATE_TEXTURE_2D, payload: P.encode("CreateTexture2D", { device_handle: 2, resource_handle: 0x301, width: 64, height: 64, level_count: 1, format: 21, usage: 1, pool: 0, multisample_type: 0, multisample_quality: 0 }) },
         { opcode: P.OP.SET_RENDER_TARGET, payload: P.encode("SetRenderTarget", { device_handle: 2, target_index: 0, color_texture_handle: 0x301, color_level: 0 }).subarray(0, 16) }, color(0xffff0000)]));
+    await sendD3D(emulator, batch(9, [
+        { opcode: P.OP.CREATE_QUERY, payload: P.encode("CreateQuery", { device_handle: 2, resource_handle: 0x309, query_type: 9, response_offset: 16 }) },
+        query(P.OP.BEGIN_QUERY, 30),
+    ]));
     await sendD3D(emulator, batch(10, [createDevice,
         { opcode: P.OP.CREATE_TEXTURE_2D, payload: P.encode("CreateTexture2D", { device_handle: 2, resource_handle: 0x302, width: 64, height: 64, level_count: 1, format: 21, usage: 1, pool: 0, multisample_type: 0, multisample_quality: 0 }) },
-        { opcode: P.OP.DD_BLT, payload: P.encode("DDBlt", { device_handle: 2, source_handle: 0, source_level: 0, source_face: 0, source_rect: [0, 0, 0, 0], destination_handle: 0x302, destination_level: 0, destination_face: 0, flags: 16, destination_rect: [0, 0, 64, 64], fill_color: 0xff00ff00, fill_depth: 0, fill_stencil: 0, reserved: 0 }) } ]));
+        fill(0xffffee00), { opcode: P.OP.CREATE_SWAP_CHAIN, payload: P.encode("CreateSwapChain", { ...chain, back_buffer_handle: 0x302 }) }, presentChain,
+    ], P.C.D9WG_BATCH_FLAG_PRESENT));
+    await sendD3D(emulator, batch(10, [fill(0xff00ff00)]));
     emulator.write_memory(new Uint8Array([42]), 0x80000);
     const saved = await emulator.save_state();
     const journal = emulator.graphics_proxy.bridge.graphicsJournal;
-    check(!!journal.compressor.worker, "journal compression runs in a dedicated worker");
-    check(mainCompressions === 0, "saving does not compress on the emulation thread");
-    check(journal.residentBytes <= 1 && journal.pages.some(page => page.key), "compressed pages spill to IndexedDB");
-    check(!emulator.graphics_proxy.bridge.preparedCheckpoint, "save releases its temporary compressed checkpoint");
+    check(journal.count === 0 && !journal.compressor.worker, "product capture does not retain a command journal");
+    check(mainCompressions === 0, "the host never compresses a command journal");
+    check(!emulator.graphics_proxy.bridge.preparedCheckpoint, "save releases its temporary resource checkpoint");
     const pixel = async (device, texture) => {
         const buffer = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
         const encoder = device.createCommandEncoder();
@@ -95,48 +107,102 @@ const P = D9WGProtocol;
         const bridge = emulator.graphics_proxy.bridge, device = bridge.glExecutor.device;
         check(await pixel(device, bridge.glExecutor.backBuffer) === "255,255,255,255", label + " GL rendered pixels");
         const sessions = bridge.d3d9Executor.sessionStates;
-        check(await pixel(device, sessions.get("0000000000000009").resources.get(0x301).gpuTexture) === "255,0,0,255", label + " D3D9 render target");
-        check(await pixel(device, sessions.get("000000000000000a").resources.get(0x302).gpuTexture) === "0,255,0,255", label + " DirectDraw color fill");
+        const session = sessions.get("0000000000000009");
+        check(await pixel(device, session.resources.get(0x301).gpuTexture) === "255,0,0,255", label + " D3D9 render target");
+        check(await pixel(device, bridge.d3d9Canvas.layer.texture) === "34,51,68,255", label + " last presented front pixels");
+        check(await pixel(device, session.devices.get(2).backBufferTexture) === "4,5,6,255", label + " unpresented back buffer pixels");
+        check(session.activeOcclusion.query === session.resources.get(0x309), label + " active occlusion query identity");
+        const secondary = sessions.get("000000000000000a");
+        const chainState = secondary.devices.get(2).swapChains.get(chain.swap_chain_handle);
+        check(chainState.surface.hwnd === chain.hwnd && chainState.surface.x === chain.x && chainState.surface.y === chain.y &&
+            await pixel(device, chainState.canvas.layer.texture) === "255,238,0,255", label + " secondary window's presented pixels and bounds");
+        check(await pixel(device, secondary.resources.get(0x302).gpuTexture) === "0,255,0,255", label + " DirectDraw color fill in secondary back buffer");
         check(emulator.read_memory(0x80000, 1)[0] === 42, label + " guest RAM");
     };
     await verify("before save");
-    // This tick used to expire a canvas attachment mid-frame.
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const bridge = emulator.graphics_proxy.bridge;
     const execute = bridge.executePCIBatch.bind(bridge);
-    let replayFrames = 0;
-    const replaySessions = new Set();
-    bridge.executePCIBatch = async (event, bytes) => {
-        await execute(event, bytes);
-        if (event.replay) {
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            if (bytes.length >= 8 + P.STRUCTS.BatchHeader.size && view.getUint16(0, true) === P.C.V86GL_CTRL_D3D9_BATCH) {
-                const header = P.decode("BatchHeader", view, 8);
-                replaySessions.add(header.session_id_high + ":" + header.session_id_low);
-            }
-            await bridge.waitForIdle(false);
-            await new Promise(requestAnimationFrame);
-            const canvases = new Set([bridge.glCanvas, bridge.d3d9Canvas,
-                ...bridge.d3d9SwapChainCanvases.values()]);
-            check([...canvases].every(canvas => !shown(canvas)),
-                "historical GPU frame stays invisible across browser paint " + (++replayFrames));
-        }
+    let replayed = 0;
+    bridge.executePCIBatch = (event, bytes) => {
+        if (event.replay) ++replayed;
+        return execute(event, bytes);
     };
+    const statsBefore = bridge.d3d9Executor.getStats();
     await emulator.restore_state(saved);
-    check(replaySessions.size === 2 && replaySessions.has("0:9") && replaySessions.has("0:10") && replayFrames >= 2,
-        "visibility checked while replaying both recorded D3D9/DirectDraw sessions");
-    check(bridge.glJournalBytes === 0, "GL restores live resources without historical command replay");
-    check(bridge.activeOwner && shown(bridge.ownerCanvas(bridge.activeOwner)),
-        "only the final restored graphics surface becomes visible");
-    check(!journal.compressor.worker, "restore terminates the discarded journal worker");
+    check(replayed === 0 && bridge.d3d9Executor.stats.presents === statsBefore.presents &&
+        bridge.d3d9Executor.stats.drawCalls === statsBefore.drawCalls, "hot restore executes zero historical batches, Draws or Presents");
+    check(bridge.graphicsJournal.count === 0, "restoring the resource archive does not start a journal");
     await verify("same instance restore");
+
+    // Capture an old file through the plug-in slot with a single command
+    // record. Reject it while the installed device and guest RAM are intact.
+    const legacy = new Uint8Array(65), legacyView = new DataView(legacy.buffer);
+    legacyView.setUint32(0, 0x32534756, true); legacyView.setUint16(4, 2, true);
+    legacyView.setUint16(6, 32, true); legacyView.setUint32(8, 65, true);
+    legacyView.setUint32(16, 1, true); legacyView.setUint32(32, 1, true);
+    const plugin = emulator.graphics_proxy, prepare = plugin.prepare_save;
+    plugin.prepare_save = () => legacy;
+    const legacyState = await emulator.save_state();
+    plugin.prepare_save = prepare;
+    emulator.write_memory(Uint8Array.of(95), 0x80000);
+    await emulator.run();
+    let rejected = false;
+    try { await emulator.restore_state(legacyState); }
+    catch (error) { rejected = /old graphics command journal/.test(error.message); }
+    check(rejected && emulator.is_running() && emulator.read_memory(0x80000, 1)[0] === 95 && replayed === 0,
+        "legacy journal rejection preserves installed RAM and the running machine");
+    await emulator.stop();
+    await emulator.restore_state(saved);
     const savedAgain = await emulator.save_state();
     await emulator.destroy();
     emulator = await create(savedAgain);
     await verify("new instance restore");
+    const coldStats = emulator.graphics_proxy.bridge.d3d9Executor.stats;
+    check(coldStats.batches === 0 && coldStats.drawCalls === 0 && coldStats.presents === 0,
+        "cold restore executes zero historical presentation work");
+    const newReplies = [];
+    const restoredBridge = emulator.graphics_proxy.bridge;
+    await restoredBridge.pushPCIBatch({ bytes: batch(9, [query(P.OP.END_QUERY, 31), color(0xffaabbcc)]),
+        writeGuestMemory(address, data) { newReplies.push(new Uint8Array(data)); }, batchAddr: 0x100020, descAddr: 0x100000 });
+    await restoredBridge.waitForIdle(true);
+    const replies = newReplies.filter(bytes => bytes.length === 16).map(bytes => new DataView(bytes.buffer));
+    check(replies.length === 1 && replies[0].getUint32(0, true) === 31 && replies[0].getBigUint64(4, true) === 0n,
+        "ending the restored occlusion query delivers exactly one new reply");
+    const current = restoredBridge.d3d9Executor.sessionStates.get("0000000000000009");
+    check(await pixel(restoredBridge.d3d9Executor.device, current.resources.get(0x301).gpuTexture) === "170,187,204,255",
+        "the first new clear uses the restored target binding");
+    await sendD3D(emulator, batch(10, [
+        { opcode: P.OP.CREATE_TEXTURE_2D, payload: P.encode("CreateTexture2D", { device_handle: 2, resource_handle: 0x303, width: 64, height: 64, level_count: 1, format: 21, usage: 1 }) },
+        { opcode: P.OP.DD_BLT, payload: P.encode("DDBlt", { device_handle: 2, source_handle: 0x302, source_rect: [0, 0, 64, 64], destination_handle: 0x303, destination_rect: [0, 0, 64, 64], flags: 0 }) },
+    ]));
+    await restoredBridge.waitForIdle(true);
+    const dd = restoredBridge.d3d9Executor.sessionStates.get("000000000000000a");
+    check(await pixel(restoredBridge.d3d9Executor.device, dd.resources.get(0x303).gpuTexture) === "0,255,0,255",
+        "a new DirectDraw Blt reads the restored source pixels");
+    await sendD3D(emulator, batch(10, [presentChain], P.C.D9WG_BATCH_FLAG_PRESENT));
+    await restoredBridge.waitForIdle(true);
+    check(await pixel(restoredBridge.d3d9Executor.device, dd.devices.get(2).swapChains.get(chain.swap_chain_handle).canvas.layer.texture) === "0,255,0,255",
+        "the first new secondary Present displays the restored backing texture");
+    await sendD3D(emulator, batch(10, [{ opcode: P.OP.DESTROY_SWAP_CHAIN, payload: P.encode("DestroySwapChain", {
+        device_handle: chain.device_handle, swap_chain_handle: chain.swap_chain_handle,
+    }) }]));
+    if (new URLSearchParams(location.search).has("steady")) {
+        const sizes = [];
+        const unchanged = batch(9, [present], P.C.D9WG_BATCH_FLAG_PRESENT);
+        for (let frame = 1; frame <= 3600; ++frame) {
+            await sendD3D(emulator, unchanged);
+            if ([60, 600, 3600].includes(frame)) {
+                const summary = await restoredBridge.prepareSaveState();
+                restoredBridge.releaseCheckpoint();
+                sizes.push(summary.bytes);
+            }
+        }
+        check(restoredBridge.graphicsJournal.count === 0 && Math.max(...sizes) - Math.min(...sizes) <= Math.min(...sizes) * 0.01,
+            "unchanged resources after 60, 600 and 3,600 Presents: " + sizes.join(", ") + " bytes");
+    }
     await emulator.destroy();
     check(!errors.length, "no WebGPU validation errors: " + errors.join("; "));
-    check(mainCompressions === 0, "round trips keep compression off the emulation thread");
+    check(mainCompressions === 0, "neither round trip compresses a command journal");
     const NativeWorker = globalThis.Worker;
     const badWorkerURL = URL.createObjectURL(new Blob(["throw new Error('startup test');"], { type: "text/javascript" }));
     try {

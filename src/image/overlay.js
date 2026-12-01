@@ -120,6 +120,24 @@ WriteOverlay.prototype.write_block = function(index, data)
     this.chunks[Math.floor(slot / CHUNK_BLOCKS)].set(data, slot % CHUNK_BLOCKS * OVERLAY_BLOCK_SIZE);
 };
 
+/** Append a validated, non-overlapping snapshot range in disk order. */
+WriteOverlay.prototype.append_snapshot = function(offset, length, data)
+{
+    const first = offset / OVERLAY_BLOCK_SIZE;
+    let slot = this.blocks.size;
+    for(let at = 0; at < length;)
+    {
+        const in_chunk = slot % CHUNK_BLOCKS;
+        if(!in_chunk) this.chunks.push(new Uint8Array(CHUNK_BLOCKS * OVERLAY_BLOCK_SIZE));
+        const count = Math.min(CHUNK_BLOCKS - in_chunk, (length - at) / OVERLAY_BLOCK_SIZE);
+        const bytes = count * OVERLAY_BLOCK_SIZE;
+        if(data) this.chunks[this.chunks.length - 1].set(data.subarray(at, at + bytes), in_chunk * OVERLAY_BLOCK_SIZE);
+        for(let i = 0; i < count; i++) this.blocks.set(first + at / OVERLAY_BLOCK_SIZE + i, slot + i);
+        slot += count;
+        at += bytes;
+    }
+};
+
 /**
  * Put the written blocks of [offset, offset + result.length) over the data
  * read from the image

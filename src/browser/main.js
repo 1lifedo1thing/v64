@@ -6,6 +6,7 @@ import { log_data, LOG_LEVEL, set_log_level } from "../log.js";
 import * as iso9660 from "../iso9660.js";
 import { DEFAULT_CPU_CORES, DEFAULT_GRAPHICS_ADAPTER, MAX_ARRAY_BUFFER_SIZE_MB, settings_to_options } from "./vm_options.js";
 import { bool_arg, cpu_type_arg, machine_type_arg, start_settings, format_query_args } from "./query_compat.js";
+import { is_state_stream } from "../state_format.js";
 
 
 // (served from this computer: the local network relay)
@@ -120,7 +121,7 @@ function show_disk_status(text)
 }
 
 /**
- * Save a V7 snapshot, which never exists in one buffer: straight into a file
+ * Save a streamed snapshot straight into a file
  * where the browser lets the page write one, else collected into a Blob
  * @param {V86} emulator
  * @param {string} name
@@ -1676,11 +1677,7 @@ function init_ui(profile, settings, emulator)
         button.textContent = "Loading...";
         try
         {
-            // streams (large machines) are read from the file as needed:
-            // odd versions, 7 and 9 (src/state.js)
-            const header = new DataView(await file.slice(0, 8).arrayBuffer());
-            const stream = header.byteLength === 8 && header.getUint32(0, true) === 0x86768676 &&
-                header.getUint32(4, true) % 2 === 1;
+            const stream = is_state_stream(new Uint8Array(await file.slice(0, 8).arrayBuffer()));
             const state = stream ? null : await new Promise((resolve, reject) => {
                 const reader = new FileReader();
                 reader.onload = () => resolve(reader.result);

@@ -385,15 +385,14 @@
                     mipLevelCount: Math.max(1, levelCount),
                     ...(isDepth && sampleCount > 1 ? { sampleCount } : {}),
                     usage: (isDepth
-                            ? TEXTURE_USAGE_RENDER_ATTACHMENT |
+                            ? TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING |
                               // A D3D9 depth *texture* is the standard hardware
                               // shadow map: rendered into as a depth attachment,
                               // then bound to a sampler so the lighting pass can
                               // compare against it. Leaving the binding usage off
                               // made that second half impossible -- see the
                               // `view` field below.
-                              (sampleCount > 1 ? 0 : TEXTURE_USAGE_TEXTURE_BINDING |
-                                  TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST)
+                              (sampleCount > 1 ? 0 : TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST)
                             : TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC |
                               TEXTURE_USAGE_TEXTURE_BINDING) |
                         // A blit writes through a render pass, so anything that can
@@ -715,7 +714,7 @@
             // visibly wrong in a way that points at the right place.
             createTextureOrNull(descriptor, d3dFormat) {
                 try {
-                    return this.device.createTexture(descriptor);
+                    return this.createSnapshotTexture(descriptor);
                 } catch (error) {
                     ++this.stats.texturesRejected;
                     this.warnOnce("createtexture-" + descriptor.format,

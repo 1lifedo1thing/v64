@@ -10,6 +10,7 @@ import { CPUWorkerController, encode_worker_file } from "./cpu_worker.js";
 import * as iso9660 from "../iso9660.js";
 import { get_jit_switches } from "../jit_switches.js";
 import { v86 } from "../main.js";
+import { is_state_stream } from "../state_format.js";
 import { LOG_CPU, LOG_VGA, WASM_TABLE_OFFSET, WASM_TABLE_SIZE } from "../const.js";
 import { get_rand_int, load_file, read_sized_string_from_mem } from "../lib.js";
 import { dbg_assert, dbg_trace, dbg_log, set_log_level } from "../log.js";
@@ -1187,7 +1188,9 @@ V86.prototype.continue_init = async function(emulator, options)
     add_file("hdb", options.hdb);
     add_file("fda", options.fda);
     add_file("fdb", options.fdb);
-    add_file("initial_state", options.initial_state);
+    const initial_blob = options.initial_state?.buffer;
+    if(typeof Blob !== "undefined" && initial_blob instanceof Blob) settings.initial_state = initial_blob;
+    else add_file("initial_state", options.initial_state);
     add_file("multiboot", options.multiboot);
     add_file("bzimage", options.bzimage);
     if(this.machine_type === "s5l8930")
@@ -1568,6 +1571,7 @@ V86.prototype.continue_init = async function(emulator, options)
             if(this.destroyed) return;
         }
         this.v86.init(settings);
+        this.v86.cpu.snapshot_host_preflight = options["worker_snapshot_preflight"];
 
         const parallel_bytes = this.parallel_requested && this.wasm_source && new Uint8Array(this.wasm_source);
         if(this.parallel_requested && (!parallel_bytes || !memory_import(parallel_bytes)?.shared))
@@ -1603,7 +1607,14 @@ V86.prototype.continue_init = async function(emulator, options)
 
         if(settings.initial_state)
         {
-            await this.restore_state(settings.initial_state);
+            const state = settings.initial_state;
+            if(typeof Blob !== "undefined" && state instanceof Blob)
+            {
+                const header = new Uint8Array(await state.slice(0, 8).arrayBuffer());
+                if(is_state_stream(header)) await this.restore_state_stream(state);
+                else await this.restore_state(await state.arrayBuffer());
+            }
+            else await this.restore_state(state);
 
             // The GC can't free settings, since it is referenced from
             // several closures. This isn't needed anymore, so we delete it
@@ -2099,7 +2110,7 @@ V86.prototype.save_state = async function()
 };
 
 /**
- * Save a V7 snapshot with bounded RAM buffers and writer backpressure.
+ * Save a snapshot with bounded RAM buffers and writer backpressure.
  * @param {function(!Uint8Array): (void|!Promise<void>)} write
  * @return {!Promise<void>}
  */
@@ -2115,7 +2126,7 @@ V86.prototype.save_state_stream = async function(write)
 };
 
 /**
- * Restore a V7 stream from a Blob or a random-access byte source.
+ * Restore a snapshot stream from a Blob or a random-access byte source.
  * A read failure during restoration leaves the machine stopped.
  * @param {*} source
  * @return {!Promise<void>}
@@ -2192,13 +2203,19 @@ V86.prototype.save_with_plugins = async function(save)
  */
 V86.prototype.restore_with_plugins = async function(restore)
 {
+    const cpu = this.v86.cpu;
     try
     {
         for(const plugin of this.device_plugins)
         {
             plugin["before_restore"] && await plugin["before_restore"]();
         }
+        cpu.snapshot_host_preflight = async states => {
+            for(const plugin of this.device_plugins)
+                if(plugin["preflight_restore"]) await plugin["preflight_restore"](states[plugin["name"]]);
+        };
         await restore();
+        cpu.devices.display?.request_frame(true);
         for(const plugin of this.device_plugins)
         {
             const device = this.plugin_device(plugin);
@@ -2215,6 +2232,7 @@ V86.prototype.restore_with_plugins = async function(restore)
         }
         throw error;
     }
+    finally { cpu.snapshot_host_preflight = undefined; }
 };
 
 // Serialize saves/restores and pause the CPU while plugins can still write
@@ -2234,6 +2252,11 @@ V86.prototype.with_device_state = function(operation, resume_on_error)
             const result = await operation();
             success = true;
             return result;
+        }
+        catch(error)
+        {
+            if(error?.name === "GraphicsCheckpointPreflightError") success = true;
+            throw error;
         }
         finally
         {

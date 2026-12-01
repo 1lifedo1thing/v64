@@ -133,18 +133,15 @@
             global.V86GPUHost.reset(screen);
             compositor.useHost(global.V86GPUHost.acquire(screen, options.hostOptions));
         };
-        const resetExecutors = async (restoring) => {
+        const resetExecutors = async () => {
             ++bridge.memoryGeneration;
             bridge.suspended = true;
             bridge.restoringState = true;
             bridge.hideLayers(true);
             await disposeExecutors();
             await bridge.resetJournal();
-            bridge.legacyCheckpoint = new Uint8Array(0);
-            bridge.glJournal = [];
             bridge.glJournalBytes = 0;
-            bridge.glJournalOverflow = false;
-            if (!restoring) bridge.pendingBatches = [];
+            bridge.pendingBatches = [];
             bridge.d3d9OwnerSessionKey = null;
             bridge.glSurface = bridge.emptySurface();
             bridge.d3d9Surface = bridge.emptySurface();
@@ -160,12 +157,11 @@
             }
             bridge.ready = bridge.failed ? Promise.resolve() : initializeExecutors();
             await bridge.ready;
-            bridge.restoringState = !!restoring;
+            bridge.restoringState = false;
             bridge.suspended = false;
             bridge.hideLayers(true);
         };
-        bridge.reset = () => resetExecutors(false);
-        bridge.resetForStateRestore = () => resetExecutors(true);
+        bridge.reset = resetExecutors;
         bridge.makeScreenshot = () => compositor.attached ? compositor.screenshotImage() : null;
         let cleanup;
         bridge.destroy = () => {
@@ -177,11 +173,9 @@
                 await bridge.pendingRestore.catch(() => {});
                 await disposeExecutors();
                 bridge.pendingBatches = [];
-                bridge.glJournal = [];
                 await bridge.graphicsJournal.destroy();
                 bridge.preparedCheckpoint = null;
                 bridge.graphicsJournalBytes = 0;
-                bridge.legacyCheckpoint = new Uint8Array(0);
                 // The compositor keeps drawing the screen for as long as it exists
             })();
             return cleanup;
@@ -205,6 +199,7 @@
         if (typeof createDevice !== "function")
             throw new Error("graphics_proxy: v86gl_device.js is missing; load the whole libv86-webgpu.js");
         let bridge = null;
+        let stagedCheckpoint;
         let channel = null;
         let available = false;
         // Bumped whenever the guest's timeline is replaced: readbacks of
@@ -390,6 +385,7 @@
                 channel.listen(message => {
                     if (message.type === "batch") onBatch(message);
                     else if (message.type === "released") onReleased(message);
+                    else if (message.type === "owner_count") bridge.transportOwnerCount = message.count;
                 });
                 channel.post({ type: "initializing", value: true });
                 return Promise.all([bridge.ready.then(sendCapabilities), sendGlslang()])
@@ -411,7 +407,8 @@
             async prepare_save() {
                 await plugin.idle();
                 await bridge.prepareSaveState();
-                return bridge.serializeCheckpoint();
+                const checkpoint = bridge.serializeCheckpoint();
+                return checkpoint.length ? checkpoint : undefined;
             },
             release_save() {
                 bridge.releaseCheckpoint();
@@ -421,11 +418,23 @@
                 bridge.beginStateRestore();
                 await bridge.waitForIdle(false, true);
             },
+            async preflight_restore(checkpoint) {
+                if (!bridge.prepareCheckpoint) return;
+                try { stagedCheckpoint = await bridge.prepareCheckpoint(checkpoint); }
+                catch (error) {
+                    error.name = "GraphicsCheckpointPreflightError";
+                    throw error;
+                }
+            },
             async after_restore(checkpoint) {
-                bridge.onPCIStateRestored(checkpoint);
+                const prepared = stagedCheckpoint;
+                stagedCheckpoint = undefined;
+                bridge.onPCIStateRestored(checkpoint, prepared);
                 await bridge.finishStateRestore();
             },
             cancel_restore() {
+                stagedCheckpoint?.discard();
+                stagedCheckpoint = undefined;
                 bridge.cancelStateRestore();
             },
             async reset() {

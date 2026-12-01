@@ -308,8 +308,8 @@ await test("normal-mode save and restore freeze one timestamp across all devices
         // during serialization. It models host time spent collecting devices.
         cpu.clock.host_now = () => ++host;
         const saved = await emulator.save_state();
-        const header = new Int32Array(saved, 0, 4);
-        const state = JSON.parse(new TextDecoder().decode(new Uint8Array(saved, 16, header[3]))).state;
+        const length = new DataView(saved).getUint32(12, true);
+        const state = JSON.parse(new TextDecoder().decode(new Uint8Array(saved, 32, length))).state;
         const saved_time = state[95][2];
         assert.equal(state[47][2], epoch + saved_time, "RTC matches the saved machine timestamp");
         assert.equal(state[50][5], Math.floor(saved_time * 3579.545), "PM matches that same timestamp");
@@ -343,7 +343,7 @@ await test("legacy UTC RTC and host-monotonic timer snapshots rebase without hos
         cpu.clock.pause();
         const destination_time = cpu.clock.now();
         const set_state = cpu.set_state.bind(cpu);
-        cpu.set_state = state => {
+        cpu.set_state = (state, ram_loaded) => {
             // Emulate the positional format from before the machine clock, not merely a modern state
             // with optional slots removed: RTC deadlines were host UTC and
             // PIT/LAPIC anchors were unrelated host performance.now values.
@@ -360,7 +360,7 @@ await test("legacy UTC RTC and host-monotonic timer snapshots rebase without hos
             lapic.setUint32(32, 0x50, true);
             lapic.setUint32(160, 0x1FF, true);
             state.length = 95;
-            set_state(state);
+            set_state(state, ram_loaded);
         };
         await emulator.restore_state(saved);
         assert.equal(cpu.clock.now(), destination_time);

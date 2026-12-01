@@ -951,8 +951,8 @@ CPU.prototype.get_state = function(skip_memory = false)
     if(skip_memory) { state[77] = null; state[78] = null; }
     else
     {
-        // (a single-buffer snapshot does not hold extended RAM: the stream
-        // does; pages written only in their frames count too)
+        // Legacy packed RAM omits extended pages. The v11 writer gets device
+        // state separately and includes those pages in their own records.
         if(this.extended_store)
         {
             this.flush_extended_memory();

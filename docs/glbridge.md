@@ -155,84 +155,55 @@ The following games and applications have been tested with the graphics proxy:
 
 ## 7. Save and restore graphics state
 
-Use `await emulator.save_state()` and `await emulator.restore_state(state)`.
-The graphics checkpoint is stored in the snapshot as the `v86gl` device's
-host state. The emulator pauses a running guest while saving or restoring, waits
-for accepted GPU work and readbacks, and resumes it after success. Saves and
-restores on the same instance are serialized. A failed restore leaves the guest
-stopped. `initial_state` also restores graphics before `emulator-loaded`.
-Historical graphics surfaces stay hidden during reconstruction; the final
-surface is revealed after reconstruction completes. GL loading takes time
-proportional to live resources; D3D loading depends on its retained history. Browser audio is paused during the operation. Restoring clears
-audio from the discarded timeline and reapplies the saved SB16 sampling rate
-before playback resumes.
+`save_state()` and `save_state_stream(write)` store the graphics checkpoint as
+the `v86gl` device's host state in v11. The emulator pauses the guest, drains
+accepted submissions and readbacks, and waits for the GPU. `restore_state()`,
+`restore_state_stream(source)`, and `initial_state` all use the same validation
+and reconstruction path. GPU resources are staged before guest RAM changes.
+A restore rejected during graphics preflight keeps the current state and run
+status. A failure during installation leaves the CPU stopped. Audio pauses
+during the operation and resumes with the restored SB16 sampling rate.
 
-Checkpoint version 4 stores GL's live renderer graph and GPU contents. Shared
-objects and retained bindings keep their identity; typed array views keep their
-common storage. GLSL compiler state is rebuilt from the preprocessed sources of
-the installed compilation units, while uniform values and locations survive.
-Textures include every mip/layer and 3D slice, including GPU-rendered contents.
-Window buffers, renderbuffers, accumulation, depth/stencil and individual MSAA
-samples are saved as resources. Large transfers use bounded slices. The CPU
-shadow's GL state and frozen capabilities travel with the virtio device state.
-A retained IOCTL waiting for GPU-derived CPU state must complete before saving.
+The `v86gl-resources` checkpoint contains the live GL and D3D object graphs and
+the contents of their GPU resources, including mip levels, layers, depth and
+stencil, and individual multisample values. Typed views keep their backing
+storage and resource references keep their identity. D3D8 and DirectDraw
+share the D9WG executor with D3D9 and retain their own session and handle
+namespaces. Cached shader translations and GPU bindings are rebuilt as
+needed. Unfinished occlusion queries continue from their accumulated value.
+GPU results require compatible WebGPU formats and features on the destination.
+GLSL programs are rebuilt from preprocessed sources while uniform values and
+locations survive. The GL CPU shadow and its frozen capabilities travel with
+the virtio device state. Save waits for any retained IOCTL that still needs a
+GPU result.
 
-The last presented image is retained separately from an unfinished back frame.
-A cold restore shows that image while preserving the next frame's partial
-rendering. `gl_presented_frame_browser_test.html` checks distinct red/blue
-images; the XP application matrix destroys the original VM, creates a new one,
-restores CPU/RAM/disks/devices/graphics, compares composed pixel hashes while
-the CPU is stopped, and then requires 64 further real frames. A stopped VGA
-scanout is explicitly refreshed before that composed-pixel comparison.
+The compositor's last presented pixels are saved separately from unfinished
+back buffers. Restore shows the saved image when the guest's window was visible.
+Historical Draw, Present, and guest DMA responses are never executed. A desktop
+with no live proxy owner or resources keeps an empty proxy slot, and its base
+display adapter supplies the desktop.
+`graphics_checkpoint_browser_test.html` checks the presented and unpresented
+pixels separately and issues new drawing and query commands after restoration.
 
-`save_state_stream(write)` and `restore_state_stream(source)` avoid requiring
-one contiguous output buffer. The current chunked stream header version is 9
-(the V7 stream family); the acceptance report reads the actual header version.
+The stream uses v11 records. GPU readbacks use bounded slices and the proxy
+archive stores byte parts instead of one contiguous checkpoint. The CPU Worker
+exchanges those parts as immutable Blobs. `save_state_stream(write)` waits for
+each output chunk before producing the next. The ArrayBuffer API collects the
+entire output. The worker and in-page loaders accept a File or Blob for
+`initial_state`.
 
-New GL draws are no longer journaled. Version 4 includes the version 3 paged
-Direct3D 8/9 and DirectDraw history, with Present and checkpoint flush boundaries.
-The embedded VGS2 journal now writes version 4, using its previously reserved
-entry word for a stable transport owner token. Versions 1–3 remain readable.
-D3D session and additional swap-chain identities include their transport owner;
-a scoped owner-release record retires only that owner, in accepted batch order.
-Owner zero retains the legacy GL/D3D namespace. Historical unscoped release
-records retain their original all-owner meaning.
-Their handles, shaders, render state, palettes, queries and GPU-rendered contents
-are reconstructed in order. Historical readbacks never write restored guest RAM.
-Older GL histories remain readable and become live resource snapshots on the
-next save. Malformed resource graphs are checked before replacing live state;
-GPU mapping and validation failures fail the operation.
+Older archives containing independent GL resources and no command history
+remain readable. A legacy archive with only control barriers restores as an
+empty proxy. Loading a snapshot that depends on a VGS2 or embedded command
+journal reports that the game must be booted from its original disks and saved
+again. The legacy `v86gl_pci.js` device slot is still recognized during preflight.
 
-Commands are copied directly into contiguous pages, avoiding allocations per
-batch. In browsers, completed page buffers are transferred to a dedicated
-`graphics_journal_worker.js` worker for compression, keeping that work off the
-emulation thread. Deploy this file beside `libv86-webgpu.js`; `make glbridge`
-generates both. Environments without workers use local compression. There is no 512 MiB raw
-history cutoff. `graphics_proxy: { graphicsJournalMemoryBytes }` sets the compressed
-RAM cache budget (default 64 MiB); older `maxGraphicsJournalBytes` and
-`maxGLJournalBytes` options are aliases for this budget. Excess pages are stored
-temporarily in IndexedDB and deleted when the emulator resets or is destroyed.
-If disk caching is unavailable or its quota is exhausted, pages stay in RAM;
-commands are never discarded to enforce the cache budget. Pending compression
-and the current page also use memory outside this cache budget.
-
-Saving packs all pages into a portable checkpoint; loading needs no original
-browser database. It decompresses and replays one page at a time. The ArrayBuffer
-save API still needs memory for the complete output; use the stream API for
-bounded writer backpressure. The D3D history size and restore time grow with its recorded workload. GL
-checkpoint size instead depends on live resources. GPU results need the same
-supported features.
-
-Snapshots from before `virtio_devices` (the device state of `v86gl_pci.js` in
-`state[92]`) still restore: the device recognizes and converts them.
-
-Version 2 checkpoints remain readable. A running session that already exceeded
-the old history cutoff must be restarted with the new code: commands discarded
-by the old implementation cannot be recovered.
-
-Version 1 checkpoints can restore only their original OpenGL/D3D8 payloads.
-They never stored D3D9/DirectDraw resources or GL query lifetimes, so missing
-state in those old files cannot be recovered retroactively.
+Set `graphics_proxy: { recordGraphicsJournal: true }` for diagnostic captures.
+This recording is separate from VM checkpoints. Browser builds compress
+diagnostic pages in `graphics_journal_worker.js`; `make glbridge` builds it
+alongside `libv86-webgpu.js`. `graphicsJournalMemoryBytes` controls its RAM
+cache budget (default 64 MiB). Pages beyond that budget can spill temporarily
+to IndexedDB.
 
 ## Display
 

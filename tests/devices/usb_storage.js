@@ -503,6 +503,15 @@ await test("a snapshot with a disk this machine has no more: restored, it leaves
     assert.equal(scsi(3, [0x00, 0, 0, 0, 0, 0]).status, 0);
 });
 
+await test("a removed in-memory USB disk also disconnects when restoring a v11 snapshot", async () => {
+    await emulator.usb_attach_disk("removed", { buffer: new ArrayBuffer(8192) });
+    const state = await emulator.save_state();
+    await emulator.usb_detach_disk("removed");
+    await emulator.restore_state(state);
+    assert.equal(r16(PORTSC2) & (CCS | CSC), CSC);
+    assert.equal(r16(PORTSC1) & CCS, CCS);
+});
+
 // an image that fails its reads and writes (sectors 16 to 31), whose disk reports them
 class FailingBuffer
 {

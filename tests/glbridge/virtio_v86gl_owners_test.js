@@ -62,11 +62,13 @@ const { createV86GLDevice } = require("../../src/browser/glbridge/v86gl_device.j
         const latest = owner => outgoing.filter(m => m.type === "batch" && (m.ownerToken || 0) === owner).at(-1);
         const write = (event, value) => host({ type: "write", generation: event.generation, offset: 4096, bytes: new Uint8Array([value]) });
         const releases = () => outgoing.filter(m => m.type === "released").map(m => m.ownerToken);
+        const ownerCounts = () => outgoing.filter(m => m.type === "owner_count").map(m => m.count);
         host({ type: "available", value: true });
         setup(false);
         assert.equal(request(1, 11, arenas[1], size), 1, "owner word requires negotiated feature");
         setup();
         for (let i = 0; i < arenas.length; i++) assert.equal(request(1, [0, 11, 22][i], arenas[i], size), 0);
+        assert.deepEqual(ownerCounts(), [1, 2, 3]);
         assert.equal(request(1, 33, arenas[1], size), 1, "another owner cannot alias A's physical memory");
         assert.equal(request(1, 33, arenas[1] + MiB, size), 1, "partial overlap is rejected");
         assert.equal(request(1, 11, arenas[2], size), 1, "A cannot redirect its arena to B");
@@ -90,6 +92,7 @@ const { createV86GLDevice } = require("../../src/browser/glbridge/v86gl_device.j
         write(a, 99);write(b, 23);write(gl, 13);
         assert.deepEqual(arenas.map(at => mem.getUint8(at + 4096)), [13, 12, 23]);
         assert.deepEqual(releases(), [11]);
+        assert.deepEqual(ownerCounts(), [1, 2, 3, 2], "duplicate registration or release leaves the count unchanged");
 
         // A new physical lease may reuse the token; old callbacks stay revoked.
         assert.equal(request(1, 11, arenas[1], size), 0);
@@ -97,6 +100,7 @@ const { createV86GLDevice } = require("../../src/browser/glbridge/v86gl_device.j
         const a2 = latest(11);assert.notEqual(a2.generation, a.generation);
         const saved = descriptor.get_state();
         descriptor.set_state(saved);
+        assert.equal(ownerCounts().at(-1), 3, "restoring the device publishes its logical owners");
         write(a2, 99);write(b, 99);write(gl, 99);
         assert.deepEqual(arenas.map(at => mem.getUint8(at + 4096)), [13, 12, 23], "restore revokes all old callbacks");
         assert.equal(request(2, 11, 0, batch(arenas[1])), 0);
@@ -107,9 +111,11 @@ const { createV86GLDevice } = require("../../src/browser/glbridge/v86gl_device.j
         assert.throws(() => descriptor.set_state(bad), /Invalid/);
         write(latest(22), 33);assert.equal(mem.getUint8(arenas[2] + 4096), 33, "bad restore retains current leases");
         const beforeReset = latest(22), releaseCount = releases().length;
+        const notificationsBeforeReset = ownerCounts().length;
         setup();
         write(beforeReset, 99);assert.equal(mem.getUint8(arenas[2] + 4096), 33);
         assert.equal(releases().length, releaseCount, "queue timeout reset preserves logical sessions");
+        assert.equal(ownerCounts().length, notificationsBeforeReset, "queue reset does not claim owners exited");
         assert.equal(request(2, 22, 0, 44), 2);
         assert.equal(request(3, 22), 0, "owner exits before registering again after timeout");
         assert.deepEqual(releases().slice(-1), [22]);
@@ -117,6 +123,7 @@ const { createV86GLDevice } = require("../../src/browser/glbridge/v86gl_device.j
         assert.equal(request(3, 11), 0, "unmapped logical lease survives a checkpoint");
         assert.equal(request(3, 0), 0);assert.equal(request(3, 0), 0);
         assert.deepEqual(releases(), [11, 22, 11, 0]);
+        assert.equal(ownerCounts().at(-1), 0);
         for (const version of [2, 3]) {
             descriptor.set_state([version, arenas[0], size, 1, 0, 1, ""]);
             assert.equal(request(2, 0, 0, batch(arenas[0], false)), 0);

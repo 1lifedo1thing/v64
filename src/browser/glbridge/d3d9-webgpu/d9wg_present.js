@@ -76,7 +76,7 @@
                 // back buffer is undefined across a Reset that changes its size.
                 this.retireColorPromotions(state);
                 this.retireGPUObject(state.backBufferTexture);
-                state.backBufferTexture = this.device.createTexture({
+                state.backBufferTexture = this.createSnapshotTexture({
                     label: "D3D9 back buffer",
                     size: { width, height, depthOrArrayLayers: 1 },
                     format: this.format,
@@ -158,7 +158,7 @@
                     sampleCount: state.sampleCount,
                     usage: TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING,
                 };
-                state.backBufferMsaaTexture = this.device.createTexture(descriptor);
+                state.backBufferMsaaTexture = this.createSnapshotTexture(descriptor);
                 state.backBufferMsaaView = state.backBufferMsaaTexture.createView();
                 state.backBufferMsaaSrgbView = this.swapchainSrgbFormat
                     ? state.backBufferMsaaTexture.createView(
@@ -271,6 +271,16 @@
                         surface, canvas: null, context: null });
                     return;
                 }
+                const chain = { handle, backBufferHandle, surface, canvas: null, context: null };
+                this.attachSwapChainCanvas(chain);
+                state.swapChains.set(handle, chain);
+                ++this.stats.swapChainsCreated;
+            },
+
+            attachSwapChainCanvas(chain) {
+                const create = this.options.createSwapChainCanvas;
+                if (typeof create !== "function") return;
+                const surface = chain.surface;
                 let canvas = null;
                 try {
                     canvas = create(surface);
@@ -293,9 +303,8 @@
                         });
                     }
                 }
-                state.swapChains.set(handle,
-                    { handle, backBufferHandle, surface, canvas, context });
-                ++this.stats.swapChainsCreated;
+                chain.canvas = canvas;
+                chain.context = context;
                 this.notifySwapChainSurface(surface, "create");
             },
 
@@ -425,7 +434,7 @@
                         label: "D3D9 gamma ramp",
                         size: { width: 256, height: 1, depthOrArrayLayers: 1 },
                         format: "rgba32float",
-                        usage: TEXTURE_USAGE_TEXTURE_BINDING |
+                        usage: TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_SRC |
                             TEXTURE_USAGE_COPY_DST,
                     });
                     state.gammaRampView = state.gammaRampTexture.createView();
@@ -475,7 +484,7 @@
                         label: "D3D9 hardware cursor",
                         size: { width, height, depthOrArrayLayers: 1 },
                         format: "bgra8unorm",
-                        usage: TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_TEXTURE_BINDING,
+                        usage: TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_SRC,
                     });
                     this.cursor.view = this.cursor.texture.createView();
                     this.cursor.width = width;

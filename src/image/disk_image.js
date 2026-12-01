@@ -612,6 +612,19 @@ DiskImage.prototype.get_state = function()
     return state;
 };
 
+DiskImage.prototype.disk_snapshot = function()
+{
+    return { kind: "container", block_size: OVERLAY_BLOCK_SIZE, blocks: this.overlay.blocks,
+        get_block: this.overlay.block.bind(this.overlay), limit: this.overlay.limit,
+        identity: this.identity(), read_base: this.reader.read.bind(this.reader) };
+};
+
+DiskImage.prototype.install_disk_snapshot = function(overlay)
+{
+    this.block_cache.clear();
+    this.overlay = overlay;
+};
+
 /**
  * Check a snapshot's state of this disk before anything is restored: it
  * must be of the same image (format, size, metadata, parents)

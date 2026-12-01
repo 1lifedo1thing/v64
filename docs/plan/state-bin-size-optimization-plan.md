@@ -1,6 +1,6 @@
 # v86 整机存档体积与图形恢复计划
 
-本计划待实施。基线为 2026-11-28 的 `iphone4s` 工作区（HEAD `6f9e6e7eb`）。首轮用 Windows XP 和桌面图形代理验收。RAM 与磁盘格式属于整机公共路径，已有 x86、ARM、单线程和 Worker 调用者都需要回归。
+2026-12-01 从 `save` 分支的 `65cf15fdf` 开始实施 S0 和 S1。方案的初始基线为 2026-11-28 的 `iphone4s` 工作区（HEAD `6f9e6e7eb`）。首轮用 Windows XP 和桌面图形代理验收。RAM 与磁盘格式属于整机公共路径，已有 x86、ARM、单线程和 Worker 调用者都需要回归。
 
 **首先验收 XP 桌面存档。** 在桌面启动魔兽争霸 III，进入游戏后选择退出，回到桌面并保存。游戏的最后一个图形会话已经释放、没有其他图形客户时，新存档中代理资源和 journal 均为 **0 字节**。冷读档直接显示可操作的 XP 桌面，历史 Draw、Present 和代理回写次数均为 **0**。在游戏中存档则恢复存档那一帧，并能正确画出下一帧。Alt+Tab、最小化、暂停或窗口被挡住时，仍存活的游戏也必须能够继续。
 
@@ -141,3 +141,75 @@ iPhone 和 ranchu 的 host GLES 已用 `gles_save` / `gles_restore` 保存当前
 S5 另对移动 GLES 做两组冷读。关闭 WebGPU，读取原本只用 framebuffer 的 iPhone 档和 ranchu guest 档，确认画面与下一次输入响应。开启 WebGPU，分别读取 iPhone GLES 和 ranchu host 的已有资源快照，检查首帧、使用已保存纹理的下一帧和未消费的管道回复。用同一份 host 档关闭 WebGPU 再读，应在更改机器状态前报告所需能力。GPU 读回失败、已知未保存的附件单独记录。[GLES 快照回归](../../tests/gles/snapshot.mjs)
 
 优先扩展现成的 [API 状态测试](../../tests/api/state.js)、[流式状态测试](../../tests/smp/state_stream.mjs)、[磁盘写缓存测试](../../tests/devices/disk_write_cache.js)、[镜像覆盖层测试](../../tests/image/disk_image.mjs)、[GL/D3D/DDraw 混合恢复页面](../../tests/glbridge/graphics_checkpoint_browser_test.html) 和 [XP 多 owner 用例](../../tests/glbridge/d3d_multi_owner_xp.mjs)。混合页面分别断言旧 journal 明确拒绝且现有 VM 仍可用，新格式零回放且像素、输入和继续执行与参考一致。
+
+### 8.2 `save` 分支首轮记录（2026-12-01）
+
+- S0 发布档用 `node tools/state_bin_size.mjs ../retro-gaming-site/{windows98,windowsxp}/states/*.bin.zst` 流式复测。32 份总计，3 份为表中的 `VGS2` v3，29 份代理载荷为 0 B。逐份 JSON 含原文件 SHA-256、整机字节、RAM、IDE 盘载荷、基础显卡 VRAM 和代理段。 [测量工具](../../tools/state_bin_size.mjs)
+- S1 在现有整机格式中省略空的代理宿主槽。CPU 侧报告逻辑 owner 数，virtqueue 重置保留 owner。图形桥等待已提交的批次与释放，核对 D3D 会话、GL 上下文、待交付读回和显示面。最后一个 owner 释放后，清理不再需要的 journal。空档恢复在原 GPU 上撤下旧代理层，基础显卡继续显示桌面。活跃 D3D/DDraw 仍使用现有保存格式，资源快照迁移列入 S4。 [图形桥](../../src/browser/glbridge/v86_network_bridge.js)
+- 实机测试使用 Chrome 158.0.8127.88、Apple M1 Pro WebGPU、CPU Worker、i440FX/IDE、关闭 ACPI、2048 MiB RAM 配置和 6800 GT 256 MiB VRAM。系统盘为 `retro-gaming-site/windowsxp/windowsxp_multidisk_C_4G.img`，游戏盘为 `retro-gaming-site/game/gtasa.img`，写入临时覆盖层。XP 重启后读取到驱动版本 `6.14.11.7516`。从 `driver.iso` 复制 `d3d9.dll` 到 `D:\GTA San Andreas\`，启动镜像已有的 `v86gl` 服务。GTA SA 的 D3D 代理输出为 800×600。
+- 驱动安装前，基线 XP 桌面代理段为 2,416 B，开发版为 0 B。开发版从新 VM 冷恢复后，开始菜单响应键盘输入，代理批次、Draw、Present、纹理上传和读回请求均为 0。两次独立冷启动的 RAM 和磁盘内容有差异，整机体积和耗时先记为单次观测。
+- 自动回归覆盖无 WebGPU 空档、队列复位后仍存活的 owner、相同句柄的多个 owner、隐藏的代理层、释放与保存相邻、十轮重开与退出，以及冷实例和同实例恢复的零代理回放。315 个 GL bridge 回归脚本及 Chrome 混合 GL/D3D9/DDraw 像素回归通过。 [图形快照测试](../../tests/glbridge/graphics_checkpoint_test.js) · [逻辑 owner 测试](../../tests/glbridge/virtio_v86gl_owners_test.js)
+
+以下是 GTA SA 单次运行测量。两组从同一份 175.16 安装后桌面状态起步，在 Jefferson 巷子保存，Alt+Tab 到桌面再次保存，从 `Quit Game → Yes` 退出后保存。表中的整机体积为未套外层 zstd 的字节数。两轮的客体时钟、帧数与写入量有差异。
+
+| 保存点 | 基线整机字节 | 基线代理字节 | 优化版整机字节 | 优化版代理字节 | 优化版保存前 owner / journal 条数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Jefferson 巷子 | 1,044,726,520 | 121,944,888 | 1,028,238,848 | 111,732,064 | 1 / 2,770 |
+| Alt+Tab 后的 XP 桌面 | 1,042,405,560 | 122,247,016 | 1,028,593,828 | 112,333,088 | 1 / 2,779 |
+| 从菜单退出后的 XP 桌面 | 1,106,952,396 | 263,065,728 | 841,123,196 | 0 | 0 / 0 |
+
+切回后优化版能用方向键移动角色。基线和优化版的 800×600 游戏画面在切回后均出现了 640×480 裁切，画面尺寸回归仍需单独验收。输入与代理存活结论来自本轮实机操作，活跃档的首帧和下一帧恢复列入 S4。
+
+退出档在新 VM 恢复后显示 XP 桌面，Win+R 能打开命令提示符并执行命令。重新启动 GTA SA，等代理产生 37 次 Present 后，在同一实例恢复退出档。原图形执行器继续使用，代理层全部撤下，两次恢复的代理批次、Draw、Present、纹理上传和读回请求均为 0。同实例恢复另外核对了历史命令执行计数为 0。退出档经文件分析确认 v8 格式和 0 B 代理载荷。测试前后，XP 盘、GTA SA 盘和 `driver.iso` 的 SHA-256 一致。
+
+### 8.3 S2 RAM、显存与 v11 容器
+
+- 两个保存 API 共用 v11。普通 RAM、扩展 RAM 和可分页的基础显存保留 4 KiB 非零页位图。每个记录最多 1 MiB，带逻辑偏移、长度、codec 和原文 CRC-32。只有压缩后更小的块才写 Zstandard 帧。`CMIT` 尾记录校验前面的记录头、记录数和总长。读端继续接收 v6、v7、v8、v9，旧站点的外层 zstd 档仍可加载。v11 在写入客体 RAM 前校验整档及机器、设备和磁盘状态。恢复使用可随机读取的 File/Blob 或字节源，单向来源需要先写入临时存储。第二遍读取 RAM 时遇到 I/O 错误，VM 保持停止。[实现](../../src/state.js) · [流式回归](../../tests/smp/state_stream.mjs)
+- 同一份退出档从 v8 载入后，在 CPU 停止时重存为 v11。整机 `.bin` 从 841,123,196 B 降到 296,626,379 B，减少 64.73%。两档分别套 `zstd -1` 后为 189,008,139 B 和 189,017,424 B。磁盘数据仍走原有载荷，共 199,691,184 B。活跃代理 journal 仍使用 S1 的格式，磁盘 extent 和活动图形资源分别在 S3、S4 处理。
+
+| XP + GTA SA 保存点 | 非零 RAM（B） | RAM 编码后（B） | 256 MiB VRAM 编码后（B） | 代理（B） | v11 整机（B） | RAM 解码（ms） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 从菜单退出后的 XP 桌面 | 371,724,288 | 93,491,430 | 2,153,455 | 0 | 296,626,379 | 240 |
+| Jefferson 巷子 | 461,615,104 | 141,795,216 | 1,635,160 | 329,042,136 | 673,670,218 | 378 |
+| Alt+Tab 后的 XP 桌面 | 458,645,504 | 140,644,372 | 2,370,262 | 329,624,296 | 673,831,175 | 319 |
+
+RAM 解码耗时是用 Node 对实际样本的全部 RAM 记录做一次离线解码，未计客体写入。Chrome CPU Worker 的退出档保存耗时 1.34 s，已创建新 VM 后用 Blob 冷恢复耗时 1.94 s。恢复到 XP 桌面时代理 owner、journal、Draw 和 Present 均为 0，重新启动 GTA SA 后实际进入游戏并继续绘制。两份活跃档是另一轮运行的两个保存点，各保留一个 owner，档中 journal 分别有 5,096 和 5,105 条记录。活跃样本只测了保存和大小。另用 Chrome 的 GL/D3D9/DDraw 混合页面验证原有活动档在 v11 容器中的冷、热恢复。上述耗时为单次功能测量，发布阶段另采多轮数据。
+
+在三份样本上用 Node 复测同样分块，级别 3 比级别 1 多节省约 7.6–10.7 MB RAM 编码字节，每次压缩多花 205–285 ms。S2 采用级别 1。窗口内用指纹找候选并逐字节确认后的去重估算仅多节省 0.15–0.29 MB，测量本身增加 185–231 ms，因此暂缓加入页引用编码。自动回归覆盖零页、重复页、不可压缩页、扩展高地址、离屏显存、读写背压和取消、截断及校验错误，以及 2,164,338,948 B 的流式写出。Bochs、NV40、virtio-gpu、VMware SVGA 设备用例及 ARM64 扩展 RAM 均通过。
+
+Chrome CPU Worker 回归从 `initial_state: { buffer: File }` 冷启动并校验 RAM，也覆盖了主线程和 Worker 互读。站点 Windows 98《帝国时代 II》的 v6 发布原档在 Node 无 WebGPU 配置下成功运行，重存为 v11 后再加载也继续运行。[Worker 测试](../../tests/glbridge/cpu_worker_browser_test.html) · [站点存档测试](../../tests/api/site_states.mjs)
+
+### 8.4 S3 磁盘增量
+
+v11 记录流增加磁盘子格式 v1，保存盘位、容量、块粒度和可核对的基础镜像身份。异步 RAW 和容器镜像将覆盖层中相邻的 256 B 块合并成 extent。每条二进制索引占 24 B，清零 extent 无数据载荷，其余数据按最多 1 MiB 的记录选用 raw 或 Zstandard。同步 RAW 保存分块压缩的完整磁盘。持久写回盘继续保存已有身份和 generation 引用。读端保留 v6、v7、v8、v9 及 S2 v11 磁盘载荷的读取路径。[磁盘编码](../../src/disk_snapshot.js) · [体积分析工具](../../tools/state_bin_size.mjs)
+
+本地 RAW 使用文件身份和代次，File 使用内容 SHA-256，HTTP Range 使用源 URL 和强 ETag。容器同时核对格式身份、父链以及能识别的底层文件。能够读取且确认稳定的基础块用于省略相同内容，读取失败则保留覆盖层字节。缺少强 ETag 的 HTTP RAW 和没有统一版本的分片 RAW 保留全部覆盖块，只能核对容量与块粒度。恢复时先校验设备、盘身份、extent 范围和记录校验和，再替换内存中的覆盖层。旧 S2 读端遇到新磁盘记录会拒绝读档。
+
+复用 S2 的 Chrome CPU Worker、2048 MiB RAM、6800 GT 256 MiB、XP 175.16 驱动和 D3D9 代理。三个 S2 保存点分别在停止状态重存，再用新实例冷恢复。大小单位为字节。磁盘大小列为 HDA 与 HDB 的编码载荷及索引，记录头计入整机大小。
+
+| 保存点 | S2 整机 | S3 整机 | S2 两盘 | S3 两盘 | S2 → S3 冷恢复（s） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 退出 GTA SA 后的 XP 桌面 | 296,626,379 | 186,934,366 | 199,691,184 | 89,718,446 | 2.37 → 1.98 |
+| Jefferson 巷子 | 673,670,218 | 563,813,376 | 199,881,792 | 89,744,426 | 41.92 → 39.88 |
+| Alt+Tab 后的 XP 桌面 | 673,831,175 | 563,974,340 | 199,881,792 | 89,744,426 | 41.49 → 42.79 |
+
+退出档的原始 `.bin` 减少 36.98%，两盘载荷减少 55.07%。同用 `zstd -1` 后，退出档从 189,017,424 B 降到 184,953,426 B。逐块对比三组 S2 覆盖层、S3 extent 及实际基础盘，清零、数据写入和被省略的块全部一致。XP 盘、游戏盘和 `driver.iso` 的 SHA-256 与 S2 一致。用 Blob 测得的恢复耗时各为一次，计时从新 VM 创建后开始。退出档的代理回放为零，桌面接受键盘输入并执行 `ver`。两个活动档仍重放原有图形 journal。Alt+Tab 档先显示 XP 桌面，在窗口切换器中选回 GTA SA 后可以从暂停菜单继续，Jefferson 场景接受移动输入并输出新画面。S1 记录的切回后画面裁切仍可复现。
+
+连续写入 1.5 GiB 的 RAW 夹具只生成一个 extent，索引原长为 32 B，写出块均不超过 1 MiB，逐块恢复与原数据一致。回归另覆盖稀疏间隙、重复写、最终扇区、双盘、显式清零、原值省略、旧写覆盖格式、同步全盘恢复、损坏和同路径基础盘变更后的拒绝。QCOW2 与 virtio-blk 回归覆盖高地址、解码故障和覆盖层预算，持久写回回归覆盖旧 generation 的拒绝。[磁盘增量回归](../../tests/devices/disk_snapshot_extents.mjs) · [大磁盘流](../../tests/devices/disk_write_cache.js)
+
+### 8.5 S4 活动图形资源快照
+
+v11 中的 `v86gl-resources` v1 存活动 GL 和 D9WG 对象图、GPU 内容以及最后呈现的图层。D3D8、D3D9 和 DirectDraw 共用 D9WG 执行器的存取路径，保留各 owner、session、设备和句柄。顶点及索引缓冲使用现有 CPU 副本，纹理、渲染目标、光标、深度模板和多重采样使用 GPU 读回。前缓冲、未呈现的背缓冲分别恢复，未结束的遮挡查询保留已累计值，之后的结束请求只回写一次。数据分块进入 v11，CPU Worker 通过 Blob 传递块。资源及其引用在安装前检查并暂存，正常运行默认关闭命令日志，`recordGraphicsJournal` 仅用于显式调试抓取。[D9WG 快照](../../src/browser/glbridge/d3d9-webgpu/d9wg_snapshot.js) · [预检](../../src/browser/glbridge/graphics_checkpoint_format.js)
+
+同一套 XP、Chrome CPU Worker、2048 MiB RAM、6800 GT 175.16 驱动和 D3D9 代理。S4 从 S3 桌面退出档启动已安装的 GTA SA，重新进入同一场景。S3、S4 的客体保存点、时钟和帧数有差异。冷恢复计时从新 VM 创建后开始，均为单次功能测量。
+
+| 场景 | S3 整机（B） | S4 整机（B） | S3 代理载荷（B） | S4 代理编码后（B） | S3 → S4 冷恢复（s） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Jefferson 巷子 | 563,813,376 | 257,971,785 | 329,042,136 | 18,129,200 | 39.88 → 4.08 |
+| Alt+Tab 后的 XP 桌面 | 563,974,340 | 262,974,582 | 329,624,296 | 18,113,582 | 42.79 → 4.27 |
+
+对同一份 S4 游戏内档另做十次冷恢复，每次新建 VM，再从同一份已读取的 Blob 恢复。中位耗时 4.36 s，范围 4.25–4.68 s，十次的历史 Draw 和 Present 均为零。
+
+游戏内样本保存时有 3,947 个宿主资源。热恢复耗时 4.64 s，历史 Draw、Present 的增量均为零。冷恢复也为零，随后正常生成新的游戏帧。热、冷恢复首帧的共同可见 640×480 区域与保存前逐像素一致。切换窗口时仍可复现先前记录的画面裁切及画布尺寸变化。Alt+Tab 档通过 `initial_state` 冷启动时，CPU 停止状态下可看到 XP 桌面，游戏仍在任务栏。切回 GTA SA 后可以继续操控角色，随后通过菜单正常退出，复存的 234,581,327 B 桌面档代理载荷为 0 B。新构建拒绝实际 S3 游戏内活动日志档，已运行的 XP 和 3,947 个游戏资源保留。游戏内 `.bin` 再套 `zstd -1` 后，S3 和 S4 分别为 552,946,081 B 和 255,484,568 B。
+
+Chrome 回归覆盖前后缓冲像素、首次新绘制、活动遮挡查询、第二窗口的恢复与后续 Present、DirectDraw 新 Blt、GL 联接程序及纹理读回、深度模板与各 MSAA 样本、CPU Worker 冷启动。真实 XP D3D8 命令夹具在第 10 次读回后保存并恢复资源，后续像素与参考一致，累计验证 20 张图的 1,280 个像素。固定内容在 60、600、3,600 次 Present 后的三份代理归档均为 582,584 B。该夹具按帧数测量，1、10、60 分钟的定时测量和 20 次 P95 仍待采样。315 个 GL bridge 脚本通过，另复测 NV40 排队绘制和 ARM64 扩展 RAM。[混合图形回归](../../tests/glbridge/graphics_checkpoint_browser_test.html) · [D3D8 夹具](../../tests/glbridge/d3d8_backend_snapshot_replay_browser_test.html)
