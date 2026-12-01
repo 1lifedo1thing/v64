@@ -630,7 +630,7 @@ function validate_stream_tree(obj, buffers, disks, disk_refs, depth = 0)
         {
             const id = obj[1];
             if(obj.length !== 2 || !Number.isInteger(id) || id < 0 || id >= disks) stream_error("disk extent reference");
-            disk_refs.add(id);
+            disk_refs.set(id, disk_refs.has(id) ? null : obj);
             return;
         }
         for(const child of obj) validate_stream_tree(child, buffers, disks, disk_refs, depth + 1);
@@ -646,6 +646,29 @@ function validate_stream_tree(obj, buffers, disks, disk_refs, depth = 0)
     if(!Object.prototype.hasOwnProperty.call(CONSTRUCTOR_TABLE, type) || type === "Map" ||
         !Number.isInteger(id) || id < 0 || id >= buffers.length ||
         buffers[id] % constructor.BYTES_PER_ELEMENT) stream_error("typed buffer reference");
+}
+
+// AHCI and USB report a removed drive to the restored guest. If its saved
+// extent is used only by that drive, check the records without installing it.
+function detached_snapshot_disks(cpu, state, references)
+{
+    const detached = new Set();
+    const discard = ref => {
+        if(Array.isArray(ref) && ref[0] === DISK_EXTENT_STATE && references.get(ref[1]) === ref)
+            detached.add(ref[1]);
+    };
+    for(const port of cpu.devices.ahci?.ports || [])
+    {
+        if(!port.device) discard(state[101]?.[3]?.[port.number]?.[17]?.[28]);
+    }
+    if(cpu.devices.usb && Array.isArray(state[108]))
+    {
+        for(const disk of state[108])
+        {
+            if(Array.isArray(disk) && !cpu.usb_disks?.has(disk[0])) discard(disk[1]);
+        }
+    }
+    return detached;
 }
 
 function validate_bitmap(bitmap, pages, packed, section)
@@ -802,14 +825,15 @@ export async function restore_state_stream(cpu, input)
     }
     const directory = modern && info["disks"] !== undefined ? info["disks"] : [];
     if(!Array.isArray(directory) || directory.length > 65536) stream_error("disk extent directory");
-    const disk_refs = new Set();
+    const disk_refs = new Map();
     validate_stream_tree(info["state"], lengths, directory.length, disk_refs);
     if(disk_refs.size !== directory.length) stream_error("unreferenced disk extent entry");
     const codec = modern ? snapshot_codec(cpu, false) : null;
     try
     {
         const reader = stream_reader(source, start, header, modern, codec);
-        const disks = directory.length ? await read_snapshot_disks(directory, new Map(disk_buffers(cpu)), reader, limit) : [];
+        const disks = directory.length ? await read_snapshot_disks(directory, new Map(disk_buffers(cpu)), reader, limit,
+            detached_snapshot_disks(cpu, info["state"], disk_refs)) : [];
         const sparse = new Map();
         const display = modern ? display_buffers(info["state"]) : new Set();
         const proxy = modern ? graphics_proxy_buffers(info["state"]) : new Set();

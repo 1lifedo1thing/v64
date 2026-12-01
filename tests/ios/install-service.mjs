@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import { IOSInstallService } from "../../src/ios/install_service.js";
 import { INSTALL_OP as OP, INSTALL_SERVICE, install_frame, install_frame_reader, install_proof } from "../../src/ios/install_protocol.js";
-import { save_state } from "../../src/state.js";
+import { restore_state, save_state } from "../../src/state.js";
 import { IOS_STATIC_TRUST_HEAD,IOS_TRUST_ARENA_BYTES } from "../../src/ios/runtime_trust.js";
 
 const json = value => new TextEncoder().encode(JSON.stringify(value));
@@ -49,16 +49,30 @@ test("application launch requires capability and a persisted local application",
     assert.equal((await pending).status,"Application launch requested");
     const old=setup();authenticate(old);assert.throws(()=>old.host.launch("org.v86.Test"),/cannot open/);
 });
-test("installation arena round-trips through the real snapshot serializer",()=>{
-    globalThis.DEBUG=false;
-    const s=setup(),arena={physical:0x41000000,virtual:0x81000000,size:IOS_TRUST_ARENA_BYTES,used:0,head:IOS_STATIC_TRUST_HEAD};
-    s.host.set_arena(arena);
-    class Snapshot { get_state(){return [s.host.get_state()];} }
-    const bytes=save_state(new Snapshot()),v=new DataView(bytes);
-    const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,16,v.getUint32(12,true))));
-    s.host.set_state(meta.state[0]);assert.deepEqual(s.host.arena,arena);
-    assert.throws(()=>s.host.check_state([2,1,[1,2,3,4],[]]),/arena/);
-    s.host.check_state([1,1,null,["01".repeat(20)]]);
+test("installation arena round-trips through the real snapshot serializer", async () => {
+    globalThis.DEBUG = false;
+    const { host } = setup();
+    const arena = { physical: 0x41000000, virtual: 0x81000000, size: IOS_TRUST_ARENA_BYTES, used: 0, head: IOS_STATIC_TRUST_HEAD };
+    host.set_arena(arena);
+    // Exercise the device state with the real writer and reader, without guest RAM or firmware.
+    const cpu = service => ({
+        wm: { exports: {} },
+        devices: {},
+        memory_size: [0],
+        mem8: new Uint8Array(0),
+        extended_pages: 0,
+        get_state: () => [0, service.get_state()],
+        validate_state: state => service.check_state(state[1]),
+        zero_memory() {},
+        clear_extended_memory() {},
+        set_state: state => service.set_state(state[1]),
+    });
+    const bytes = await save_state(cpu(host));
+    const restored = setup().host;
+    await restore_state(cpu(restored), bytes);
+    assert.deepEqual(restored.arena, arena);
+    assert.throws(() => restored.check_state([2, 1, [1, 2, 3, 4], []]), /arena/);
+    restored.check_state([1, 1, null, ["01".repeat(20)]]);
 });
 test("invalid authentication and malformed frames disconnect without crashing the VM", () => {
     const s = setup(), hello = json({ protocol: 1, build: "10B329" }), payload = new Uint8Array(32 + hello.length); payload.set(hello, 32);

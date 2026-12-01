@@ -330,19 +330,27 @@ export function* disk_snapshot_records(snapshot, limit)
     }
 }
 
-export async function read_snapshot_disks(directory, attached, reader, limit)
+export async function read_snapshot_disks(directory, attached, reader, limit, detached)
 {
     const names = new Set();
     const expected = [];
-    for(const entry of directory)
+    for(const [id, entry] of directory.entries())
     {
         if(!Array.isArray(entry) || entry.length !== 7) fail("directory", "invalid extent descriptor");
         const [name, version, kind, size, block_size, identity, count] = entry;
         const buffer = attached.get(name);
+        const expected_block_size = kind === "full" ? 1 : kind === "raw" || kind === "container" ? OVERLAY_BLOCK_SIZE : 0;
         if(typeof name !== "string" || names.has(name) || version !== DISK_VERSION ||
-            !Number.isSafeInteger(size) || size < 0 || !Number.isSafeInteger(count) || count < 0 || count > Number.MAX_SAFE_INTEGER / ENTRY_BYTES ||
+            !expected_block_size || block_size !== expected_block_size || !Number.isSafeInteger(size) || size < 0 ||
+            !Number.isSafeInteger(count) || count < 0 || count > Number.MAX_SAFE_INTEGER / ENTRY_BYTES ||
+            count > (kind === "full" ? Number(size > 0) : Math.floor(size / block_size)) ||
             (identity !== null && typeof identity !== "string")) fail(name, "invalid extent descriptor");
         names.add(name);
+        if(detached.has(id))
+        {
+            expected.push({ name, kind, size, block_size, count, budget: size });
+            continue;
+        }
         if(buffer?.writeback) fail(name, "has its changes in memory and they are not written into a persistent image");
         if(!buffer?.disk_snapshot) fail(name, "requires a matching in-memory disk backend");
         const disk = buffer.disk_snapshot();
@@ -350,8 +358,7 @@ export async function read_snapshot_disks(directory, attached, reader, limit)
             fail(name, "is a disk image in a container format, this machine's is RAW");
         if(kind !== "container" && disk.kind === "container")
             fail(name, "is a RAW image, this machine's is a container format");
-        if(kind !== disk.kind || block_size !== disk.block_size || size !== buffer.byteLength ||
-            count > (kind === "full" ? Number(size > 0) : Math.floor(size / block_size)))
+        if(kind !== disk.kind || block_size !== disk.block_size || size !== buffer.byteLength)
             fail(name, "disk format, capacity or block size differs");
         const base = identity === null ? {} : await disk_base(name, buffer, disk, true);
         if(identity !== null && !matching_base(kind, identity, base.identity) ||
@@ -382,22 +389,23 @@ export async function read_snapshot_disks(directory, attached, reader, limit)
             total += blocks * block_size;
         }
         if(total > budget || kind === "full" && total !== size) fail(name, "extent coverage exceeds the disk budget or is incomplete");
-        const staged = kind === "full" ? new Uint8Array(size) : new WriteOverlay(size, disk.budget, name);
+        const staged = !buffer ? null : kind === "full" ? new Uint8Array(size) : new WriteOverlay(size, budget, name);
         const chunk_size = limit - limit % block_size;
         for(const [start, blocks, type] of disk_extents(parts))
         {
             const offset = start * block_size, length = blocks * block_size;
-            if(type === ZERO) staged.append_snapshot(offset, length, null);
+            if(type === ZERO) staged?.append_snapshot(offset, length, null);
             else for(let at = 0; at < length; at += chunk_size)
             {
                 const size = Math.min(chunk_size, length - at);
                 const { data } = await reader.record(RECORD_DISK_DATA, id, offset + at, size);
+                if(!staged) continue;
                 if(kind === "full") staged.set(data, offset + at);
                 else staged.append_snapshot(offset + at, size, data);
             }
         }
         disk.verify?.();
-        result.push([DISK_EXTENT_STATE, buffer, staged]);
+        result.push(staged ? [DISK_EXTENT_STATE, buffer, staged] : null);
     }
     return result;
 }
