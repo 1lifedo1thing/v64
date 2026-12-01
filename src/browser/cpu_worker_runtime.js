@@ -1,4 +1,5 @@
 import { state_stream_client } from "./state_stream_transport.js";
+import { send_plugin_preflight, unpack_plugin_states } from "./plugin_state_transport.js";
 import { wasm_fallback_path } from "./wasm_paths.js";
 import { instantiate_v86 } from "../parallel/relocate.js";
 // Dedicated-worker entry. Never transfer the WebAssembly.Memory buffer.
@@ -56,6 +57,17 @@ export function start_cpu_worker()
             frame_layers.push({ "pixels": pixels, "width": w, "height": h, "x": l.screen_x, "y": l.screen_y });
         }
     });
+    const send_frame = full => {
+        frame_changed = false;
+        frame_layers = [];
+        try
+        {
+            emulator.v86.cpu.devices.display?.request_frame(full);
+            flush_screen();
+            send("frame", { "layers": frame_layers }, frame_layers.map(layer => layer["pixels"].buffer));
+        }
+        finally { frame_layers = null; }
+    };
     const stats = () => {
         if(!emulator?.v86?.cpu) return;
         const cpu = emulator.v86.cpu;
@@ -78,14 +90,14 @@ export function start_cpu_worker()
     const set_host_states = states => {
         for(const device of virtio_devices()) device.host_state = states ? states[device.name] : undefined;
     };
-    const take_host_states = () => {
-        const states = {};
-        for(const device of virtio_devices())
-        {
-            if(device.restored_host_state !== undefined) states[device.name] = device.restored_host_state;
-            device.restored_host_state = undefined;
-        }
-        return states;
+    const clear_host_states = () => {
+        for(const device of virtio_devices()) device.restored_host_state = undefined;
+    };
+    const restore_snapshot = async (restore, port) => {
+        const cpu = emulator.v86.cpu;
+        cpu.snapshot_host_preflight = states => send_plugin_preflight(port, states);
+        try { await restore(); }
+        finally { delete cpu.snapshot_host_preflight; clear_host_states(); port.close(); }
     };
     const change_epoch = async () => {
         ++epoch;
@@ -104,7 +116,7 @@ export function start_cpu_worker()
         throw new Error("Unknown disk");
     };
     const methods = {
-        "init": async options => {
+        "init": async (options, port) => {
             if(emulator) throw new Error("CPU Worker already initialized");
             options["screen_adapter"] = screen;
             // Fail a missing/invalid core explicitly. The legacy XHR loader can
@@ -186,16 +198,25 @@ export function start_cpu_worker()
                     else send("event", { "name": name, "value": value });
                 };
             };
-            await new Promise((resolve, reject) => {
-                new V86(options);
-                emulator.add_listener("emulator-loaded", resolve);
-                emulator.add_listener("emulator-error", reject);
-            });
+            options["worker_snapshot_preflight"] = states => send_plugin_preflight(port, states);
+            try
+            {
+                await new Promise((resolve, reject) => {
+                    new V86(options);
+                    emulator.add_listener("emulator-loaded", resolve);
+                    emulator.add_listener("emulator-error", reject);
+                });
+            }
+            finally
+            {
+                if(emulator?.v86?.cpu) delete emulator.v86.cpu.snapshot_host_preflight;
+                clear_host_states();
+                port.close();
+            }
             flush_screen();
+            if(options.initial_state) send_frame(true);
             stats();
             timer = setInterval(stats, 250);
-            // from initial_state
-            return take_host_states();
         },
         "audio-attach": async port => {
             audio_port = port;
@@ -223,35 +244,33 @@ export function start_cpu_worker()
         "barrier": () => busy(),
         "save": async host_states => {
             if(emulator.is_running() || busy()) throw new Error("Save requires a drained, stopped CPU");
-            set_host_states(host_states);
+            set_host_states(await unpack_plugin_states(host_states));
             try { return await emulator.save_state(); }
             finally { set_host_states(null); }
         },
-        "restore": async state => {
+        "restore": async (state, port) => {
             if(emulator.is_running() || busy()) throw new Error("Restore requires a drained, stopped CPU");
             await change_epoch();
-            await emulator.restore_state(state);
+            await restore_snapshot(() => emulator.restore_state(state), port);
             await audio_reset();
-            flush_screen(); stats();
-            return take_host_states();
+            flush_screen(); send_frame(true); stats();
         },
         "save-stream": async (host_states, port) => {
             if(emulator.is_running() || busy()) throw new Error("Save requires a drained, stopped CPU");
             const stream = state_stream_client(port);
-            set_host_states(host_states);
+            set_host_states(await unpack_plugin_states(host_states));
             try { await emulator.save_state_stream(stream["write"]); }
             finally { set_host_states(null); stream["close"](); }
         },
-        "restore-stream": async (size, port) => {
+        "restore-stream": async (size, port, host_port) => {
             if(emulator.is_running() || busy()) throw new Error("Restore requires a drained, stopped CPU");
             const stream = state_stream_client(port);
             try
             {
                 await change_epoch();
-                await emulator.restore_state_stream({ "size": size, "read": stream["read"] });
+                await restore_snapshot(() => emulator.restore_state_stream({ "size": size, "read": stream["read"] }), host_port);
                 await audio_reset();
-                flush_screen(); stats();
-                return take_host_states();
+                flush_screen(); send_frame(true); stats();
             }
             finally { stream["close"](); }
         },
@@ -323,7 +342,7 @@ export function start_cpu_worker()
                 const transfer = value instanceof ArrayBuffer ? [value] :
                     ArrayBuffer.isView(value) ? [value.buffer] : [];
                 send("result", { "id": m["id"], "value": value }, transfer);
-            }, error => send("result", { "id": m["id"], "error": String(error?.stack || error) }));
+            }, error => send("result", { "id": m["id"], "error": String(error?.stack || error), "name": error?.name }));
             return;
         }
         if(m["epoch"] !== epoch || !emulator?.v86) return;
@@ -334,18 +353,7 @@ export function start_cpu_worker()
                 case "event":
                     if(m["name"] !== "dac-request-data" || !audio_port) emulator.bus.send(m["name"], m["value"]);
                     break;
-                case "frame": {
-                    const full = !!m["full"] || frame_changed;
-                    frame_changed = false;
-                    frame_layers = [];
-                    try
-                    {
-                        emulator.v86.cpu.devices.display?.request_frame(full);
-                        send("frame", { "layers": frame_layers }, frame_layers.map(l => l["pixels"].buffer));
-                    }
-                    finally { frame_layers = null; }
-                    break;
-                }
+                case "frame": send_frame(!!m["full"] || frame_changed); break;
                 case "device": {
                     const handler = device_handlers.get(m["name"]);
                     if(handler) handler(m["message"]);

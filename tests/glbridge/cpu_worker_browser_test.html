@@ -26,8 +26,10 @@ try {
             },
             waitForSubmittedBatches: () => pending,
             waitForIdle: () => pending, prepareSaveState: () => pending,
-            serializeCheckpoint: () => Uint8Array.of(1,2,3,4), releaseCheckpoint() {},
-            beginStateRestore() {}, onPCIStateRestored: data => { restored = data; },
+            serializeCheckpoint: () => ["v86gl-resources", 1, null, [], GLSnapshotCodec.encodeParts({
+                activeOwner: null, glSurface: {}, d3d9Surface: {}, expected: Uint8Array.of(1,2,3,4),
+            })], releaseCheckpoint() {},
+            beginStateRestore() {}, onPCIStateRestored: data => { restored = data && GLSnapshotCodec.decodeParts(data[4]).expected; },
             finishStateRestore() {}, cancelStateRestore() {}, screenChanged() {}, destroy() {}, reset() {},
             makeScreenshot: () => null,
         };

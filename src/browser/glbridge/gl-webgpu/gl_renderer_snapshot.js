@@ -30,23 +30,25 @@
             analyzer = new translator.Analyzer(source.stage, ast, { ...options, library: true }), usage = analyzer.run();
         return { ...source, ok: true, ast, usage, functions: analyzer.functions };
     }
-    async function capture(executor) {
+    async function capture(executor, split = false) {
         await executor.idle(); executor.flushFrame(); await executor.idle();
         await executor.awaitReadback(executor.device.queue.onSubmittedWorkDone(), "GL snapshot fence");
-        const resources = [], state = codec.encode(Object.fromEntries(fields.map(key => [key, executor[key]])), { project, external: object => {
+        const encode = split ? codec.encodeParts : codec.encode;
+        const resources = [], state = encode(Object.fromEntries(fields.map(key => [key, executor[key]])), { project, external: object => {
             if (object.ok && object.ast && object.usage && ["vertex", "fragment"].includes(object.stage)) return { shader: shaderSource(object) };
             if (typeof object.destroy !== "function" || typeof object.createView !== "function" && typeof object.mapAsync !== "function") return;
             const index = resources.length; resources.push(object); return { resource: index };
         } }), images = [];
         // Bound transient GPU allocations to one resource at a time.
         for (const resource of resources) images.push(await gpu.capture(executor, resource));
-        return codec.encode({ version: 1, state, resources: images });
+        return split ? [1, state, codec.encodeParts(images)] : codec.encode({ version: 1, state, resources: images });
     }
     function inspect(bytes) {
-        const archive = codec.decode(bytes);
-        if (archive?.version !== 1 || !(archive.state instanceof Uint8Array) || !Array.isArray(archive.resources)) throw new Error("Invalid GL renderer checkpoint");
+        const split = Array.isArray(bytes), decode = split ? codec.decodeParts : codec.decode;
+        const archive = split ? { version: bytes[0], state: bytes[1], resources: decode(bytes[2]) } : codec.decode(bytes);
+        if (archive?.version !== 1 || !Array.isArray(archive.resources)) throw new Error("Invalid GL renderer checkpoint");
         const objects = archive.resources.map((resource, i) => ({ resource: i }));
-        const state = codec.decode(archive.state, { external: reference => {
+        const state = decode(archive.state, { external: reference => {
             if (reference?.shader) return reference;
             if (!Number.isInteger(reference?.resource) || reference.resource < 0 || reference.resource >= objects.length) throw new Error("Invalid GL resource reference");
             return objects[reference.resource];
@@ -57,11 +59,13 @@
         }
         return archive;
     }
-    async function restore(executor, bytes) {
+    async function prepare(executor, bytes) {
         const archive = inspect(bytes), resources = [];
+        const decode = Array.isArray(bytes) ? codec.decodeParts : codec.decode;
+        const discard = () => { for (const resource of resources) resource.destroy(); };
         try {
             for (const image of archive.resources) resources.push(await gpu.restore(executor, image));
-            const state = codec.decode(archive.state, { external: reference => reference?.shader ? shader(reference, executor.options.translator || {}) : resources[reference.resource] });
+            const state = decode(archive.state, { external: reference => reference?.shader ? shader(reference, executor.options.translator || {}) : resources[reference.resource] });
             // ARB reflection is generated state, just like GLSL ASTs. Rebuild it
             // from source so archives made before layout changes remain valid.
             const arbPrograms = new Set();
@@ -76,40 +80,48 @@
                 if (!compiled.ok) throw new Error("GL checkpoint ARB program: " + compiled.log);
                 program.compiled = compiled;
             }
-            // Decode and allocate before changing the installed renderer.
-            await executor.idle(); executor.resetForReplay();
-            for (const context of state.contexts.values()) {
-                // Before D1 these were renderer copies of CPU-owned errors.
-                delete context.error;delete context.errorQueue;delete context.arbErrorString;delete context.arbErrorPosition;
-            }
-            for (const resource of resources) executor.resources.track(resource);
-            for (const key of fields) {
-                if (["drawables", "currentDrawable"].includes(key) && state[key] === undefined) continue;
-                executor[key] = state[key];
-            }
-            // Older archives contain one drawable at the root.
-            if (!(state.drawables instanceof Map)) executor.drawables.set(executor.current?.hwnd || 0, executor.currentDrawable);
-            for (const drawable of executor.drawables.values()) {
-                drawable.backBufferView = drawable.backBuffer?.createView() || null;
-                drawable.depthTargetView = drawable.depthTarget?.createView() || null;
-                drawable.multisampleView = drawable.multisampleTarget?.createView() || null;
-                if (drawable.accumBuffer) {
-                    drawable.accumBuffer.currentView = drawable.accumBuffer.currentTexture.createView();
-                    drawable.accumBuffer.nextView = drawable.accumBuffer.nextTexture.createView();
-                }
-            }
-            executor.backBufferView = executor.backBuffer?.createView() || null;
-            executor.depthTargetView = executor.depthTarget?.createView() || null;
-            executor.multisampleView = executor.multisampleTarget?.createView() || null;
-            if (executor.accumBuffer) {
-                executor.accumBuffer.currentView = executor.accumBuffer.currentTexture.createView();
-                executor.accumBuffer.nextView = executor.accumBuffer.nextTexture.createView();
-            }
-            if ([...executor.contexts.values()].some(c => c.activeQuery)) executor.ensureOcclusionQuerySet();
-            executor.notifySurface("restore");
-        } catch (error) { for (const resource of resources) resource.destroy(); throw error; }
+            return { resources, state, discard };
+        } catch (error) { discard(); throw error; }
     }
-    const api = { capture, restore, inspect };
+    async function install(executor, prepared) {
+        const { state, resources } = prepared;
+        await executor.idle(); executor.resetForReplay();
+        for (const context of state.contexts.values()) {
+            // Before D1 these were renderer copies of CPU-owned errors.
+            delete context.error;delete context.errorQueue;delete context.arbErrorString;delete context.arbErrorPosition;
+        }
+        for (const resource of resources) executor.resources.track(resource);
+        for (const key of fields) {
+            if (["drawables", "currentDrawable"].includes(key) && state[key] === undefined) continue;
+            executor[key] = state[key];
+        }
+        // Older archives contain one drawable at the root.
+        if (!(state.drawables instanceof Map)) executor.drawables.set(executor.current?.hwnd || 0, executor.currentDrawable);
+        for (const drawable of executor.drawables.values()) {
+            drawable.backBufferView = drawable.backBuffer?.createView() || null;
+            drawable.depthTargetView = drawable.depthTarget?.createView() || null;
+            drawable.multisampleView = drawable.multisampleTarget?.createView() || null;
+            if (drawable.accumBuffer) {
+                drawable.accumBuffer.currentView = drawable.accumBuffer.currentTexture.createView();
+                drawable.accumBuffer.nextView = drawable.accumBuffer.nextTexture.createView();
+            }
+        }
+        executor.backBufferView = executor.backBuffer?.createView() || null;
+        executor.depthTargetView = executor.depthTarget?.createView() || null;
+        executor.multisampleView = executor.multisampleTarget?.createView() || null;
+        if (executor.accumBuffer) {
+            executor.accumBuffer.currentView = executor.accumBuffer.currentTexture.createView();
+            executor.accumBuffer.nextView = executor.accumBuffer.nextTexture.createView();
+        }
+        if ([...executor.contexts.values()].some(c => c.activeQuery)) executor.ensureOcclusionQuerySet();
+        executor.notifySurface("restore");
+    }
+    async function restore(executor, bytes) {
+        const prepared = await prepare(executor, bytes);
+        try { await install(executor, prepared); }
+        catch (error) { prepared.discard(); throw error; }
+    }
+    const api = { capture, restore, inspect, prepare, install };
     global.GLRendererSnapshot = api;
     if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

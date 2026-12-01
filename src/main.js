@@ -364,6 +364,11 @@ v86.prototype.state_transaction = function(operation, resume_on_error)
             success = true;
             return result;
         }
+        catch(error)
+        {
+            if(error?.name === "GraphicsCheckpointPreflightError") success = true;
+            throw error;
+        }
         finally
         {
             this.state_busy = null;

@@ -93,15 +93,17 @@ function describe(state, lengths, ram)
     const media = Object.fromEntries(["hda", "hdb", "hdc", "hdd"].map((name, i) => [name,
         ids(drives[i >> 1]?.[i & 1]?.[28])]));
     const directory = state[92];
-    const proxyId = (directory?.[0] === "virtio_devices" ?
-        directory.find(entry => Array.isArray(entry) && entry[0] === "v86gl")?.[3] : directory?.[8])?.buffer_id;
+    const checkpoint = directory?.[0] === "virtio_devices" ?
+        directory.find(entry => Array.isArray(entry) && entry[0] === "v86gl")?.[3] : directory?.[8];
+    const proxyIds = ids(checkpoint), proxyId = checkpoint?.buffer_id;
     const report = {
         ram: ram ?? sum(ids(state[77])), ramBitmap: sum(ids(state[78])),
         displayDevice, displayBuffers: sum(ids(display)), vram: vga ? sum(ids(vga[39])) : null,
         ideMedia: Object.fromEntries(Object.entries(media).map(([name, indexes]) => [name, sum(indexes)])),
     };
-    return { report, displayIds: ids(display), vramId: vga?.[39]?.buffer_id, media, proxyId,
-        proxy: proxyId === undefined ? 0 : sum([proxyId]) };
+    return { report, displayIds: ids(display), vramId: vga?.[39]?.buffer_id, media, proxyId, proxyIds,
+        proxyFormat: checkpoint?.[0] === "v86gl-resources" ? { magic: checkpoint[0], version: checkpoint[1] } : null,
+        proxy: sum(proxyIds) };
 }
 
 async function inspect_stream(prefix, read, position, finish)
@@ -115,7 +117,7 @@ async function inspect_stream(prefix, read, position, finish)
     const diskExtents = Object.fromEntries(disks.map(([name, , kind, capacity, blockSize, , extents]) =>
         [name, { kind, capacity, blockSize, extents, indexBytes: 0, encodedIndexBytes: 0, logicalData: 0, encodedData: 0, zeroBytes: 0 }]));
     const byId = new Map();
-    let ram = 0, extendedRam = 0, displayBitmaps = 0, payloadBytes = 0, records = 0, proxyFormat = null;
+    let ram = 0, extendedRam = 0, displayBitmaps = 0, payloadBytes = 0, records = 0, proxyFormat = layout.proxyFormat;
     let digest = crc32(header);
     while(true)
     {
@@ -169,7 +171,7 @@ async function inspect_stream(prefix, read, position, finish)
         proxy: layout.proxy, proxyFormat,
         extendedRam: (extended_pages || 0) * 4096, records, framing: position() - metadata - payloadBytes,
         encoded: { ram, extendedRam, displayBuffers: size_of(layout.displayIds), displayBitmaps,
-            vram: byId.get(layout.vramId) ?? 0, proxy: byId.get(layout.proxyId) ?? 0,
+            vram: byId.get(layout.vramId) ?? 0, proxy: size_of(layout.proxyIds),
             ideMedia: ide_bytes(true) } };
 }
 

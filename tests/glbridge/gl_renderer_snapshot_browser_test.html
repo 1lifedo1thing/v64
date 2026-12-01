@@ -3,57 +3,7 @@
 <title>OpenGL resource checkpoint and continuation</title>
 <canvas id="gpu" width="16" height="16"></canvas>
 <pre id="result">RUNNING</pre>
-<script src="../../src/browser/glbridge/webgpu_host.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_protocol.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_constants.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_caps.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_math.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_client_arrays.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_pixel_maps.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_glslang.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_glsl.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_image_formats.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_texture_parameters.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_framebuffer_state.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_objects.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_state.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_raster.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_fixed.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_misc.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_rasterpos.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_pixelmaps.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_images.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_textures.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_stipple.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_list_arrays.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_lists.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_stencil_ext.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_render.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_buffers.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_arrays.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_names.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_queries.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_select_geometry.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_select.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_evaluators.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_state_layout.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shader_translator.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_cache_keys.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_fixed_function.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_arb_program.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_shadow_arb.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_snapshot_codec.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_gpu_snapshot.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_renderer_snapshot.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_program_geometry.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_polygon_clip.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_single_sample.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_bind_layouts.js"></script>
-<script src="../../src/browser/glbridge/gl-webgpu/gl_executor.js"></script>
-<script src="../../src/browser/glbridge/graphics_journal.js"></script>
-<script src="../../src/browser/glbridge/webgpu_compositor.js"></script>
-<script src="../../src/browser/glbridge/v86_network_bridge.js"></script>
+<script src="../../build/glbridge/libv86-webgpu.js"></script>
 <script src="gl_stream_builder.js"></script>
 <script src="gl_partial_update_cases.js"></script>
 <script src="gl_selection_cases.js"></script>
@@ -109,8 +59,8 @@
             .call("COMPILE_SHADER", 102).call("ATTACH_SHADER", 100, 102).call("LINK_PROGRAM", 100).call("USE_PROGRAM", 100).call("BEGIN_QUERY", GL.SAMPLES_PASSED, 7);
         await submit(setup); await submit(quad()); await readPixel([204, 51, 102, 255]);
         const cpu = JSON.parse(JSON.stringify(shadow.getState()));
-        await bridge.prepareSaveState(); const saved = bridge.serializeCheckpoint(), parsed = bridge.parseCheckpoint(saved);
-        check(parsed.resourceState && bridge.graphicsJournal.count === 1 && bridge.glJournalBytes === 0, "GL draws are absent from the checkpoint journal");
+        await bridge.prepareSaveState(); const saved = bridge.serializeCheckpoint(), parsed = await bridge.parseCheckpoint(saved);
+        check(parsed.gl && bridge.graphicsJournal.count === 0 && bridge.glJournalBytes === 0, "GL draws are absent from the checkpoint journal");
         for (const cold of [false, true]) {
             if (cold) {
                 gpu = new GLWebGPUExecutorModule.GLWebGPUExecutor(canvas, { strict: true }); await gpu.initialize(); bridge = bridgeFor(gpu);

@@ -1571,6 +1571,7 @@ V86.prototype.continue_init = async function(emulator, options)
             if(this.destroyed) return;
         }
         this.v86.init(settings);
+        this.v86.cpu.snapshot_host_preflight = options["worker_snapshot_preflight"];
 
         const parallel_bytes = this.parallel_requested && this.wasm_source && new Uint8Array(this.wasm_source);
         if(this.parallel_requested && (!parallel_bytes || !memory_import(parallel_bytes)?.shared))
@@ -2202,13 +2203,19 @@ V86.prototype.save_with_plugins = async function(save)
  */
 V86.prototype.restore_with_plugins = async function(restore)
 {
+    const cpu = this.v86.cpu;
     try
     {
         for(const plugin of this.device_plugins)
         {
             plugin["before_restore"] && await plugin["before_restore"]();
         }
+        cpu.snapshot_host_preflight = async states => {
+            for(const plugin of this.device_plugins)
+                if(plugin["preflight_restore"]) await plugin["preflight_restore"](states[plugin["name"]]);
+        };
         await restore();
+        cpu.devices.display?.request_frame(true);
         for(const plugin of this.device_plugins)
         {
             const device = this.plugin_device(plugin);
@@ -2225,6 +2232,7 @@ V86.prototype.restore_with_plugins = async function(restore)
         }
         throw error;
     }
+    finally { cpu.snapshot_host_preflight = undefined; }
 };
 
 // Serialize saves/restores and pause the CPU while plugins can still write
@@ -2244,6 +2252,11 @@ V86.prototype.with_device_state = function(operation, resume_on_error)
             const result = await operation();
             success = true;
             return result;
+        }
+        catch(error)
+        {
+            if(error?.name === "GraphicsCheckpointPreflightError") success = true;
+            throw error;
         }
         finally
         {

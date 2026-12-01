@@ -4,6 +4,7 @@ import { dbg_assert } from "./log.js";
 import { CPU } from "./cpu.js";
 import { check_no_disk_holds } from "./block_backend.js";
 import { STATE_MAGIC, is_state_stream } from "./state_format.js";
+import { resolve_virtio_devices_state } from "./virtio_devices.js";
 import { DISK_EXTENT_STATE, disk_buffers } from "./disk_writeback.js";
 import { capture_disk_snapshot, disk_snapshot_records, read_snapshot_disks } from "./disk_snapshot.js";
 
@@ -213,6 +214,28 @@ function zstd_state_source(cpu, bytes)
     };
 }
 
+async function preflight_host_state(cpu, state)
+{
+    const devices = cpu.devices.virtio_devices || [];
+    const entries = resolve_virtio_devices_state(devices, state[92]);
+    const host_states = Object.create(null);
+    for(const device of devices)
+    {
+        const value = entries.get(device.name)?.[3];
+        const validate = device.descriptor["validate_host_state"];
+        if(validate) await validate(value);
+        if(value !== undefined) host_states[device.name] = value;
+    }
+    if(cpu.snapshot_host_preflight) await cpu.snapshot_host_preflight(host_states);
+}
+
+async function install_legacy_state(cpu, state)
+{
+    cpu.validate_state(state);
+    await preflight_host_state(cpu, state);
+    cpu.set_state(state);
+}
+
 /** @param {CPU} cpu @param {!ArrayBuffer} input */
 export async function restore_state(cpu, input)
 {
@@ -249,7 +272,7 @@ export async function restore_state(cpu, input)
                 buffers.push(buffer.buffer);
                 position = start + buffer.length;
             }
-            cpu.set_state(restore_buffers(info["state"], buffers));
+            await install_legacy_state(cpu, restore_buffers(info["state"], buffers));
         }
         finally { decoder.close(); }
     }
@@ -262,7 +285,7 @@ export async function restore_state(cpu, input)
             const offset = start + buffer_info.offset;
             return bytes.buffer.slice(offset, offset + buffer_info.length);
         });
-        cpu.set_state(restore_buffers(info["state"], buffers));
+        await install_legacy_state(cpu, restore_buffers(info["state"], buffers));
     }
 }
 
@@ -419,6 +442,20 @@ function display_buffers(state)
     return result;
 }
 
+function graphics_proxy_buffers(state)
+{
+    const devices = state[92];
+    const checkpoint = Array.isArray(devices) && devices[0] === "virtio_devices" ?
+        devices.find(entry => Array.isArray(entry) && entry[0] === "v86gl")?.[3] : null;
+    const ids = new Set();
+    const add = node => {
+        if(Array.isArray(node)) node.forEach(add);
+        else if(Number.isInteger(node?.["buffer_id"])) ids.add(node["buffer_id"]);
+    };
+    if(Array.isArray(checkpoint) && checkpoint[0] === "v86gl-resources") add(checkpoint);
+    return ids;
+}
+
 function capture_sparse_buffer(bytes)
 {
     if(!bytes.length || bytes.length % PAGE_SIZE || bytes.byteOffset % 4) return null;
@@ -474,6 +511,7 @@ async function* create_state_stream(cpu)
         const snapshots = [];
         for(const [name, buffer] of disks) snapshots.push(await capture_disk_snapshot(name, buffer, payload_limit));
         const display = display_buffers(tree);
+        const proxy = graphics_proxy_buffers(tree);
         const sparse = new Map();
         for(const id of display)
         {
@@ -525,7 +563,7 @@ async function* create_state_stream(cpu)
             else
             {
                 for(let offset = 0; offset < buffer.length; offset += payload_limit)
-                    yield record(RECORD_BUFFER, id, offset, buffer.subarray(offset, offset + payload_limit), display.has(id));
+                    yield record(RECORD_BUFFER, id, offset, buffer.subarray(offset, offset + payload_limit), display.has(id) || proxy.has(id));
             }
         }
         let offset = 0;
@@ -774,6 +812,7 @@ export async function restore_state_stream(cpu, input)
         const disks = directory.length ? await read_snapshot_disks(directory, new Map(disk_buffers(cpu)), reader, limit) : [];
         const sparse = new Map();
         const display = modern ? display_buffers(info["state"]) : new Set();
+        const proxy = modern ? graphics_proxy_buffers(info["state"]) : new Set();
         if(modern)
         {
             const entries = info["sparse_buffers"];
@@ -796,7 +835,7 @@ export async function restore_state_stream(cpu, input)
         const buffers = [];
         for(let id = 0; id < lengths.length; id++)
         {
-            if(!display.has(id) && lengths[id] > source["size"] - reader.position) stream_error("truncated device buffer");
+            if(!display.has(id) && !proxy.has(id) && lengths[id] > source["size"] - reader.position) stream_error("truncated device buffer");
             const buffer = new Uint8Array(lengths[id]);
             const pages = sparse.get(id);
             if(pages)
@@ -819,6 +858,7 @@ export async function restore_state_stream(cpu, input)
         await read_packed_pages(reader, RECORD_RAM, 0, packed_size, bitmap, null, checksums);
         await read_packed_pages(reader, RECORD_EXTENDED, 0, extended_size, extended_bitmap, null, checksums);
         await reader.check_commit();
+        await preflight_host_state(cpu, state);
 
         cpu.zero_memory(0, memory_size);
         reader.rewind(ram_start);

@@ -34,6 +34,8 @@
 (function(global) {
     "use strict";
 
+    const checkpointFormat = global.V86GraphicsCheckpointFormat ||
+        (typeof require === "function" ? require("./graphics_checkpoint_format.js") : null);
     const MAGIC = 0x324C4756;
     // v86gl_pci.js's snapshots (state[92] before virtio_devices)
     const LEGACY_STATE_MAGIC = 0x56514731;
@@ -489,6 +491,11 @@
             upgrade_state(slot) {
                 if (!Array.isArray(slot) || slot[0] !== LEGACY_STATE_MAGIC) return null;
                 return [slot[1], [2, slot[2], slot[3], slot[4], slot[5], slot[6]], slot[8]];
+            },
+            validate_host_state(checkpoint) {
+                if (checkpoint == null || checkpoint instanceof Uint8Array && !checkpoint.length) return;
+                if (!checkpointFormat) throw new Error("The graphics checkpoint codec is unavailable");
+                return checkpointFormat.validate(checkpoint);
             },
         };
     }

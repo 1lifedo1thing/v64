@@ -24,6 +24,17 @@ async function fixture() {
     await gl.initialize();
     const direct9 = d9.makeExecutor();
     direct9.fake.device.queue.onSubmittedWorkDone = () => Promise.resolve();
+    direct9.fake.device.pushErrorScope = () => {};
+    direct9.fake.device.popErrorScope = async () => null;
+    direct9.fake.device.createComputePipeline = () => ({ getBindGroupLayout: () => ({ bindings: new Set([0, 1]) }) });
+    const createRenderPipeline = direct9.fake.device.createRenderPipeline;
+    direct9.fake.device.createRenderPipeline = descriptor => Object.assign(createRenderPipeline(descriptor), {
+        getBindGroupLayout: () => ({ bindings: new Set(descriptor.fragment.module.code.includes("@binding(1)") ? [0, 1] : [0]) }),
+    });
+    const createEncoder = direct9.fake.device.createCommandEncoder;
+    direct9.fake.device.createCommandEncoder = () => Object.assign(createEncoder(), {
+        beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+    });
     const bridge = global.installV86GLNetworkBridge(null, null, {
         compositor: new V86WebGPUCompositor({ width: 64, height: 64 }),
         managedState: true, glExecutor: gl,
@@ -82,8 +93,13 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
         dd.command(dd.OP.DD_BLT, dd.bltPayload({ sourceHandle: 0x300,
             sourceRect: [0, 0, 2, 2], destinationRect: [0, 0, 2, 2] })),
     ], { sessionLow: 2 })));
+    // The fake D3D device records texture uploads but does not render or
+    // populate the result of GPU readbacks. Seed this one with known pixels.
+    const indexed = a.direct9.executor.resources.get(0x300).gpuTexture;
+    indexed.readbackPitch = 2;
+    indexed.readbackData = indices;
     const snapshot = await a.save();
-    assert.ok(a.bridge.parseCheckpoint(snapshot).resourceState, "GL uses a live resource checkpoint");
+    assert.ok((await a.bridge.parseCheckpoint(snapshot)).gl, "GL uses a live resource checkpoint");
     assert.equal(a.bridge.glJournalBytes, 0, "GL commands no longer accumulate in the journal");
     const queryState = a.gl.queries.get(7);
     assert.equal(queryState.ended, false);
@@ -101,7 +117,7 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
         assert.equal(session.devices.get(d9.DEVICE).renderStates.get(7), 0);
         const surface = b.direct9.executor.resources.get(0x300);
         assert.equal(surface.ddIndexed, true);
-        const upload = d9.flushTextureUploads(b.direct9.executor, b.direct9.find).filter(call => call[1].texture === surface.gpuTexture).pop();
+        const upload = b.direct9.find("writeTexture").filter(call => call[1].texture === surface.gpuTexture).pop();
         assert.ok(upload, "restore reconstructs the GPU index upload");
         assert.deepEqual(upload[2].slice(0, 4), new Uint8Array(indices));
         assert.equal(surface.textureShadows, undefined);
@@ -138,8 +154,8 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
     c.send(large.bytes());
     assert.equal(c.gl.stats.commands - commands, 150000);
     const malformed = snapshot.slice();
-    new DataView(malformed.buffer).setUint32(32, 0xffffffff, true);
-    assert.throws(() => c.bridge.parseCheckpoint(malformed), /invalid/i);
+    malformed[4] = [];
+    await assert.rejects(c.bridge.parseCheckpoint(malformed), /invalid/i);
     // A fence response must reach guest memory before save resolves. Executor
     // idle() intentionally waits only for decoding; checkpointIdle() includes
     // asynchronous query completion as well.

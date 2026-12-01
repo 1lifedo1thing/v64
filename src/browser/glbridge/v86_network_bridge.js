@@ -14,6 +14,10 @@
         (typeof require === "function" ? require("./gl-webgpu/gl_snapshot_codec.js") : null);
     const rendererSnapshot = global.GLRendererSnapshot ||
         (typeof require === "function" ? require("./gl-webgpu/gl_renderer_snapshot.js") : null);
+    const d3dSnapshot = global.D9WGSnapshot ||
+        (typeof require === "function" ? require("./d3d9-webgpu/d9wg_snapshot.js") : null);
+    const checkpointFormat = global.V86GraphicsCheckpointFormat ||
+        (typeof require === "function" ? require("./graphics_checkpoint_format.js") : null);
     const V86GL_BRIDGE_VERSION = "gl-webgpu-only-v1-20260824";
     // The retired D8WG renderer's envelope: a d3d8.dll from before D3D8 was
     // translated onto D9WG. Refused, with a message.
@@ -24,15 +28,8 @@
     // record like a batch's so the journal replays it in order.
     const CTRL_OWNER_RELEASED = 0xFFE2;
     const EXTENDED_RECORD_SIZE = 0xFFFF;
-    const CHECKPOINT_MAGIC = 0x32534756; // "VGS2"
-    const CHECKPOINT_VERSION = 2;
     const JOURNAL_ENTRY_BYTES = 32;
-    const CHECKPOINT_HEADER_BYTES = 32;
     const DEFAULT_JOURNAL_MEMORY_BYTES = 64 * 1024 * 1024;
-
-    // Version 3 compresses/spools every accepted batch, including queries and Presents.
-    // Readback writers are disabled during replay; object creation and query
-    // begin/end still run, so guest handles and unfinished frames survive.
 
     function u16(bytes, offset) {
         return bytes[offset] | bytes[offset + 1] << 8;
@@ -49,10 +46,6 @@
             return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
         if (value instanceof ArrayBuffer) return new Uint8Array(value);
         return new Uint8Array(value || []);
-    }
-
-    function ownedBytes(value) {
-        return asBytes(value).slice();
     }
 
     function ownerReleasedRecord(ownerToken) {
@@ -94,16 +87,13 @@
             this.d3d9SwapChainSurfaces = new Map();
             this.transportOwnerCount = 0;
 
+            this.recordDebugJournal = this.options.recordGraphicsJournal === true;
             this.journalBudget = this.options.graphicsJournalMemoryBytes ??
                 this.options.maxGraphicsJournalBytes ?? this.options.maxGLJournalBytes ?? DEFAULT_JOURNAL_MEMORY_BYTES;
             this.graphicsJournal = new GraphicsJournal({ budget: this.journalBudget });
             this.preparedCheckpoint = null;
             this.graphicsJournalBytes = 0;
-            this.legacyCheckpoint = new Uint8Array(0);
-            this.glJournal = [];
             this.glJournalBytes = 0;
-            this.glJournalOverflow = false;
-            this.replayingState = false;
             this.restoringState = false;
             this.restorePrepared = false;
             this.restoreSeen = false;
@@ -166,7 +156,7 @@
 
         // An answer the GL executor writes into the batch's record in guest memory
         writeGLGuestMemory(offsetInBatch, data, metadata, inline = true) {
-            if (this.destroyed || this.suspended || this.restoringState || this.replayingState) return;
+            if (this.destroyed || this.suspended || this.restoringState) return;
             if (metadata && metadata.graphicsGeneration !== undefined &&
                 metadata.graphicsGeneration !== this.memoryGeneration) return;
             if (!metadata || metadata.batchAddress === undefined) return;
@@ -302,7 +292,7 @@
                 this.pendingBatches.push({ ...event, bytes: bytes.slice() });
                 return;
             }
-            if (!this.replayingState) this.recordGraphicsBatch(event, bytes);
+            this.recordGraphicsBatch(event, bytes);
             return this.executePCIBatch(event, bytes);
         }
 
@@ -320,7 +310,7 @@
                     if (executor) executor.endOwnerSessions(ownerToken);
                     // A later accepted batch may already be in the journal even
                     // though it hasn't reached the executor yet.
-                    if (!this.restoringState && !this.replayingState && journal === this.graphicsJournal &&
+                    if (!this.restoringState && journal === this.graphicsJournal &&
                         records === journal.count && !this.hasLiveGraphics())
                         return this.discardHistory();
                 };
@@ -410,8 +400,7 @@
 
         recordGraphicsBatch(event, bytes) {
             this.preparedCheckpoint = null;
-            if (this.glExecutor?.saveSnapshot && !event.barrier && !this.isEnvelope(bytes, CTRL_D3D9_BATCH) &&
-                !this.isEnvelope(bytes, CTRL_OWNER_RELEASED)) return;
+            if (!this.recordDebugJournal) return;
             this.graphicsJournal.append(event, bytes);
             this.graphicsJournalBytes += JOURNAL_ENTRY_BYTES + bytes.byteLength;
             if (!event.barrier && !this.isEnvelope(bytes, CTRL_D3D9_BATCH))
@@ -430,19 +419,16 @@
             return this.transportOwnerCount > 0 || this.glSurface.visible || this.d3d9Surface.visible ||
                 this.d3d9SwapChainSurfaces.size > 0 || [this.glExecutor, this.d3d9Executor].some(executor =>
                     executor && (executor.hasCheckpointState ? executor.hasCheckpointState() :
-                        this.graphicsJournal.count > 0 || this.legacyCheckpoint.byteLength > 0));
+                        this.graphicsJournal.count > 0));
         }
 
         async discardHistory() {
-            this.legacyCheckpoint = new Uint8Array(0);
-            this.glJournal = [];
             this.glJournalBytes = 0;
-            this.glJournalOverflow = false;
             if (this.graphicsJournal.count) await this.resetJournal();
         }
 
         serializeCheckpoint() {
-            if (this.restoringState || this.replayingState)
+            if (this.restoringState)
                 throw new Error("graphics state is being restored");
             if (!this.preparedCheckpoint)
                 throw new Error("Graphics checkpoint is not prepared; await emulator.save_state()");
@@ -452,74 +438,7 @@
         releaseCheckpoint() { this.preparedCheckpoint = null; }
 
         parseCheckpoint(checkpoint) {
-            const bytes = asBytes(checkpoint);
-            if (bytes.length >= 4 && u32(bytes, 0) === 0x31534C47) {
-                try {
-                    const resources = snapshotCodec.decode(bytes);
-                    if (resources.version !== 4 || !(resources.history instanceof Uint8Array) || !(resources.renderer instanceof Uint8Array))
-                        throw new Error("invalid resource checkpoint");
-                    rendererSnapshot.inspect(resources.renderer);
-                    return { ...this.parseCheckpoint(resources.history), resourceState: resources };
-                } catch (error) { throw new Error("invalid graphics resource checkpoint: " + error.message); }
-            }
-            if (bytes.byteLength < CHECKPOINT_HEADER_BYTES)
-                throw new Error("graphics checkpoint is truncated");
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            const version = view.getUint16(4, true);
-            if (version === 3 || version === 4) {
-                const parsed = GraphicsJournal.parse(bytes);
-                if (parsed.legacy.length && (parsed.legacy.length < CHECKPOINT_HEADER_BYTES ||
-                        new DataView(parsed.legacy.buffer).getUint16(4, true) !== 1))
-                    throw new Error("graphics checkpoint legacy data must be version 1");
-                if (parsed.legacy.length) this.parseCheckpoint(parsed.legacy);
-                return parsed;
-            }
-            if (view.getUint32(0, true) !== CHECKPOINT_MAGIC ||
-                    (version !== 1 && version !== CHECKPOINT_VERSION))
-                throw new Error("graphics checkpoint version is unsupported");
-            const header = view.getUint16(6, true);
-            const total = view.getUint32(8, true);
-            if (header !== CHECKPOINT_HEADER_BYTES || total !== bytes.byteLength)
-                throw new Error("graphics checkpoint lengths are invalid");
-            if (version === 1) {
-                const glBytes = view.getUint32(12, true);
-                const d3d8Bytes = view.getUint32(16, true);
-                if (header + glBytes + d3d8Bytes !== total)
-                    throw new Error("graphics checkpoint lengths are invalid");
-                if (d3d8Bytes)
-                    throw new Error("graphics checkpoint holds state of the retired D8WG (D3D8) renderer");
-                return { version, gl: bytes.slice(header, header + glBytes), records: [] };
-            }
-            const legacyBytes = view.getUint32(12, true);
-            if (legacyBytes > total - header)
-                throw new Error("graphics checkpoint legacy data is truncated");
-            const legacy = bytes.slice(header, header + legacyBytes);
-            if (legacyBytes && (legacyBytes < CHECKPOINT_HEADER_BYTES ||
-                    new DataView(legacy.buffer).getUint16(4, true) !== 1))
-                throw new Error("graphics checkpoint legacy data must be version 1");
-            if (legacyBytes) this.parseCheckpoint(legacy);
-            const count = view.getUint32(16, true);
-            const records = [];
-            let offset = header + legacyBytes;
-            for (let i = 0; i < count; ++i) {
-                if (offset + JOURNAL_ENTRY_BYTES > total)
-                    throw new Error("graphics checkpoint batch header is truncated");
-                const size = view.getUint32(offset, true);
-                const kind = view.getUint32(offset + 24, true);
-                if (size > total - offset - JOURNAL_ENTRY_BYTES || kind > 1 ||
-                        (kind === 1 && size) || view.getUint32(offset + 28, true))
-                    throw new Error("graphics checkpoint batch is invalid");
-                records.push({ flags: view.getUint32(offset + 4, true),
-                    frameId: view.getUint32(offset + 8, true),
-                    submitCount: view.getUint32(offset + 12, true),
-                    commandCount: view.getUint32(offset + 16, true),
-                    responseBase: view.getUint32(offset + 20, true), barrier: kind === 1,
-                    bytes: bytes.slice(offset + JOURNAL_ENTRY_BYTES,
-                        offset + JOURNAL_ENTRY_BYTES + size) });
-                offset += JOURNAL_ENTRY_BYTES + size;
-            }
-            if (offset !== total) throw new Error("graphics checkpoint has trailing data");
-            return { version, legacy, records };
+            return checkpointFormat.inspect(checkpoint);
         }
 
         async waitForIdle(flush, allowFailure = false) {
@@ -572,20 +491,21 @@
                 this.preparedCheckpoint = new Uint8Array(0);
                 return { entries: 0, bytes: 0 };
             }
-            // Flushes can split an unfinished frame/query. Replay that boundary
-            // too, including when this checkpoint later becomes a parent save.
-            this.recordGraphicsBatch({ barrier: true }, new Uint8Array(0));
-            if (this.glExecutor?.saveSnapshot) {
-                const renderer = await this.glExecutor.saveSnapshot();
-                // Version-one legacy checkpoints contain only GL history.
-                // Live resources now replace that ancestry as well.
-                this.legacyCheckpoint = new Uint8Array(0);
-                const history = await this.graphicsJournal.snapshot(this.legacyCheckpoint);
-                this.preparedCheckpoint = snapshotCodec.encode({ version: 4, renderer, history,
-                    activeOwner: this.activeOwner, glSurface: this.glSurface, d3d9Surface: this.d3d9Surface,
-                    d3d9OwnerSessionKey: this.d3d9OwnerSessionKey });
-            } else this.preparedCheckpoint = await this.graphicsJournal.snapshot(this.legacyCheckpoint);
-            return { entries: this.graphicsJournal.count, bytes: this.preparedCheckpoint.byteLength };
+            if (this.failed) throw this.failed;
+            const gl = this.glExecutor?.hasCheckpointState?.() ? await rendererSnapshot.capture(this.glExecutor, true) : null;
+            const fronts = new Map();
+            const add = (key, canvas) => { if (canvas?.layer?.texture) fronts.set(key, canvas.layer.texture); };
+            add("gl", this.glCanvas);
+            add("d3d9", this.d3d9Canvas);
+            for (const [key, canvas] of this.d3d9SwapChainCanvases) add(key, canvas);
+            const d3d = this.d3d9Executor?.saveActiveSessionState ? await d3dSnapshot.capture(this.d3d9Executor, fronts) : null;
+            if (!gl && !d3d) throw new Error("Live graphics resources cannot be saved by this renderer");
+            const display = snapshotCodec.encodeParts({ activeOwner: this.activeOwner, glSurface: this.glSurface,
+                d3d9Surface: this.d3d9Surface, d3d9OwnerSessionKey: this.d3d9OwnerSessionKey });
+            this.preparedCheckpoint = [checkpointFormat.TAG, checkpointFormat.VERSION, gl, d3d, display];
+            const bytes = value => Array.isArray(value) ? value.reduce((sum, child) => sum + bytes(child), 0) :
+                value instanceof Uint8Array ? value.byteLength : 0;
+            return { entries: 0, bytes: bytes(this.preparedCheckpoint) };
         }
 
         beginStateRestore() {
@@ -597,30 +517,51 @@
             this.placeLayers();
         }
 
-        onPCIStateRestored(checkpoint) {
+        onPCIStateRestored(checkpoint, prepared) {
             ++this.memoryGeneration;
             this.restoreSeen = true;
-            this.restoreHadCheckpoint = !!(checkpoint && checkpoint.byteLength);
+            this.restoreHadCheckpoint = !!checkpoint?.length;
             this.restoringState = true;
             this.pendingRestore = Promise.resolve().then(() =>
-                this.restoreCheckpoint(checkpoint));
+                this.restoreCheckpoint(checkpoint, prepared));
             this.pendingRestore.catch(error =>
                 console.error("[v86gl] graphics state restore failed", error));
         }
 
-        async restoreCheckpoint(checkpoint) {
-            // Validate before discarding live resources. Version 1 can restore
-            // only the GL data that old writers saved; their D3D8 data belonged
-            // to the retired D8WG renderer and is refused.
-            const parsed = checkpoint && checkpoint.byteLength ? this.parseCheckpoint(checkpoint) : null;
+        async prepareCheckpoint(checkpoint) {
+            const parsed = await this.parseCheckpoint(checkpoint);
+            if (!parsed) return null;
+            if (this.failed || parsed.d3d && !this.d3d9Executor || parsed.gl && !this.glExecutor)
+                throw new Error("The graphics resource checkpoint requires WebGPU");
+            if (parsed.gl) await this.glExecutor.initialize();
+            const gl = parsed.gl ? await rendererSnapshot.prepare(this.glExecutor, parsed.gl) : null;
+            try {
+                const d3d = parsed.d3d ? await d3dSnapshot.prepare(this.d3d9Executor, parsed.d3d) : null;
+                return { gl, d3d, display: parsed.bridge, discard() { gl?.discard(); d3d?.discard(); } };
+            } catch (error) { gl?.discard(); throw error; }
+        }
+
+        installFrontBuffers(fronts) {
+            for (const [key, texture] of fronts) {
+                const canvas = key === "gl" ? this.glCanvas : key === "d3d9" ? this.d3d9Canvas : this.d3d9SwapChainCanvases.get(key);
+                const layer = canvas?.layer;
+                if (!layer) { texture.destroy(); continue; }
+                layer.texture?.destroy();
+                canvas.width = texture.width;
+                canvas.height = texture.height;
+                layer.texture = texture;
+                layer.textureDevice = this.d3d9Executor.device;
+                layer.bindGroup = null;
+            }
+        }
+
+        async restoreCheckpoint(checkpoint, prepared) {
+            const next = prepared === undefined ? await this.prepareCheckpoint(checkpoint) : prepared;
             await this.waitForIdle(false, true);
-            this.replayingState = true;
-            this.placeLayers();
             let complete = false;
             try {
-                if (!parsed) {
-                    // The desktop belongs to the base display adapter. Leave
-                    // its GPU and the shared compositor running.
+                if (!next) {
+                    this.restoreHadCheckpoint = false;
                     if (this.glExecutor?.hasCheckpointState?.()) this.glExecutor.endOwnerSessions();
                     if (this.d3d9Executor?.resetForReplay) await this.d3d9Executor.resetForReplay();
                     this.hideLayers(true);
@@ -629,65 +570,34 @@
                     this.d3d9OwnerSessionKey = null;
                     this.glSurface = this.emptySurface();
                     this.d3d9Surface = this.emptySurface();
-                    this.preparedCheckpoint = null;
-                    await this.discardHistory();
-                    complete = true;
-                    return;
-                }
-                if (this.resetForStateRestore) await this.resetForStateRestore();
-                else {
-                    if (this.glExecutor) this.glExecutor.resetForReplay();
-                    if (this.d3d9Executor && this.d3d9Executor.resetForReplay)
-                        await this.d3d9Executor.resetForReplay();
-                }
-                await this.resetJournal();
-                this.glJournal = [];
-                this.glJournalBytes = 0;
-                this.glJournalOverflow = false;
-                this.legacyCheckpoint = parsed.version === 1 ? ownedBytes(checkpoint) : parsed.legacy;
-                const legacy = parsed.version === 1 ? parsed :
-                    (parsed.legacy.byteLength ? this.parseCheckpoint(parsed.legacy) : null);
-                if (legacy) {
-                    if (legacy.gl.byteLength) {
-                        this.glExecutor.submit(legacy.gl.slice(), { replay: true });
-                        this.glExecutor.onSwapBuffers();
-                        this.glJournalBytes = legacy.gl.byteLength;
+                } else {
+                    this.hideLayers(true);
+                    if (next.gl) await rendererSnapshot.install(this.glExecutor, next.gl);
+                    else if (this.glExecutor?.hasCheckpointState?.()) this.glExecutor.endOwnerSessions();
+                    const fronts = next.d3d ? await d3dSnapshot.install(this.d3d9Executor, next.d3d) : new Map();
+                    if (!next.d3d) await this.d3d9Executor?.resetForReplay();
+                    this.installFrontBuffers(fronts);
+                    if (next.gl && !fronts.has("gl")) {
+                        this.glExecutor.restorePresentedFrame();
+                        this.glExecutor.flushFrame();
                     }
+                    const display = next.display;
+                    this.activeOwner = display.activeOwner;
+                    this.glSurface = display.glSurface;
+                    this.d3d9Surface = display.d3d9Surface;
+                    this.d3d9OwnerSessionKey = display.d3d9OwnerSessionKey;
                 }
-                const records = parsed.pages ? GraphicsJournal.records(parsed) : parsed.records;
-                for await (const record of records) {
-                    if (record.barrier) await this.waitForIdle(true);
-                    else {
-                        // Each replay owns its response buffer. Never let query
-                        // responses mutate the journal or restored guest RAM.
-                        const event = { ...record, replay: true, batchAddr: 0, descAddr: 0,
-                            writeGuestMemory() {}, isMemoryValid: () => true };
-                        await this.executePCIBatch(event, record.bytes.slice());
-                    }
-                    this.recordGraphicsBatch(record, record.bytes);
-                    // Do not accumulate an entire decompressed history during
-                    // restore. Compression and disk writes keep pace with replay.
-                    await this.graphicsJournal.work;
-                }
-                if (parsed.resourceState) {
-                    const saved = parsed.resourceState;
-                    await this.glExecutor.restoreSnapshot(saved.renderer);
-                    if (this.glExecutor.restorePresentedFrame) this.glExecutor.restorePresentedFrame();
-                    else this.glExecutor.presentToCanvas();
-                    this.glExecutor.flushFrame();
-                    this.activeOwner = saved.activeOwner;
-                    this.glSurface = saved.glSurface; this.d3d9Surface = saved.d3d9Surface;
-                    this.d3d9OwnerSessionKey = saved.d3d9OwnerSessionKey;
-                }
+                await this.discardHistory();
                 await this.waitForIdle(false);
                 complete = true;
             } finally {
-                this.replayingState = false;
                 this.restoringState = false;
                 if (complete) {
                     this.placeLayers();
+                    this.compositor.scheduleCompose();
                     this.drainPendingBatches();
                 } else {
+                    next?.discard();
                     this.hideLayers(true);
                     this.pendingBatches = [];
                 }
@@ -705,9 +615,9 @@
             this.restorePrepared = false;
             this.restoreSeen = false;
             this.restoreHadCheckpoint = false;
-            this.replayingState = false;
             this.restoringState = false;
             this.pendingRestore = Promise.resolve();
+            this.placeLayers();
             this.drainPendingBatches();
         }
 
@@ -731,7 +641,7 @@
          * state is being restored or the guest shows text. */
         placeLayer(canvas, left, top, width, height, visible) {
             if (!canvas || !canvas.layer) return;
-            if (this.destroyed || this.suspended || this.restoringState || this.replayingState ||
+            if (this.destroyed || this.suspended || this.restoringState ||
                     this.options.isGraphical && !this.options.isGraphical())
                 visible = false;
             canvas.layer.place(left, top, width, height, visible);

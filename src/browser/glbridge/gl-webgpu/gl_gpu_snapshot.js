@@ -4,23 +4,25 @@
     "use strict";
     const B = { READ: 1, SRC: 4, DST: 8, UNIFORM: 64, STORAGE: 128 }, T = { SRC: 1, DST: 2, BIND: 4, RENDER: 16 };
     const align = n => Math.ceil(n / 256) * 256;
+    const textureDescriptors = new WeakMap();
     const SLICE_BYTES = 4 * 1024 * 1024;
     const vertex = "@vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f { var p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3)); return vec4f(p[i],0,1); }";
     const hasDepth = format => format.startsWith("depth"), hasStencil = format => format.includes("stencil");
     function descriptor(resource) {
-        const d = resource.descriptor || {}, size = d.size || {};
+        const d = textureDescriptors.get(resource) || resource.descriptor || {}, size = d.size || {};
         if (typeof resource.createView !== "function") return { size: resource.size, usage: resource.usage ?? d.usage, label: d.label || resource.label || "GL restored buffer" };
         return { size: { width: resource.width ?? size.width ?? size[0], height: resource.height ?? size.height ?? size[1] ?? 1,
             depthOrArrayLayers: resource.depthOrArrayLayers ?? size.depthOrArrayLayers ?? size[2] ?? 1 },
         dimension: resource.dimension || d.dimension || "2d", format: resource.format || d.format,
         mipLevelCount: resource.mipLevelCount || d.mipLevelCount || 1, sampleCount: resource.sampleCount || d.sampleCount || 1,
-        usage: resource.usage ?? d.usage, label: d.label || resource.label || "GL restored texture" };
+            usage: resource.usage ?? d.usage, label: d.label || resource.label || "Restored texture",
+            ...(d.viewFormats ? { viewFormats: Array.from(d.viewFormats) } : {}) };
     }
     function bytesPerBlock(format) {
         if (/^bc1-/.test(format)) return [4, 8];
         if (/^bc[23]-/.test(format)) return [4, 16];
         const sizes = { r8uint: 1, r8unorm: 1, rgba8unorm: 4, "rgba8unorm-srgb": 4, bgra8unorm: 4, "bgra8unorm-srgb": 4,
-            r32float: 4, rgba16float: 8, rgba32float: 16, stencil8: 1 };
+            rgba8snorm: 4, r16float: 2, rg16float: 4, r32float: 4, rg32float: 8, rgba16float: 8, rgba32float: 16, stencil8: 1 };
         if (!sizes[format]) throw new Error("GL snapshot does not support texture format " + format);
         return [1, sizes[format]];
     }
@@ -34,7 +36,7 @@
             !integer(d.size?.width, 32768) || !integer(d.size?.height, 32768) || !integer(d.size?.depthOrArrayLayers, 32768) ||
             !integer(d.mipLevelCount, 16) || d.mipLevelCount > Math.floor(Math.log2(Math.max(d.size.width, d.size.height, d.dimension === "3d" ? d.size.depthOrArrayLayers : 1))) + 1 ||
             d.sampleCount > 1 && (d.dimension !== "2d" || d.mipLevelCount !== 1 || d.size.depthOrArrayLayers !== 1) || !Array.isArray(saved.levels)) bad();
-        const depth = ["depth16unorm", "depth32float", "depth24plus-stencil8"].includes(d.format), stencil = hasStencil(d.format),
+        const depth = ["depth16unorm", "depth24plus", "depth32float", "depth24plus-stencil8", "depth32float-stencil8"].includes(d.format), stencil = hasStencil(d.format),
             [block, unit] = depth ? [1, 4] : bytesPerBlock(d.format), seen = new Set();
         if (d.dimension === "3d" && (depth || stencil)) bad();
         let expected = 0;
@@ -174,7 +176,7 @@ output[local]=textureLoad(image,vec2i(i32(p%${width}u),i32(p/${width}u)),${multi
     async function restore(executor, saved) {
         const { device } = executor, d = saved.descriptor;
         if (saved.kind === "buffer") { const buffer = device.createBuffer(d); device.queue.writeBuffer(buffer, 0, saved.data); return buffer; }
-        const texture = device.createTexture({ ...d, usage: d.usage | (d.sampleCount > 1 ? T.BIND : T.DST) });
+        const texture = createTexture(device, { ...d, usage: d.usage | (d.sampleCount > 1 ? T.BIND : T.DST) });
         try {
             for (const image of saved.levels) {
                 if (["depth", "samples", "stencil-samples"].includes(image.aspect)) {
@@ -205,6 +207,11 @@ output[local]=textureLoad(image,vec2i(i32(p%${width}u),i32(p/${width}u)),${multi
         const error = await executor.device.popErrorScope();
         if (failure || error) { if (restoreImage) result?.destroy(); throw failure || new Error("GL resource snapshot: " + error.message); }
         return result;
+    }
+    function createTexture(device, descriptor) {
+        const texture = device.createTexture(descriptor);
+        textureDescriptors.set(texture, descriptor);
+        return texture;
     }
     const api = { descriptor, validate, capture: (executor, resource) => checked(executor, () => capture(executor, resource)),
         restore: (executor, saved) => { validate(saved); return checked(executor, () => restore(executor, saved), true); } };

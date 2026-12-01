@@ -15,12 +15,15 @@
 <script src="../../src/browser/glbridge/d3d9-webgpu/d9wg_present.js"></script>
 <script src="../../src/browser/glbridge/d3d9-webgpu/d3d9_executor.js"></script>
 <script src="../../src/browser/glbridge/d3d9-webgpu/ddraw_ops.js"></script>
+<script src="../../src/browser/glbridge/gl-webgpu/gl_snapshot_codec.js"></script>
+<script src="../../src/browser/glbridge/gl-webgpu/gl_gpu_snapshot.js"></script>
+<script src="../../src/browser/glbridge/d3d9-webgpu/d9wg_snapshot.js"></script>
 <script>
 (async () => {
     /* global TextDecoder */
     "use strict";
     const sessionCleanup=[];const originalEnd=D3D9WebGPUExecutor.prototype.onSessionEnd;D3D9WebGPUExecutor.prototype.onSessionEnd=function(...args){const state={devices:this.devices.size,resources:this.resources.size};sessionCleanup.push(state);check(!state.devices&&!state.resources,"Guest left resources before SessionEnd");return originalEnd.apply(this,args);};
-    const P = D9WGProtocol, comparisons = []; let gpu, batches = 0, pixels = 0;
+    const P = D9WGProtocol, comparisons = []; let gpu, batches = 0, pixels = 0, resourceRestored = false;
     function check(value, message) {if (!value) throw Error(message);}
     async function hash(bytes) {return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), v => v.toString(16).padStart(2, "0")).join("");}
     async function artifact(data) {await fetch("/__test_file?name=d3d8-backend-snapshot-guest.json", {method: "POST", body: JSON.stringify(data, null, 2)});}
@@ -54,12 +57,23 @@
             }});
             await gpu.checkpointIdle();
             check(observed === reads.length, "Missing actual GPU reply"); at += size; batches++;
+            if (!resourceRestored && comparisons.length === 10) {
+                gpu.flushForCheckpoint();
+                await gpu.checkpointIdle();
+                await gpu.device.queue.onSubmittedWorkDone();
+                const before = [gpu.stats.batches, gpu.stats.drawCalls, gpu.stats.presents, gpu.stats.readbackRequests];
+                const archive = await D9WGSnapshot.capture(gpu, new Map());
+                await D9WGSnapshot.install(gpu, await D9WGSnapshot.prepare(gpu, archive));
+                check(JSON.stringify(before) === JSON.stringify([gpu.stats.batches, gpu.stats.drawCalls, gpu.stats.presents, gpu.stats.readbackRequests]),
+                    "resource restore did not replay any API8 traffic");
+                resourceRestored = true;
+            }
         }
         const guestCleanup = {devices: gpu.devices.size, resources: gpu.resources.size}; check(!guestCleanup.devices && !guestCleanup.resources, "Guest left live devices/resources before owner release");
         check(sessionCleanup.length===1,"Missing single final SessionEnd");
         check(m.ownerReleases.length === 1, "Missing real driver owner release"); for (const owner of m.ownerReleases) await gpu.endOwnerSessions(owner); await gpu.checkpointIdle(); await gpu.device.queue.onSubmittedWorkDone();
         await artifact({traceSha256: m.traceSha256, referenceSha256: m.referenceSha256, frames: comparisons.length, pixels, comparisons, batches, guestCleanup, sessionCleanup, stats: gpu.stats, gpuErrors: gpu.gpuErrors.errors, hostErrors: gpu.hostErrors});
-        check(comparisons.length === 20 && pixels === 1280 && comparisons.every(c => !c.error), "Snapshot8 replay pixels mismatch");
+        check(resourceRestored && comparisons.length === 20 && pixels === 1280 && comparisons.every(c => !c.error), "Snapshot8 pixels across resource restore mismatch");
         check(gpu.stats.readbackRequests === 20 && !gpu.stats.renderTargetReadbackFailures && !gpu.stats.responseWriteFailures && gpu.stats.presents === 0 && gpu.stats.sessionsEnded === 1 && !gpu.stats.commandsFailed && !gpu.gpuErrors.errors.length && !gpu.hostErrors.length, "Snapshot8 replay host lifetime mismatch");
         document.querySelector("#result").textContent = "PASS actual XP private API8 frontend snapshot state blocks:old/current public8,ordinary9,core8SDK120/220,callbackabort/detached/rebuiltCapture/mappedstates/Reset,20images/1280 real RGBA pixels,zero error";
     } catch (error) {await artifact({failed: true, error: String(error.stack), comparisons, stats: gpu && gpu.stats, gpuErrors: gpu && gpu.gpuErrors.errors, hostErrors: gpu && gpu.hostErrors}); document.querySelector("#result").textContent = "FAIL " + error.stack;}

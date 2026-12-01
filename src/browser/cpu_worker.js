@@ -1,4 +1,5 @@
 import { state_stream_server } from "./state_stream_transport.js";
+import { pack_plugin_states, receive_plugin_preflight } from "./plugin_state_transport.js";
 // Browser-side ownership boundary. Guest RAM and synchronous devices live only
 // in the worker; this side owns DOM adapters and asynchronous GPU execution.
 import { DISPLAY_SINK_REPLAY } from "../display.js";
@@ -266,19 +267,22 @@ export class CPUWorkerController
     {
         const plugins = this.emulator.device_plugins;
         await Promise.all(this.emulator.plugins_ready);
-        const host_states = await this.rpc("init", [encode_worker_options(this.options, plugins, this.adapter_renderer)]);
+        const channel = new globalThis.MessageChannel();
+        const host_states = receive_plugin_preflight(channel.port1, async states => {
+            await this.before_plugins_restore();
+            await this.preflight_plugins_restore(states);
+        });
+        try
+        {
+            await this.rpc("init", [encode_worker_options(this.options, plugins, this.adapter_renderer), channel.port2], [channel.port2]);
+            if(this.options.initial_state) await this.after_plugins_restore(host_states());
+        }
+        catch(error) { this.cancel_plugins_restore(); throw error; }
+        finally { channel.port1.close(); }
         this.devices_ready = true;
         for(const [name, message, transfer] of this.device_queue.splice(0))
         {
             this.post({ "type": "device", "epoch": this.epoch, "name": name, "message": message }, transfer || []);
-        }
-        // initial_state
-        for(const plugin of plugins)
-        {
-            const host_state = host_states[plugin["name"]];
-            if(host_state === undefined) continue;
-            plugin["before_restore"] && await plugin["before_restore"]();
-            plugin["after_restore"] && await plugin["after_restore"](host_state);
         }
         const dac = this.emulator.speaker_adapter?.dac;
         if(dac?.connect_cpu_worker)
@@ -304,7 +308,13 @@ export class CPUWorkerController
             const p = this.pending.get(m["id"]);
             if(!p) return;
             this.pending.delete(m["id"]);
-            if(m["error"]) p.reject(new Error(m["error"])); else p.resolve(m["value"]);
+            if(m["error"])
+            {
+                const error = new Error(m["error"]);
+                error.name = m["name"] || "Error";
+                p.reject(error);
+            }
+            else p.resolve(m["value"]);
             return;
         }
         if(m["type"] === "fatal") { this.fail(new Error(m["error"])); return; }
@@ -434,6 +444,27 @@ export class CPUWorkerController
         }
     }
 
+    async preflight_plugins_restore(host_states)
+    {
+        for(const plugin of this.emulator.device_plugins)
+        {
+            if(plugin["preflight_restore"]) await plugin["preflight_restore"](host_states[plugin["name"]]);
+        }
+    }
+
+    async restore_with_plugin_preflight(method, args, transfer = [])
+    {
+        const channel = new globalThis.MessageChannel();
+        const states = receive_plugin_preflight(channel.port1, value => this.preflight_plugins_restore(value));
+        try
+        {
+            await this.before_plugins_restore();
+            await this.rpc(method, [...args, channel.port2], [...transfer, channel.port2]);
+            await this.after_plugins_restore(states());
+        }
+        finally { channel.port1.close(); }
+    }
+
     cancel_plugins_restore()
     {
         for(const plugin of this.emulator.device_plugins)
@@ -452,7 +483,7 @@ export class CPUWorkerController
             {
                 if(kind === "save")
                 {
-                    const result = await this.rpc("save", [await this.prepare_plugins_save()]);
+                    const result = await this.rpc("save", [pack_plugin_states(await this.prepare_plugins_save())]);
                     ok = true;
                     return result;
                 }
@@ -466,12 +497,12 @@ export class CPUWorkerController
                     ok = true;
                     return;
                 }
-                await this.before_plugins_restore();
-                await this.after_plugins_restore(await this.rpc(kind, state ? [state] : []));
+                await this.restore_with_plugin_preflight(kind, [state]);
                 ok = true;
             }
             catch(error)
             {
+                if(error?.name === "GraphicsCheckpointPreflightError") ok = true;
                 if(kind !== "save") this.cancel_plugins_restore();
                 throw error;
             }
@@ -495,18 +526,17 @@ export class CPUWorkerController
             {
                 if(kind === "save")
                 {
-                    await this.rpc("save-stream", [await this.prepare_plugins_save(), channel.port2], [channel.port2]);
+                    await this.rpc("save-stream", [pack_plugin_states(await this.prepare_plugins_save()), channel.port2], [channel.port2]);
                 }
                 else
                 {
-                    await this.before_plugins_restore();
-                    await this.after_plugins_restore(
-                        await this.rpc("restore-stream", [server["size"], channel.port2], [channel.port2]));
+                    await this.restore_with_plugin_preflight("restore-stream", [server["size"], channel.port2], [channel.port2]);
                 }
                 success = true;
             }
             catch(error)
             {
+                if(error?.name === "GraphicsCheckpointPreflightError") success = true;
                 if(kind !== "save") this.cancel_plugins_restore();
                 throw error;
             }

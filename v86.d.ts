@@ -1434,6 +1434,8 @@ export interface VirtioDeviceHandle {
 export interface V86GraphicsProxyOptions {
     /** WebGPU could not start; the screen stays on its 2D canvas. */
     onError?: (error: Error) => void;
+    /** Keep a diagnostic graphics command journal outside VM snapshots. */
+    recordGraphicsJournal?: boolean;
     /** Compressed RAM cache budget (default 64 MiB); excess pages use IndexedDB. */
     graphicsJournalMemoryBytes?: number;
     /** Legacy alias for graphicsJournalMemoryBytes. No longer a total history limit. */
