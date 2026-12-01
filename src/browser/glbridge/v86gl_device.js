@@ -10,6 +10,7 @@
 // Channel messages, device -> host:
 //   batch      { id, generation, ownerToken?, frameId, flags, commandCount, descAddr,
 //                descLen, batchAddr, responseBase, submitCount, bytes }
+//   owner_count { count }                     live logical owners, including after queue reset
 //   released   { ownerToken }                 the process that mapped the arena
 //                                             let it go (it exited or was killed)
 // host -> device:
@@ -202,6 +203,7 @@
                 case "machine_reset":
                     releasePhysicalArenas();
                     logicalOwners.clear();
+                    channel.post({ type: "owner_count", count: 0 });
                     if (shadow) shadow.reset();
                     completeHeld(INVALID);
                     break;
@@ -302,13 +304,19 @@
                     arenaAddress = address64;
                     arenaBytes = length;
                 }
-                logicalOwners.add(ownerToken);
+                if (!logicalOwners.has(ownerToken)) {
+                    logicalOwners.add(ownerToken);
+                    channel.post({ type: "owner_count", count: logicalOwners.size });
+                }
                 return OK;
             }
             if (address || high) return INVALID;
             if (op === UNREGISTER_ARENA) {
                 if (length || flags) return INVALID;
-                if (logicalOwners.delete(ownerToken)) channel.post({ type: "released", ownerToken });
+                if (logicalOwners.delete(ownerToken)) {
+                    channel.post({ type: "owner_count", count: logicalOwners.size });
+                    channel.post({ type: "released", ownerToken });
+                }
                 if (ownerToken) {
                     const arena = ownerArenas.get(ownerToken);
                     if (arena) writeArenas.delete(arena.generation);
@@ -474,6 +482,7 @@
                 lastBytes = last;
                 submitCount = count;
                 forgetInflight();
+                channel.post({ type: "owner_count", count: logicalOwners.size });
             },
             // [magic, transport, arena address, arena bytes, frame id, bytes,
             //  submit count, 0, graphics checkpoint]

@@ -92,6 +92,7 @@
             this.d3d9OwnerSessionKey = null;
             this.d3d9SwapChainCanvases = new Map();
             this.d3d9SwapChainSurfaces = new Map();
+            this.transportOwnerCount = 0;
 
             this.journalBudget = this.options.graphicsJournalMemoryBytes ??
                 this.options.maxGraphicsJournalBytes ?? this.options.maxGLJournalBytes ?? DEFAULT_JOURNAL_MEMORY_BYTES;
@@ -313,11 +314,21 @@
                 const ownerToken = size ? u32(bytes, 8) : undefined;
                 if (!ownerToken && this.glExecutor) this.glExecutor.endOwnerSessions();
                 const executor = this.d3d9Executor;
-                if (!executor) return;
+                const journal = this.graphicsJournal;
+                const records = journal.count;
+                const retire = () => {
+                    if (executor) executor.endOwnerSessions(ownerToken);
+                    // A later accepted batch may already be in the journal even
+                    // though it hasn't reached the executor yet.
+                    if (!this.restoringState && !this.replayingState && journal === this.graphicsJournal &&
+                        records === journal.count && !this.hasLiveGraphics())
+                        return this.discardHistory();
+                };
+                if (!executor) return retire();
                 // submit() is asynchronous even with a ready local device.
                 // Queue retirement on the same chain so accepted batches can
                 // never recreate a session after its owner was released.
-                executor.work = Promise.resolve(executor.work).then(() => executor.endOwnerSessions(ownerToken));
+                executor.work = Promise.resolve(executor.work).then(retire);
                 return executor.work;
             }
             if (this.isEnvelope(bytes, CTRL_D3D9_BATCH))
@@ -408,10 +419,26 @@
         }
 
         async resetJournal() {
-            await this.graphicsJournal.destroy();
+            const retired = this.graphicsJournal;
             this.graphicsJournal = new GraphicsJournal({ budget: this.journalBudget });
             this.graphicsJournalBytes = 0;
             this.preparedCheckpoint = null;
+            await retired.destroy();
+        }
+
+        hasLiveGraphics() {
+            return this.transportOwnerCount > 0 || this.glSurface.visible || this.d3d9Surface.visible ||
+                this.d3d9SwapChainSurfaces.size > 0 || [this.glExecutor, this.d3d9Executor].some(executor =>
+                    executor && (executor.hasCheckpointState ? executor.hasCheckpointState() :
+                        this.graphicsJournal.count > 0 || this.legacyCheckpoint.byteLength > 0));
+        }
+
+        async discardHistory() {
+            this.legacyCheckpoint = new Uint8Array(0);
+            this.glJournal = [];
+            this.glJournalBytes = 0;
+            this.glJournalOverflow = false;
+            if (this.graphicsJournal.count) await this.resetJournal();
         }
 
         serializeCheckpoint() {
@@ -538,7 +565,13 @@
         // The checkpoint travels in the snapshot as the device's host state
         // (graphics_proxy.js prepare_save/after_restore)
         async prepareSaveState() {
-            await this.waitForIdle(true);
+            const emptyWithoutGPU = !!this.failed && !this.hasLiveGraphics();
+            await this.waitForIdle(!emptyWithoutGPU, emptyWithoutGPU);
+            if (!this.hasLiveGraphics()) {
+                await this.discardHistory();
+                this.preparedCheckpoint = new Uint8Array(0);
+                return { entries: 0, bytes: 0 };
+            }
             // Flushes can split an unfinished frame/query. Replay that boundary
             // too, including when this checkpoint later becomes a parent save.
             this.recordGraphicsBatch({ barrier: true }, new Uint8Array(0));
@@ -579,13 +612,28 @@
             // Validate before discarding live resources. Version 1 can restore
             // only the GL data that old writers saved; their D3D8 data belonged
             // to the retired D8WG renderer and is refused.
-            const parsed = checkpoint && checkpoint.byteLength ? this.parseCheckpoint(checkpoint) :
-                { version: 2, legacy: new Uint8Array(0), records: [] };
+            const parsed = checkpoint && checkpoint.byteLength ? this.parseCheckpoint(checkpoint) : null;
             await this.waitForIdle(false, true);
             this.replayingState = true;
             this.placeLayers();
             let complete = false;
             try {
+                if (!parsed) {
+                    // The desktop belongs to the base display adapter. Leave
+                    // its GPU and the shared compositor running.
+                    if (this.glExecutor?.hasCheckpointState?.()) this.glExecutor.endOwnerSessions();
+                    if (this.d3d9Executor?.resetForReplay) await this.d3d9Executor.resetForReplay();
+                    this.hideLayers(true);
+                    for (const key of this.d3d9SwapChainCanvases.keys()) this.removeD3D9SwapChain(key);
+                    this.d3d9SwapChainSurfaces.clear();
+                    this.d3d9OwnerSessionKey = null;
+                    this.glSurface = this.emptySurface();
+                    this.d3d9Surface = this.emptySurface();
+                    this.preparedCheckpoint = null;
+                    await this.discardHistory();
+                    complete = true;
+                    return;
+                }
                 if (this.resetForStateRestore) await this.resetForStateRestore();
                 else {
                     if (this.glExecutor) this.glExecutor.resetForReplay();

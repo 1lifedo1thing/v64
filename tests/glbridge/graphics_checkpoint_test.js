@@ -181,11 +181,16 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
         executor.sessionKey !== "0000000000000007";
     assert.ok(ended(r.direct9.executor), "the owner's D3D9 session ended");
     assert.equal(r.gl.contexts.size, 0, "the owner's GL contexts ended");
+    assert.equal(r.bridge.graphicsJournal.count, 0, "the last release discards history before saving");
     const releasedSnapshot = await r.save();
+    assert.equal(releasedSnapshot.byteLength, 0, "released desktop has no proxy payload");
     const s2 = await fixture();
+    assert.equal((await s2.save()).byteLength, 0, "cold desktop has no proxy payload");
+    s2.bridge.resetForStateRestore = () => assert.fail("empty restore must keep the shared GPU");
+    const coldBatches = s2.direct9.executor.stats.batches;
     await s2.restore(releasedSnapshot);
-    assert.ok(ended(s2.direct9.executor), "the release replays");
-    assert.equal(s2.gl.contexts.size, 0);
+    assert.equal(s2.direct9.executor.stats.batches, coldBatches, "cold desktop restore replays zero batches");
+    assert.equal(s2.writes(), 0, "cold desktop restore writes no proxy replies");
 
     // Two arenas may carry identical guest session/device/resource handles.
     // Retire A immediately, before its asynchronous submit has executed, and
@@ -211,6 +216,7 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
     ], { sessionLow: 7 })), 0, 33);
     assert.equal(scoped.direct9.executor.getStats().resourcesLive, 1);
     assert.equal(scoped.direct9.executor.stats.batchesFailed, 0);
+    scoped.bridge.hideLayers(true);
     const scopedSaved = await scoped.save(), cold = await fixture();
     await cold.restore(scopedSaved);
     assert.equal(cold.direct9.executor.getStats().resourcesLive, 1, "owner namespaces and scoped retirement replay");
@@ -220,6 +226,29 @@ const timeout = setTimeout(() => { throw new Error("checkpoint test timed out");
     assert.equal(cold.direct9.executor.getStats().resourcesLive, 1, "legacy retirement preserves owner 22");
     await cold.send(global.V86GLNetworkBridge.ownerReleasedRecord());
     assert.equal(cold.direct9.executor.getStats().resourcesLive, 0, "old unscoped retirement remains an all-owner barrier");
+
+    scoped.bridge.resetForStateRestore = () => assert.fail("empty restore must keep the shared GPU");
+    const hotBatches = scoped.direct9.executor.stats.batches;
+    const hotWrites = scoped.writes();
+    await scoped.restore(releasedSnapshot);
+    assert.equal(scoped.direct9.executor.stats.batches, hotBatches);
+    assert.equal(scoped.direct9.executor.getStats().devicesLive, 0);
+    assert.equal(scoped.writes(), hotWrites);
+    assert.equal(scoped.gl.drawables.size, 0);
+    assert.equal(scoped.bridge.activeOwner, null);
+    assert.equal(scoped.bridge.graphicsJournal.count, 0);
+    // Repeated exits discard the old journal even if saving immediately after
+    // the release was queued. The next submit still creates a working device.
+    for (let i = 0; i < 10; ++i) {
+        scoped.bridge.transportOwnerCount = 1;
+        await scoped.send(ownerBatch(192), 0, 22);
+        assert.equal(scoped.direct9.executor.getStats().devicesLive, 1);
+        scoped.bridge.transportOwnerCount = 0;
+        const release = scoped.send(global.V86GLNetworkBridge.ownerReleasedRecord(22));
+        assert.equal((await scoped.save()).byteLength, 0);
+        await release;
+        assert.equal(scoped.bridge.graphicsJournal.count, 0);
+    }
 
     console.log("graphics_checkpoint_test: owner release, GL, D3D9 and DDraw, hot/cold restore, query continuation, DMA isolation and large batches passed");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => clearTimeout(timeout));

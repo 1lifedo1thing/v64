@@ -1636,6 +1636,10 @@ fn d9_ps_main() -> @location(0) vec4<f32> {
 
         idle() { return this.work; }
 
+        hasCheckpointState() {
+            return this.sessionStates.size > 0 || this.sessionKey !== null || this.pendingReadbacks.size > 0;
+        }
+
         async checkpointIdle() {
             await this.work;
             while (this.pendingReadbacks.size)

@@ -23,10 +23,12 @@ function localChannel() {
     let expectedCommandBytes = 4;
     let batches = 0;
     let releases = 0;
+    let ownerCount = 0;
     let disappearDuringSubmit = false;
     channel.host.listen(message => {
         // the arena's owner let it go: its sessions end (review S1-10)
         if (message.type === "released") { ++releases; return; }
+        if (message.type === "owner_count") { ownerCount = message.count; return; }
         assert.equal(message.type, "batch");
         batches++;
         lastEvent = message;
@@ -100,6 +102,7 @@ function localChannel() {
         assert.equal(request(1, arena, 16 * 1024 * 1024, 0, 1), 1, "64-bit address without RAM rejected");
         assert.equal(request(1, 0x2000000, 16 * 1024 * 1024), 1, "out-of-RAM arena rejected");
         assert.equal(request(1, arena, 16 * 1024 * 1024), 0);
+        assert.equal(ownerCount, 1);
         assert.equal(request(1, arena, 16 * 1024 * 1024), 1, "registration cannot replace live arena");
         [0x324c4756, 1, 0, 42, 1, 4, 0, 0].forEach((v, i) => mem.setUint32(arena + i * 4, v, true));
         mem.setUint16(arena + 32, 0xfff1, true); mem.setUint16(arena + 34, 0, true);
@@ -125,6 +128,7 @@ function localChannel() {
         const releasesBefore = releases;
         assert.equal(request(3), 0);
         assert.equal(releases, releasesBefore + 1, "unregistering tells the renderer the owner is gone");
+        assert.equal(ownerCount, 0);
         assert.equal(request(3), 0);
         assert.equal(releases, releasesBefore + 1, "once: no arena, no owner");
         write(beforeUnregister, 0x100, new Uint8Array([9]));
@@ -142,6 +146,7 @@ function localChannel() {
         assert.equal(mem.getUint8(arena + 0x100), 7);
         device.set_state(saved);
         assert.equal(arenaBytes(), 16 * 1024 * 1024);
+        assert.equal(ownerCount, 1);
         assert.equal(io.port_read8(common + 20), 15, "transport restored with the device");
         assert.throws(() => descriptor.set_state([1, 0, 32, 1, 0, 0, 0, 0]), /Unsupported/);
         // state[92] from before virtio_devices: [magic, transport, arena, bytes, frame, last, submits, 0, checkpoint]

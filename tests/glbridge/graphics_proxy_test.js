@@ -114,6 +114,9 @@ const placed = layer => [layer.x, layer.y, layer.width, layer.height, layer.visi
     assert.equal(g.errors.length, 1);
     assert.ok(failed.failed);
     assert.equal(failed.makeScreenshot(), null, "no composed screenshot without WebGPU");
+    assert.deepEqual(await failed.prepareSaveState(), { entries: 0, bytes: 0 });
+    await failed.restoreCheckpoint(null);
+    assert.equal(g.hosts.length, 1, "empty restore keeps the working fallback display");
     await failed.destroy();
 
     // The plugin: its device on one end of a channel, the renderer on the other

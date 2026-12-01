@@ -390,6 +390,7 @@
                 channel.listen(message => {
                     if (message.type === "batch") onBatch(message);
                     else if (message.type === "released") onReleased(message);
+                    else if (message.type === "owner_count") bridge.transportOwnerCount = message.count;
                 });
                 channel.post({ type: "initializing", value: true });
                 return Promise.all([bridge.ready.then(sendCapabilities), sendGlslang()])
@@ -411,7 +412,8 @@
             async prepare_save() {
                 await plugin.idle();
                 await bridge.prepareSaveState();
-                return bridge.serializeCheckpoint();
+                const checkpoint = bridge.serializeCheckpoint();
+                return checkpoint.byteLength ? checkpoint : undefined;
             },
             release_save() {
                 bridge.releaseCheckpoint();
