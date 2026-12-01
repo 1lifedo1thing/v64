@@ -110,8 +110,10 @@ async function inspect_stream(prefix, read, position, finish)
     const metadata = header.readUInt32LE(12);
     const manifest = await read(metadata, true);
     if(crc32(manifest) !== header.readUInt32LE(28)) throw new Error("Invalid manifest checksum");
-    const { state, buffers, extended_pages } = JSON.parse(manifest);
+    const { state, buffers, extended_pages, disks = [] } = JSON.parse(manifest);
     const layout = describe(state, buffers, header.readUInt32LE(24));
+    const diskExtents = Object.fromEntries(disks.map(([name, , kind, capacity, blockSize, , extents]) =>
+        [name, { kind, capacity, blockSize, extents, indexBytes: 0, encodedIndexBytes: 0, logicalData: 0, encodedData: 0, zeroBytes: 0 }]));
     const byId = new Map();
     let ram = 0, extendedRam = 0, displayBitmaps = 0, payloadBytes = 0, records = 0, proxyFormat = null;
     let digest = crc32(header);
@@ -128,7 +130,7 @@ async function inspect_stream(prefix, read, position, finish)
         }
         const id = info.readUInt32LE(4);
         const raw = info.readUInt32LE(16), encoded = info.readUInt32LE(20), codec = info.readUInt32LE(24);
-        if(kind < 1 || kind > 4 || raw > 1024 * 1024 - 32 || !encoded || encoded > raw || codec > 1)
+        if(kind < 1 || kind > 6 || raw > 1024 * 1024 - 32 || !encoded || encoded > raw || codec > 1)
             throw new Error("Invalid snapshot record");
         records++;
         payloadBytes += encoded;
@@ -137,17 +139,38 @@ async function inspect_stream(prefix, read, position, finish)
         if(kind === 2) ram += encoded;
         if(kind === 3) extendedRam += encoded;
         if(kind === 4) displayBitmaps += encoded;
+        const disk = kind >= 5 ? diskExtents[disks[id]?.[0]] : null;
+        if(kind >= 5 && !disk) throw new Error("Unknown disk extent id");
+        if(kind === 5) { disk.indexBytes += raw; disk.encodedIndexBytes += encoded; }
+        if(kind === 6) { disk.logicalData += raw; disk.encodedData += encoded; }
         const peek = kind === 1 && id === layout.proxyId && info.readBigUInt64LE(8) === 0n && raw >= 8;
-        const payload = await read(encoded, peek);
+        const payload = await read(encoded, peek || kind === 5);
         if(peek) proxyFormat = proxy_format(codec ? zstdDecompressSync(payload, { maxOutputLength: raw }) : payload);
+        if(kind === 5 && info.readBigUInt64LE(8) !== 0n)
+        {
+            const index = codec ? zstdDecompressSync(payload, { maxOutputLength: raw }) : payload;
+            if(index.length !== raw || raw % 24) throw new Error("Invalid disk extent index");
+            for(let at = 0; at < raw; at += 24)
+            {
+                if(index.readUInt32LE(at + 16) === 1)
+                    disk.zeroBytes += Number(index.readBigUInt64LE(at + 8)) * disk.blockSize;
+            }
+        }
     }
     await finish();
     const size_of = indexes => indexes.reduce((sum, id) => sum + (byId.get(id) ?? 0), 0);
-    return { version: 11, total: position(), metadata, ...layout.report, proxy: layout.proxy, proxyFormat,
+    const ide = { hdc: "cdrom", hdd: "secondary_slave" };
+    const ide_bytes = encoded => Object.fromEntries(Object.entries(layout.media).map(([name, ids]) => {
+        const disk = diskExtents[ide[name] || name];
+        return [name, disk ? (encoded ? disk.encodedData + disk.encodedIndexBytes : disk.logicalData + disk.zeroBytes) :
+            (encoded ? size_of(ids) : layout.report.ideMedia[name])];
+    }));
+    return { version: 11, total: position(), metadata, ...layout.report, ideMedia: ide_bytes(false), diskExtents,
+        proxy: layout.proxy, proxyFormat,
         extendedRam: (extended_pages || 0) * 4096, records, framing: position() - metadata - payloadBytes,
         encoded: { ram, extendedRam, displayBuffers: size_of(layout.displayIds), displayBitmaps,
             vram: byId.get(layout.vramId) ?? 0, proxy: byId.get(layout.proxyId) ?? 0,
-            ideMedia: Object.fromEntries(Object.entries(layout.media).map(([name, indexes]) => [name, size_of(indexes)])) } };
+            ideMedia: ide_bytes(true) } };
 }
 
 if(process.argv.length < 3)

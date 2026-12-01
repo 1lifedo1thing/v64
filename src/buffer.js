@@ -164,6 +164,17 @@ SyncBuffer.prototype.set_state = function(state)
     this.buffer = state[1].slice().buffer;
 };
 
+SyncBuffer.prototype.disk_snapshot = function()
+{
+    return { kind: "full", block_size: 1, bytes: new Uint8Array(this.buffer) };
+};
+
+SyncBuffer.prototype.install_disk_snapshot = function(bytes)
+{
+    this.buffer = bytes.buffer;
+    this.byteLength = bytes.length;
+};
+
 /**
  * Asynchronous access to ArrayBuffer, loading blocks lazily as needed,
  * using the `Range: bytes=...` header
@@ -497,6 +508,20 @@ AsyncXHRBuffer.prototype.get_state = function()
     return state;
 };
 
+/** @this {AsyncXHRBuffer|AsyncXHRPartfileBuffer|AsyncFileBuffer} */
+AsyncXHRBuffer.prototype.disk_snapshot = function()
+{
+    return { kind: "raw", block_size: BLOCK_SIZE, blocks: this.written_blocks, get_block: this.cached_block.bind(this) };
+};
+
+/** @this {AsyncXHRBuffer|AsyncXHRPartfileBuffer|AsyncFileBuffer} */
+AsyncXHRBuffer.prototype.install_disk_snapshot = function(overlay)
+{
+    this.block_cache.clear();
+    this.written_blocks = overlay.blocks;
+    this.write_chunks = overlay.chunks;
+};
+
 /**
  * @this {AsyncXHRBuffer|AsyncXHRPartfileBuffer|AsyncFileBuffer}
  */
@@ -749,6 +774,8 @@ AsyncXHRPartfileBuffer.prototype.handle_read = AsyncXHRBuffer.prototype.handle_r
 //AsyncXHRPartfileBuffer.prototype.get_block_cache = AsyncXHRBuffer.prototype.get_block_cache;
 AsyncXHRPartfileBuffer.prototype.get_state = AsyncXHRBuffer.prototype.get_state;
 AsyncXHRPartfileBuffer.prototype.set_state = AsyncXHRBuffer.prototype.set_state;
+AsyncXHRPartfileBuffer.prototype.disk_snapshot = AsyncXHRBuffer.prototype.disk_snapshot;
+AsyncXHRPartfileBuffer.prototype.install_disk_snapshot = AsyncXHRBuffer.prototype.install_disk_snapshot;
 
 /**
  * Synchronous access to File, loading blocks from the input type=file
@@ -822,6 +849,8 @@ SyncFileBuffer.prototype.set = SyncBuffer.prototype.set;
 SyncFileBuffer.prototype.get_buffer = SyncBuffer.prototype.get_buffer;
 SyncFileBuffer.prototype.get_state = SyncBuffer.prototype.get_state;
 SyncFileBuffer.prototype.set_state = SyncBuffer.prototype.set_state;
+SyncFileBuffer.prototype.disk_snapshot = SyncBuffer.prototype.disk_snapshot;
+SyncFileBuffer.prototype.install_disk_snapshot = SyncBuffer.prototype.install_disk_snapshot;
 
 /**
  * Asynchronous access to File, loading blocks from the input type=file
@@ -912,6 +941,8 @@ AsyncFileBuffer.prototype.write_block = AsyncXHRBuffer.prototype.write_block;
 AsyncFileBuffer.prototype.handle_read = AsyncXHRBuffer.prototype.handle_read;
 AsyncFileBuffer.prototype.get_state = AsyncXHRBuffer.prototype.get_state;
 AsyncFileBuffer.prototype.set_state = AsyncXHRBuffer.prototype.set_state;
+AsyncFileBuffer.prototype.disk_snapshot = AsyncXHRBuffer.prototype.disk_snapshot;
+AsyncFileBuffer.prototype.install_disk_snapshot = AsyncXHRBuffer.prototype.install_disk_snapshot;
 
 AsyncFileBuffer.prototype.get_buffer = function(fn)
 {

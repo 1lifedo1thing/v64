@@ -3,10 +3,8 @@
 // The blocks written to the lazily loaded disks (AsyncFileBuffer and
 // AsyncXHRBuffer in src/buffer.js; docs/sata.md): reads see them over the
 // source, they are kept in chunks of 65536 blocks (16 MiB), and a snapshot
-// holds their numbers and those chunks, so the manifest of a V7 snapshot stays
-// small however much was written (with 1.5 GB written, it listed millions of
-// 256-byte buffers: "Invalid V7 snapshot: manifest too large"). Snapshots of
-// the format before still restore. DISK_WRITE_MB=1536 writes as much as
+// writes compressed extents with a binary index. Snapshots of the old block
+// list formats still restore. DISK_WRITE_MB=1536 writes as much as
 // Windows 8.1 did installing VMware Tools (the default writes 40 MB).
 
 import assert from "node:assert/strict";
@@ -211,7 +209,8 @@ await test("get_as_file: the file with the blocks written, a part for each run o
 // written, in 64 KiB runs, every other one
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "v86-disk-write-cache-"));
 const image = path.join(directory, "disk.img");
-const IMAGE_SIZE = Math.max(64, WRITE_MB * 2) * 1024 * 1024;
+const CONTIGUOUS = process.env.DISK_WRITE_CONTIGUOUS === "1";
+const IMAGE_SIZE = Math.max(64, WRITE_MB * (CONTIGUOUS ? 1 : 2)) * 1024 * 1024;
 fs.writeFileSync(image, "");
 fs.truncateSync(image, IMAGE_SIZE);
 const RUN_BLOCKS = 256, RUNS = WRITE_MB * 16;
@@ -245,8 +244,9 @@ async function check_disk(disk, label)
 {
     for(let run = 0; run < RUNS; run++)
     {
-        const offset = run * 2 * RUN_BLOCKS * BLOCK;
-        const data = await read_async(disk, offset, 2 * RUN_BLOCKS * BLOCK);
+        const span = (CONTIGUOUS ? 1 : 2) * RUN_BLOCKS * BLOCK;
+        const offset = run * span;
+        const data = await read_async(disk, offset, span);
         if(!Buffer.from(data.subarray(0, RUN_BLOCKS * BLOCK)).equals(Buffer.from(run_data(run))) ||
             data.subarray(RUN_BLOCKS * BLOCK).some(byte => byte !== 0))
         {
@@ -257,16 +257,20 @@ async function check_disk(disk, label)
 
 const first = await machine();
 let t = performance.now();
-for(let run = 0; run < RUNS; run++) first.disk.set(run * 2 * RUN_BLOCKS * BLOCK, run_data(run), () => {});
+for(let run = 0; run < RUNS; run++) first.disk.set(run * (CONTIGUOUS ? 1 : 2) * RUN_BLOCKS * BLOCK, run_data(run), () => {});
 console.log(`  ${WRITE_MB} MB written in ${Math.round(performance.now() - t)} ms: ` +
     `${first.disk.written_blocks.size} blocks, ${first.disk.write_chunks.length} chunks`);
 
-await test("V7: the manifest stays small, and the disk is as written after a restore", async () => {
-    const snapshot = path.join(directory, "state.v7");
+await test("v11: extents compress, stay bounded and restore each disk block", async () => {
+    const snapshot = path.join(directory, "state.v11");
     const out = fs.openSync(snapshot, "w");
     let size = 0;
     t = performance.now();
-    await first.emulator.save_state_stream(bytes => { fs.writeSync(out, bytes); size += bytes.length; });
+    await first.emulator.save_state_stream(bytes => {
+        assert.ok(bytes.length <= 1024 * 1024);
+        fs.writeSync(out, bytes);
+        size += bytes.length;
+    });
     fs.closeSync(out);
     const save_ms = Math.round(performance.now() - t);
     const header = new DataView(new ArrayBuffer(32));
@@ -274,9 +278,19 @@ await test("V7: the manifest stays small, and the disk is as written after a res
     fs.readSync(fd, new Uint8Array(header.buffer), 0, 32, 0);
     const manifest = header.getUint32(12, true), buffers = header.getUint32(16, true);
     console.log(`  saved ${Math.round(size / 1048576)} MB in ${save_ms} ms: manifest ${manifest} bytes, ${buffers} buffers`);
-    assert.ok(size > WRITE_MB * 1024 * 1024);
+    assert.ok(size < WRITE_MB * 1024 * 1024 / 2);
     assert.ok(manifest < 256 * 1024, "manifest: " + manifest + " bytes");
     assert.ok(buffers < 1000, buffers + " buffers");
+    const json = Buffer.alloc(manifest);
+    fs.readSync(fd, json, 0, manifest, 32);
+    assert.equal(JSON.parse(json).disks[0][6], CONTIGUOUS ? 1 : RUNS);
+    if(CONTIGUOUS)
+    {
+        const index = Buffer.alloc(32 + 8 + 32);
+        fs.readSync(fd, index, 0, index.length, 32 + manifest);
+        assert.equal(index.readUInt32LE(40), 5);
+        assert.equal(index.readUInt32LE(56), 24, "one fixed-size entry for the contiguous extent");
+    }
 
     const second = await machine();
     t = performance.now();
@@ -287,13 +301,13 @@ await test("V7: the manifest stays small, and the disk is as written after a res
     } });
     fs.closeSync(fd);
     console.log(`  restored in ${Math.round(performance.now() - t)} ms`);
-    assert.equal(second.disk.written_blocks.size, RUNS * RUN_BLOCKS);
+    assert.equal(second.disk.written_blocks.size, RUNS * RUN_BLOCKS - 1, "the first block equals the base image");
     await check_disk(second.disk, "restored");
     second.emulator.destroy();
     fs.rmSync(snapshot);
 });
 
-await test("V6 (save_state): the same disk after a restore", async () => {
+await test("v11 (save_state): the same disk after a restore", async () => {
     if(WRITE_MB > 1024) return;
     const snapshot = await first.emulator.save_state();
     const second = await machine();

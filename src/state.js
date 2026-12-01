@@ -4,6 +4,8 @@ import { dbg_assert } from "./log.js";
 import { CPU } from "./cpu.js";
 import { check_no_disk_holds } from "./block_backend.js";
 import { STATE_MAGIC, is_state_stream } from "./state_format.js";
+import { DISK_EXTENT_STATE, disk_buffers } from "./disk_writeback.js";
+import { capture_disk_snapshot, disk_snapshot_records, read_snapshot_disks } from "./disk_snapshot.js";
 
 // Version 8 (and the stream's 9): the NE2000 and the SB16 are plugins
 // (docs/plan/modern-pc-devices-plan.md M1), their slots tagged. Versions 6 and 7,
@@ -40,7 +42,7 @@ const CONSTRUCTOR_TABLE = {
     "Float64Array": Float64Array,
 };
 
-function save_object(obj, saved_buffers)
+function save_object(obj, saved_buffers, save_disk)
 {
     if(typeof obj !== "object" || obj === null)
     {
@@ -50,7 +52,7 @@ function save_object(obj, saved_buffers)
 
     if(Array.isArray(obj))
     {
-        return obj.map(x => save_object(x, saved_buffers));
+        return obj.map(x => save_object(x, saved_buffers, save_disk));
     }
 
     if(obj instanceof Map)
@@ -58,8 +60,8 @@ function save_object(obj, saved_buffers)
         return {
             "__state_type__": "Map",
             "args": Array.from(obj.entries()).map(([k, v]) => [
-                save_object(k, saved_buffers),
-                save_object(v, saved_buffers),
+                save_object(k, saved_buffers, save_disk),
+                save_object(v, saved_buffers, save_disk),
             ]),
         };
     }
@@ -90,6 +92,8 @@ function save_object(obj, saved_buffers)
         console.log("Object without get_state: ", obj);
     }
 
+    const disk = save_disk(obj);
+    if(disk) return disk;
     var state = obj.get_state();
     var result = [];
 
@@ -99,13 +103,13 @@ function save_object(obj, saved_buffers)
 
         dbg_assert(typeof value !== "function");
 
-        result[i] = save_object(value, saved_buffers);
+        result[i] = save_object(value, saved_buffers, save_disk);
     }
 
     return result;
 }
 
-function restore_buffers(obj, buffers)
+function restore_buffers(obj, buffers, disks = [])
 {
     if(typeof obj !== "object" || obj === null)
     {
@@ -115,9 +119,10 @@ function restore_buffers(obj, buffers)
 
     if(Array.isArray(obj))
     {
+        if(obj[0] === DISK_EXTENT_STATE) return disks[obj[1]];
         for(let i = 0; i < obj.length; i++)
         {
-            obj[i] = restore_buffers(obj[i], buffers);
+            obj[i] = restore_buffers(obj[i], buffers, disks);
         }
 
         return obj;
@@ -130,7 +135,7 @@ function restore_buffers(obj, buffers)
     dbg_assert(constructor, "Unkown type: " + type);
 
     if(obj["args"] !== undefined) {
-        return new constructor(restore_buffers(obj["args"], buffers));
+        return new constructor(restore_buffers(obj["args"], buffers, disks));
     }
 
     const buffer = buffers[obj["buffer_id"]];
@@ -138,11 +143,11 @@ function restore_buffers(obj, buffers)
 }
 
 /** @param {CPU} cpu */
-export function save_state(cpu)
+export async function save_state(cpu)
 {
     const chunks = [];
     let size = 0;
-    for(const chunk of create_state_stream(cpu))
+    for await(const chunk of create_state_stream(cpu))
     {
         size += chunk.byteLength;
         if(size > STATE_MAX_SINGLE_BUFFER)
@@ -442,7 +447,7 @@ function* packed_chunks(bitmap, packed, read_page)
 
 // A generator supplies the same records to the stream and single-buffer
 // APIs. An awaited sink (including the CPU Worker) owns only one record at a time.
-function* create_state_stream(cpu)
+async function* create_state_stream(cpu)
 {
     check_no_disk_holds(cpu);
     const codec = snapshot_codec(cpu, true);
@@ -458,8 +463,16 @@ function* create_state_stream(cpu)
         state[77] = null;
         state[78] = ram.bitmap;
         state[99] = high ? high.bitmap : null;
-        const buffers = [];
-        const tree = save_object(state, buffers);
+        const buffers = [], disks = [], ids = new Map();
+        const names = new Map(disk_buffers(cpu).map(([name, buffer]) => [buffer, name]));
+        const tree = save_object(state, buffers, buffer => {
+            if(!names.has(buffer) || !buffer.disk_snapshot || buffer.writeback) return null;
+            if(!ids.has(buffer)) ids.set(buffer, disks.push([names.get(buffer), buffer]) - 1);
+            return [DISK_EXTENT_STATE, ids.get(buffer)];
+        });
+        const payload_limit = STATE_STREAM_CHUNK_SIZE - STREAM_RECORD_SIZE;
+        const snapshots = [];
+        for(const [name, buffer] of disks) snapshots.push(await capture_disk_snapshot(name, buffer, payload_limit));
         const display = display_buffers(tree);
         const sparse = new Map();
         for(const id of display)
@@ -472,6 +485,7 @@ function* create_state_stream(cpu)
             "buffers": buffers.map(buffer => buffer.length),
             "extended_pages": high ? high.packed / PAGE_SIZE : 0,
             "sparse_buffers": Array.from(sparse, ([id, pages]) => [id, pages.packed]),
+            "disks": snapshots.length ? snapshots.map(snapshot => snapshot.entry) : undefined,
         }));
         if(manifest.length > STREAM_INFO_LIMIT || buffers.length > 65536) stream_error("manifest too large");
         const header = new Uint8Array(STREAM_HEADER_SIZE);
@@ -490,7 +504,9 @@ function* create_state_stream(cpu)
             digest = stream_crc(bytes.subarray(0, STREAM_RECORD_SIZE), digest);
             return bytes;
         };
-        const payload_limit = STATE_STREAM_CHUNK_SIZE - STREAM_RECORD_SIZE;
+        for(const [id, snapshot] of snapshots.entries())
+            for(const [kind, offset, bytes] of disk_snapshot_records(snapshot, payload_limit))
+                yield record(kind, id, offset, bytes, true);
         for(const [id, pages] of sparse)
             for(let offset = 0; offset < pages.bitmap.length; offset += payload_limit)
                 yield record(RECORD_BITMAP, id, offset, pages.bitmap.subarray(offset, offset + payload_limit), true);
@@ -543,7 +559,7 @@ function* create_state_stream(cpu)
 export async function save_state_stream(cpu, write)
 {
     if(typeof write !== "function") throw new TypeError("Snapshot writer must be a function");
-    for(const chunk of create_state_stream(cpu)) await write(chunk);
+    for await(const chunk of create_state_stream(cpu)) await write(chunk);
 }
 
 export function state_stream_source(source)
@@ -566,19 +582,26 @@ async function stream_read(source, offset, length)
     return bytes;
 }
 
-function validate_stream_tree(obj, buffers, depth = 0)
+function validate_stream_tree(obj, buffers, disks, disk_refs, depth = 0)
 {
     if(depth > 256) stream_error("state nesting");
     if(obj === null || typeof obj !== "object") return;
     if(Array.isArray(obj))
     {
-        for(const child of obj) validate_stream_tree(child, buffers, depth + 1);
+        if(obj[0] === DISK_EXTENT_STATE)
+        {
+            const id = obj[1];
+            if(obj.length !== 2 || !Number.isInteger(id) || id < 0 || id >= disks) stream_error("disk extent reference");
+            disk_refs.add(id);
+            return;
+        }
+        for(const child of obj) validate_stream_tree(child, buffers, disks, disk_refs, depth + 1);
         return;
     }
     const type = obj["__state_type__"];
     if(type === "Map" && Array.isArray(obj["args"]))
     {
-        validate_stream_tree(obj["args"], buffers, depth + 1);
+        validate_stream_tree(obj["args"], buffers, disks, disk_refs, depth + 1);
         return;
     }
     const constructor = CONSTRUCTOR_TABLE[type], id = obj["buffer_id"];
@@ -739,11 +762,16 @@ export async function restore_state_stream(cpu, input)
         total += extended_size + Math.ceil(extended_size / STREAM_RAM_CHUNK) * LEGACY_RECORD_SIZE;
         if(total !== source["size"]) stream_error("total length");
     }
-    validate_stream_tree(info["state"], lengths);
+    const directory = modern && info["disks"] !== undefined ? info["disks"] : [];
+    if(!Array.isArray(directory) || directory.length > 65536) stream_error("disk extent directory");
+    const disk_refs = new Set();
+    validate_stream_tree(info["state"], lengths, directory.length, disk_refs);
+    if(disk_refs.size !== directory.length) stream_error("unreferenced disk extent entry");
     const codec = modern ? snapshot_codec(cpu, false) : null;
     try
     {
         const reader = stream_reader(source, start, header, modern, codec);
+        const disks = directory.length ? await read_snapshot_disks(directory, new Map(disk_buffers(cpu)), reader, limit) : [];
         const sparse = new Map();
         const display = modern ? display_buffers(info["state"]) : new Set();
         if(modern)
@@ -778,7 +806,7 @@ export async function restore_state_stream(cpu, input)
                 await read_buffer_records(reader, RECORD_BUFFER, id, buffer, limit);
             buffers.push(buffer.buffer);
         }
-        const state = restore_buffers(info["state"], buffers);
+        const state = restore_buffers(info["state"], buffers, disks);
         if(state[0] !== memory_size || state[77] !== null) stream_error("RAM layout");
         const bitmap = state[78];
         validate_bitmap(bitmap, memory_size / PAGE_SIZE, packed_size, "RAM");

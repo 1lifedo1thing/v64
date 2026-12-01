@@ -176,7 +176,7 @@ CARGO_FLAGS_PARALLEL=$(CARGO_FLAGS) -C target-feature=+atomics \
 CORE_FILES=cjs.js const.js io.js machine_clock.js machine_options.js main.js lib.js buffer.js ide.js pci.js floppy.js \
 	   dma.js pit.js display.js device_plugin.js graphics_adapter.js ps2.js rtc.js uart.js parallel.js vmware.js \
 	   acpi.js acpi_tables.js smbios.js pflash.js tpm/store.js platform.js q35.js ahci.js pcie_root_port.js hpet.js smbus.js ich9_tco.js state_layout.js cpu_features.js jit_switches.js iso9660.js \
-	   state.js state_format.js state_io.js block_backend.js disk_options.js disk_writeback.js disk_service.js opfs_disk.js mac_address.js virtio.js virtio_console.js virtio_net.js virtio_balloon.js \
+	   state.js state_format.js state_io.js block_backend.js disk_options.js disk_snapshot.js disk_writeback.js disk_service.js opfs_disk.js mac_address.js virtio.js virtio_console.js virtio_net.js virtio_balloon.js \
 	   virtio_mmio.js virtio_blk.js virtio_rng.js virtio_input.js virtio_vsock.js virtio_snd.js \
 	   virtio_devices.js \
 	   bus.js log.js cpu.js \
@@ -864,6 +864,7 @@ devices-test: build/v86-debug.wasm
 	./tests/devices/ide_disk_image.js
 	./tests/devices/disk_error.mjs
 	./tests/devices/disk_writeback.mjs
+	node tests/devices/disk_snapshot_extents.mjs
 	./tests/devices/disk_sector_size.js
 
 rust-test: $(RUST_FILES)
