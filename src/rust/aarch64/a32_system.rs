@@ -28,7 +28,7 @@ const SCTLR_EE: u32 = 1 << 25;
 const SCTLR_TE: u32 = 1 << 30;
 /// SCTLR at reset (QEMU's cortex-a15)
 pub const SCTLR_RESET_A32: u64 = 0x00C5_0078;
-const SCTLR_RESET_ARM1136: u64 = 0x0005_0078;
+const SCTLR_RESET_ARMV6: u64 = 0x0005_0078;
 
 /// The modes this CPU has (no Monitor, no Hyp)
 #[inline(always)]
@@ -363,7 +363,7 @@ const FPEXC_EN: u32 = 1 << 30;
 #[inline(always)]
 pub fn fp_enabled() -> bool { (unsafe { *a32_fpexc }) & FPEXC_EN != 0 }
 
-/// Privileged VMRS and VMSR. The ARM1136's VFPv2 exception instruction
+/// Privileged VMRS and VMSR. The ARMv6 models' VFPv2 exception instruction
 /// registers (9, 10) require FPEXC.EN; the ID and control registers do not.
 pub fn vfp_system(register: u32, rt: u32, to_core: bool) -> Result<Flow, Exception> {
     let fpen = unsafe { *cpacr_el1 } >> 20 & 3;
@@ -372,10 +372,11 @@ pub fn vfp_system(register: u32, rt: u32, to_core: bool) -> Result<Flow, Excepti
     }
     let id = |row: usize| crate::aarch64::sysregs::AARCH32_ID[2][row] as u32;
     let value = match register {
+        0 if cpu::arm1176() => 0x4101_20B5,
         0 if cpu::arm1136() => 0x4101_20B4,
-        6 if cpu::arm1136() => 0,
-        7 if cpu::arm1136() => 0x1111_1111,
-        5 if cpu::arm1136() => return Err(Exception::Undefined),
+        6 if cpu::armv6() => 0,
+        7 if cpu::armv6() => 0x1111_1111,
+        5 if cpu::armv6() => return Err(Exception::Undefined),
         0 if cpu::cortex_a8() => 0x4103_30C0,
         5 if cpu::cortex_a8() => 0,
         6 if cpu::cortex_a8() => 0x0001_1111,
@@ -389,8 +390,8 @@ pub fn vfp_system(register: u32, rt: u32, to_core: bool) -> Result<Flow, Excepti
         6 => id(1),
         7 => id(0),
         8 => unsafe { *a32_fpexc },
-        9 if cpu::arm1136() && fp_enabled() => unsafe { *a32_fpinst },
-        10 if cpu::arm1136() && fp_enabled() => unsafe { *a32_fpinst2 },
+        9 if cpu::armv6() && fp_enabled() => unsafe { *a32_fpinst },
+        10 if cpu::armv6() && fp_enabled() => unsafe { *a32_fpinst2 },
         _ => return Err(Exception::Undefined),
     };
     if to_core {
@@ -550,11 +551,11 @@ pub fn reset(entry: u64, context: u64) {
             MODE_SVC | PSTATE_A | PSTATE_I | PSTATE_F | if entry & 1 != 0 { PSTATE_T } else { 0 };
         *pc = entry & !1;
         *x = context as u32 as u64;
-        if cpu::arm1136_r2() {
+        if cpu::arm1136_r2() || cpu::arm1176() {
             set_nzcv(NZCV_Z);
         }
-        *sctlr_el1 = if cpu::arm1136() {
-            SCTLR_RESET_ARM1136
+        *sctlr_el1 = if cpu::armv6() {
+            SCTLR_RESET_ARMV6
         }
         else if cpu::cortex_a9() {
             0x00C5_0078
@@ -574,8 +575,11 @@ pub fn reset(entry: u64, context: u64) {
         if cpu::cortex_a8() {
             *actlr_el1 = 2;
         }
-        if cpu::arm1136() {
+        if cpu::armv6() {
             *actlr_el1 = 7;
+        }
+        if cpu::arm1176() {
+            *cpacr_el1 = 0xC000_0000;
         }
         *a32_ttbcr = 0;
         *a32_dacr = 0;
@@ -637,6 +641,13 @@ const ARM1136_ID: [[u32; 8]; 2] = [
     ],
 ];
 
+// Syborg disables EL3 on the ARM1176JZF-S. These are the non-secure IDs
+// reported by the pinned QEMU reference (with its cache-type override below).
+const ARM1176_ID: [[u32; 8]; 2] = [
+    [0x111, 1, 3, 0, 0x0113_0003, 0x1003_0302, 0x0122_2100, 0],
+    [0x0014_0011, 0x1200_2111, 0x1123_1121, 0x0110_2131, 0x1141, 0, 0, 0],
+];
+
 /// MRC (read, Rt := the value) or MCR (`value`) of CP15 at PL1
 pub fn cp15(
     read: bool,
@@ -693,7 +704,12 @@ pub fn cp15(
     let a8 = cpu::cortex_a8();
     let a9 = cpu::cortex_a9();
     let arm1136 = cpu::arm1136();
+    let arm1176 = cpu::arm1176();
+    let armv6 = arm1136 || arm1176;
     match (opc1, crn, crm, opc2) {
+        (0, 0, 0, 0 | 4 | 7) if arm1176 => constant(0x410F_B767),
+        (0, 0, 0, 1) if arm1176 => constant(0x1D99_2992),
+        (0, 0, 1..=2, n) if arm1176 => constant(ARM1176_ID[crm as usize - 1][n as usize]),
         (0, 0, 0, 0 | 4 | 7) if arm1136 => {
             constant(if cpu::arm1136_r2() { 0x4107_B362 } else { 0x4117_B363 })
         },
@@ -702,19 +718,20 @@ pub fn cp15(
         (0, 0, 0, 1) if arm1136 => {
             constant(if cpu::arm1136_r2() { 0x1D99_2992 } else { 0x1D15_2152 })
         },
-        (0, 0, 0, 2..=3 | 5..=6) if arm1136 => constant(0),
+        (0, 0, 0, 2..=3 | 5..=6) if armv6 => constant(0),
         (0, 0, 1..=2, n) if arm1136 => constant(ARM1136_ID[crm as usize - 1][n as usize]),
-        (1..=2, 0, _, _) | (0, 12 | 14, _, _) | (0, 4, 6, 0) if arm1136 => {
+        // The pinned QEMU keeps VBAR available to the ARM1176 with EL3 off.
+        (0, 12, 0, 0) if arm1176 => half(vbar_el1, false),
+        (1..=2, 0, _, _) | (0, 12 | 14, _, _) | (0, 4, 6, 0) if armv6 => {
             Err(Exception::Undefined)
         },
-        (0, 1, 0, 1) if arm1136 => half(actlr_el1, false),
-        // ARM1136 Wait For Interrupt (DDI 0211I, tables 3-2 and 3-85).
-        (0, 7, 0, 4) if arm1136 && !read => Ok(Flow::Wait(1)),
-        // The ARM1136 invalidates both caches with this operation. Memory is coherent here.
-        (0, 7, 7, 0) if arm1136 && !read => Ok(Flow::Next),
+        (0, 1, 0, 1) if armv6 => half(actlr_el1, false),
+        (0, 7, 0, 4) if armv6 && !read => Ok(Flow::Wait(1)),
+        // Invalidates both caches. Memory is coherent here.
+        (0, 7, 7, 0) if armv6 && !read => Ok(Flow::Next),
         // DDI 0211I Tables 3-80/81 and 3-86/89. Synchronous, coherent
         // accesses leave no dirty L1 data or outstanding prefetch range.
-        (0, 7, 10, 6) if arm1136 => {
+        (0, 7, 10, 6) if armv6 => {
             if read {
                 constant(0)
             }
@@ -722,8 +739,8 @@ pub fn cp15(
                 Err(Exception::Undefined)
             }
         },
-        (0, 7, 12, 4) if arm1136 && read => constant(0),
-        (0, 7, 12, 5) if arm1136 && !read => Ok(Flow::Next),
+        (0, 7, 12, 4) if armv6 && read => constant(0),
+        (0, 7, 12, 5) if armv6 && !read => Ok(Flow::Next),
         // DDI 0211I §3.3.38. Keep the attribute and peripheral-window
         // settings for context switches. The coherent physical bus already
         // routes each PA to its device, whether the MMU is on or off.
@@ -740,7 +757,7 @@ pub fn cp15(
             }
             Ok(Flow::Next)
         },
-        (0, 13, 0, 0) if arm1136 => {
+        (0, 13, 0, 0) if armv6 => {
             if read {
                 set_reg(rt, (unsafe { *contextidr_el1 } >> 32) as u32);
             }
@@ -893,7 +910,7 @@ pub fn cp15(
         (0, 2, 0, 2) => {
             let r = field(a32_ttbcr);
             if !read {
-                if arm1136 {
+                if armv6 {
                     unsafe { *a32_ttbcr &= 7 };
                 }
                 crate::aarch64::mmu::regime_changed();
@@ -1024,7 +1041,7 @@ pub fn cp15_64(
         set_reg(rt, got as u32);
         set_reg(rt2, (got >> 32) as u32);
     };
-    if cpu::arm1136() || (cpu::cortex_a8() || cpu::cortex_a9()) && matches!(crm, 2 | 12 | 14) {
+    if cpu::armv6() || (cpu::cortex_a8() || cpu::cortex_a9()) && matches!(crm, 2 | 12 | 14) {
         return Err(Exception::Undefined);
     }
     match (opc1, crm) {

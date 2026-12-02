@@ -238,3 +238,28 @@ node tests/app/browser_runner.mjs tests/app/syborg_belle_import.html
 ```
 
 回归覆盖缺 ROFS3、错误 ROFS2 语言变体、混入 RM-356、XIP 地址重叠、预检取消及重新预检。浏览器检查两种 N8 来源得到相同介质摘要，并校验写入 OPFS 的空白 `C:`。导入失败和写入期间取消后，检查旧 5800 的配置、磁盘数据及事务记录，再验证 5800 可以重新导入。
+
+## S2 ARM1176 与系统卷启动
+
+Syborg 启动器从通过校验的 Belle 清单选择 `arm1176`、300 MiB RAM、256 MiB ROFS 窗口与两块 NVMemory。显式提供 CPU 或内存时，启动器在执行客体指令前对照清单。使用发布版 `build/libv86.mjs` 验证，复位后的指令依次执行到 `0x00000004`、`0x00000008`、`0x0000000C`、`0x00010000` 和 `0x00010200`。客体进入 ROM 时 `R2=0x08000000`、`CPSR=0x400001D3`、CPU ID 为 `0x410FB767`。平台窗口 `0xC0012000` 提供原始设备树。跨机型 CPU 快照在恢复前被拒绝，5800 的原有布局版本继续可读。
+
+```sh
+make build/v86-arm64.wasm build/libv86.mjs
+node tests/symbian/arm1176.mjs
+node tests/symbian/arm1136.mjs
+node tests/symbian/arm1136_prefetch.mjs
+node tests/symbian/syborg_board.mjs
+node tests/symbian/syborg_nvmemory.mjs
+node tests/symbian/syborg_belle_boot.mjs build/n8-s1/assembled
+```
+
+开源 ARM/Thumb 诊断在解释器和 JIT 上核对 VFPv2、用户态和内核态的线程寄存器权限、Thumb SVC 返回、按 ASID 切换页表、缺页异常和板级定时器中断，并读回默认 `E:` 的 8 GiB 容量。真实启动测试使用 S0 的固件镜像和新建的本地可写盘，记录 `sym101` 入口、三层 ROFS 挂载、原厂 DLL 从 `Z:` 加载，以及 `EwSrv.exe::Wserv` 打开 `DisplayDriver`。这些是系统卷、装载器和窗口服务器的验收检查点。
+
+独立复测时，两个后端同时在本机 Node 运行，各自使用全新的 256 MiB `C:` 和 8 GiB `E:`。下表记录从创建实例后注册监听器起算的单次墙钟时间，包含首次格式化。日志保存在 `build/n8-s2/review-interpreter.log` 和 `build/n8-s2/review-jit.log`。
+
+| 后端 | sym101 初始化 | 三层 ROFS | 从 Z: 加载 rtpcore.dll | 窗口服务器打开显示驱动 |
+| --- | ---: | ---: | ---: | ---: |
+| 解释器 | 3.4 s | 7.3 s | 231.3 s | 256.1 s |
+| JIT | 1.9 s | 2.4 s | 25.7 s | 29.1 s |
+
+省略 `nvmemory2` 时，8 GiB 空白 `E:` 在内存中按需分配。格式化向尚未分配的块写零时保留空洞，向已写块写零时清除其数据。盘测试跨越 4 GiB 边界，验证清零、混合写入及旧快照恢复。单独使用默认空白 `E:` 复跑 JIT，35.8 秒到达窗口服务器的显示驱动检查点，盘快照记录 5888 字节数据，日志为 `build/n8-s2/transient-jit.log`。

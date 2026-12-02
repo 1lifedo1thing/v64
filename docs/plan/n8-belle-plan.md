@@ -4,7 +4,7 @@
 
 **状态（2026-12-02）**　S0 的 QEMU 对照通过。两次组装的 ROM、ROFS、DTB 和清单逐字节一致，原厂系统已完成向导、打开设置、保存笔记并在冷启动后读回。N8 首发 Symbian^3 `011.012` 可在定位两代系统的差异时用作对照。[本地 S0 验收记录](../symbian-n8-belle-reference.md) · [上游设备实测矩阵][matrix]
 
-S1 已验证 RM-596 原包组装和预构建归档导入。四件只读产物与 S0 参考文件逐字节相同，浏览器 Worker 可预检并写入 OPFS，5800 的旧清单及磁盘通过回归。下一个验收点是 S2 的 ARM1176 双后端引导。[S1 复现记录](../symbian-n8-belle-reference.md)
+S1 已验证 RM-596 原包组装和预构建归档导入。四件只读产物与 S0 参考文件逐字节相同，浏览器 Worker 可预检并写入 OPFS，5800 的旧清单及磁盘通过回归。S2 已在 ARM1176 解释器和 JIT 上从空白盘启动 Belle，挂载三层系统卷并运行到窗口服务器打开显示驱动。[S1、S2 复现记录](../symbian-n8-belle-reference.md)
 
 ## 固件与 QEMU 对照环境
 
@@ -24,8 +24,8 @@ S0 选择产品代码 `0598998`。本地提取的 CORE、ROFS2 和 ROFS3 与该�
 
 | 层 | N8 的约定及 v86 改动 |
 | --- | --- |
-| 固件选择 | 共用 `machine_type: "symbian-syborg"`。让导入器、启动器、Worker 和控制台按清单中的机型及固件版本选同一份配置。当前导入器只接受 RM-356 的版本、构建摘要和设备树。旧 5800 清单、库记录及快照必须可读。[现有配置](../../src/symbian/syborg_profile.js) · [导入校验](../../src/symbian/syborg_import.js) |
-| CPU 与内核 | 在现有 ARM32 解释器和 JIT 中补齐单核 `arm1176`（ARMv6K）配置。客体采用 `syborgfx`、flexible 内存模型和 Belle 的 `sym101` 内核 ABI。核对 CP15 线程寄存器、MMU、VFP、异常返回，以及进程初始化、TLS、嵌套 DLL 装载和互斥量调用。[ARM32 实现](../../src/rust/aarch64/) · [Belle ABI 说明][abi] |
+| 固件选择 | 共用 `machine_type: "symbian-syborg"`。让导入器、启动器、Worker 和控制台按清单中的机型及固件版本选同一份配置。S1 导入器分别核验 RM-356 与 RM-596 的固件版本、构建摘要和设备树。旧 5800 清单、库记录及快照必须可读。[现有配置](../../src/symbian/syborg_profile.js) · [导入校验](../../src/symbian/syborg_import.js) |
+| CPU 与内核 | ARM32 解释器和 JIT 已支持单核 `arm1176`（ARMv6K）配置。客体采用 `syborgfx`、flexible 内存模型和 Belle 的 `sym101` 内核 ABI。核对 CP15 线程寄存器、MMU、VFP、异常返回，以及进程初始化、TLS、嵌套 DLL 装载和互斥量调用。[ARM32 实现](../../src/rust/aarch64/) · [Belle ABI 说明][abi] |
 | 引导与地址 | 上游 N8 配置给虚拟板 300 MiB RAM，覆盖 256 MiB 真机 RAM 和展开的镜像，ROFS 窗口为 256 MiB。Belle 的原厂用户模块从 `0x8044FBD0` 起，内核按上游配方放在原厂用户模块之后。以实测装载图生成启动存根和设备树交接参数，消除板级代码对 5800 DTB 偏移、RAM 中点和 ROM 布局的固定假设。[Syborg 板](../../src/symbian/syborg_board.js) · [N8 板级参数][model] · [Belle 地址配置][firmware] |
 | 存储 | 上游配置为 `Z:` 合并三层 ROFS，`D:` 为临时 RAM 盘，`C:` 为 256 MiB NVMemory，第二块 NVMemory 提供 `E:`（上游为 8 GiB 稀疏镜像）。每台 VM 独享可写卷。先核对浏览器块寻址、稀疏分配和 OPFS 写回，再定默认容量。发送 SIS 或媒体文件须保留已有 `E:` 内容，尤其是装在该盘的应用。[虚拟盘配置][model] · [现有文件递送](../../src/app/ui/symbian_transfer.js) |
 | 显示与输入 | 原生竖屏 360×640。用 N8 键表提供菜单、锁键、音量、电源和两段式相机键。首轮验证单指点击、拖动和滑动。旋转时联动客体方向、画面和坐标换算，失焦与取消时释放输入。按键扫描码和应用响应分别取证。[N8 键表][keys] · [现有控制台](../../src/app/ui/syborg_controls.js) |
@@ -66,7 +66,7 @@ const vm = new V86({
 vm.add_listener("emulator-loaded", () => vm.run());
 ```
 
-- **机型选择。** `symbian.manifest` 标识 RM-596 和固件 `111.040.1511`。启动器据此选择 `sym101`、板级参数与镜像布局，在首次取指前核对显式传入的 CPU、RAM 和四件只读产物的身份。文件夹导入也可用 `{ buffer: arrayBuffer }` 传入各只读文件。`arm1176` 是 S2 要新增的 `cpu_profile` 值。ARM32 和 ARM64 执行器共用示例中的 WASM 构建。[Syborg 启动流程](../../src/browser/starter.js)
+- **机型选择。** `symbian.manifest` 标识 RM-596 和固件 `111.040.1511`。启动器据此选择 `sym101`、板级参数与镜像布局，在首次取指前核对显式传入的 CPU、RAM 和四件只读产物的身份。文件夹导入也可用 `{ buffer: arrayBuffer }` 传入各只读文件。S2 支持显式传入 `cpu_profile: "arm1176"`，也支持从 N8 清单选择该值。ARM32 和 ARM64 执行器共用示例中的 WASM 构建。[Syborg 启动流程](../../src/browser/starter.js)
 - **持久盘。** 首次建机从已验证的种子初始化 `nvmemory`（`C:`），并为 `nvmemory2`（`E:`）准备 N8 数据盘。重开同一实例时传回原有的两个 URL，新建第二台 N8 时分配新的实例路径。只读固件可由多台 VM 共享。
 - **图形与网络。** `symbian.webgpu` 选择 Syborg 的图形通道，合成结果显示在 `screen.container`。S6 测试虚拟 SIM 时将 `symbian.network` 设为 `true`，并在构造参数顶层传入 `network_relay_url`；HTTPS 页面使用 `wisps://` 中继。
 - **就绪时机。** `emulator-loaded` 表示模拟器已完成初始化。示例在该事件中调用 `run()` 开始执行客体。S3 另以原厂主屏已出图且能响应菜单键作为 Belle 就绪条件。

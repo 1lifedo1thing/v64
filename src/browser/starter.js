@@ -1,7 +1,7 @@
 import { syborg_key, syborg_touch } from "../symbian/syborg_input.js";
 import { syborg_orientation } from "../symbian/syborg_accelerometer.js";
 import { syborg_boot_files } from "../symbian/syborg_board.js";
-import { SYBORG_BOOT_FILES, SYBORG_MACHINE, SYBORG_PROFILE } from "../symbian/syborg_profile.js";
+import { SYBORG_BOOT_FILES, SYBORG_MACHINE } from "../symbian/syborg_profile.js";
 import { SYBORG_WISP_OPTIONS } from "../symbian/syborg_packet_data.js";
 import { wasm_fallback_path } from "./wasm_paths.js";
 import { instantiate_v86, memory_import } from "../parallel/relocate.js";
@@ -656,8 +656,8 @@ V86.prototype.continue_init = async function(emulator, options)
     settings["x87_fast_math"] = options["x87_fast_math"];
     settings["x87_jit_cache"] = options["x87_jit_cache"];
     settings.load_devices = true;
-    settings.memory_size = options.memory_size || (this.machine_type === SYBORG_MACHINE ? SYBORG_PROFILE.ram_size :
-        (["s5l8930", "s5l8940"].includes(this.machine_type) ? 512 : 64) * 1024 * 1024);
+    settings.memory_size = this.machine_type === SYBORG_MACHINE ? options.memory_size :
+        options.memory_size || (["s5l8930", "s5l8940"].includes(this.machine_type) ? 512 : 64) * 1024 * 1024;
     settings.high_memory_size = options.high_memory_size;
     settings.extended_memory_size = options.extended_memory_size;
     settings.extended_memory_cache = options.extended_memory_cache;
@@ -1569,6 +1569,8 @@ V86.prototype.continue_init = async function(emulator, options)
         {
             settings.syborg_boot = await syborg_boot_files(settings);
             if(this.destroyed) return;
+            settings.memory_size = settings.syborg_boot.profile.ram_size;
+            settings["cpu_profile"] = settings.syborg_boot.profile.cpu;
         }
         this.v86.init(settings);
         this.v86.cpu.snapshot_host_preflight = options["worker_snapshot_preflight"];

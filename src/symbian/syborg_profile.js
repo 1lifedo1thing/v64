@@ -30,6 +30,7 @@ export const SYBORG_PROFILE = {
     ram_size: 172 * SYBORG_MIB,
     rom_base: 0x80000000,
     rom_address: 0x00010000,
+    boot_dtb_address: 0x05600000,
     rofs_address: 0x60000000,
     rofs_window_size: 128 * SYBORG_MIB,
     devicetree_address: 0xC0012000,
@@ -102,6 +103,7 @@ export const SYBORG_N8_PROFILE = {
     ram_size: 300 * SYBORG_MIB,
     rom_base: 0x80000000,
     rom_address: 0x00010000,
+    boot_dtb_address: 0x08000000,
     rofs_address: 0x60000000,
     rofs_window_size: 256 * SYBORG_MIB,
     devicetree_address: 0xC0012000,
@@ -112,6 +114,10 @@ export const SYBORG_N8_PROFILE = {
     screen: { width: 360, height: 640 },
     drives: { Z: [9, 10, 11], C: 1, D: 0, E: 2 },
     default_card_size: 8192 * SYBORG_MIB,
+    platform_config: "modem.imei=490154203237518;modem.power_off_ms=3000;modem.ind=09ef0506@35;modem.simst=01:01;" +
+        "d_display.partial=0;aamdaifdriver.ctl_map=0:2,1:5,2:6,3:7,4:8,5:15,6:10,7:11;bootprops.props=2726beef/0=0;" +
+        "exyin.rotate=0;medrofs.flash_mb=256;audio.ring_units=16;audio.streams=48000/2/24/240,48000/1/24,16000/1/24;" +
+        "audio.lead_pct=25;d_display.caps=27;d_display.native=portrait;d_display.pitch=1440;d_display.rows=640",
     qembian_revision: "a89bc13385d27e965b2e8e2e38224c916c258944",
     qembian_sources_lock_sha256: "93849628aadbc3f974e50c8c5462f6d2283c8605b5cdc3ba19a0a5ba56770d25",
 };
@@ -166,4 +172,9 @@ Object.assign(SYBORG_N8_PROFILE, {
 export function find_syborg_profile(id)
 {
     return [SYBORG_PROFILE, SYBORG_N8_PROFILE].find(profile => profile.id === id);
+}
+
+export function find_syborg_cpu_profile(cpu)
+{
+    return [SYBORG_PROFILE, SYBORG_N8_PROFILE].find(profile => profile.cpu === cpu);
 }

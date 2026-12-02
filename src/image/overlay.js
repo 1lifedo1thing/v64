@@ -18,18 +18,27 @@ const CHUNK_BLOCKS = 0x10000;
  * @param {number} byte_length the disk's size
  * @param {number=} limit the most bytes written that are kept (Infinity)
  * @param {string=} name
+ * @param {boolean=} zero_base untouched blocks of the underlying disk are zero
  */
-export function WriteOverlay(byte_length, limit, name)
+export function WriteOverlay(byte_length, limit, name, zero_base = false)
 {
     this.byte_length = byte_length;
     this.limit = limit === undefined ? Infinity : limit;
     this.name = name || "disk";
+    this.zero_base = zero_base;
     /** @type {!Map<number, number>} block number -> slot in the chunks */
     this.blocks = new Map();
     /** @type {!Array<!Uint8Array>} */
     this.chunks = [];
     /** @type {!Array<!Uint8Array>} chunks allocated for the write in progress */
     this.spare_chunks = [];
+}
+
+function block_has_data(bytes, at)
+{
+    for(const end = at + OVERLAY_BLOCK_SIZE; at < end; at++)
+        if(bytes[at]) return true;
+    return false;
 }
 
 /** @return {number} the bytes written so far */
@@ -66,10 +75,18 @@ WriteOverlay.prototype.write = function(offset, data)
         return new DiskImageError(this.name + ": write of " + length + " bytes at " + offset + " is not in whole blocks of the disk", "io");
     }
     const first = offset / OVERLAY_BLOCK_SIZE, count = length / OVERLAY_BLOCK_SIZE;
+    // The same zero write still has to clear an already allocated block.
+    const selected = this.zero_base ? new Uint8Array(count) : null;
     let added = 0;
     for(let i = 0; i < count; i++)
     {
-        if(!this.blocks.has(first + i)) added++;
+        const existing = this.blocks.has(first + i);
+        if(selected)
+        {
+            if(!existing && !block_has_data(data, i * OVERLAY_BLOCK_SIZE)) continue;
+            selected[i] = 1;
+        }
+        if(!existing) added++;
     }
     if((this.blocks.size + added) * OVERLAY_BLOCK_SIZE > this.limit)
     {
@@ -94,7 +111,8 @@ WriteOverlay.prototype.write = function(offset, data)
     }
     for(let i = 0; i < count; i++)
     {
-        this.write_block(first + i, data.subarray(i * OVERLAY_BLOCK_SIZE, (i + 1) * OVERLAY_BLOCK_SIZE));
+        if(!selected || selected[i])
+            this.write_block(first + i, data.subarray(i * OVERLAY_BLOCK_SIZE, (i + 1) * OVERLAY_BLOCK_SIZE));
     }
     this.spare_chunks = [];
     return undefined;

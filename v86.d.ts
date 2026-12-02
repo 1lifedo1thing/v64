@@ -197,7 +197,7 @@ export type V86HardDiskImage = V86Image & V86DiskImageOptions;
 export type V86SyborgDisk = V86BufferImage |
     { url: string; size?: number; disk_option: "read_write" };
 
-/** Nokia 5800 Syborg boot media with the version 1 local build manifest. */
+/** Syborg boot media with the version 1 local build manifest. */
 export interface V86SyborgMedia {
     manifest: V86Image;
     /** Expected SHA-256 of the imported manifest, when known. */
@@ -211,7 +211,7 @@ export interface V86SyborgMedia {
     network?: boolean;
     /** Instance-owned C: disk, initialized from the manifest's seed on first boot. */
     nvmemory: V86SyborgDisk;
-    /** E: card. Omit it for a blank 1 GiB card whose writes stay in memory. */
+    /** E: card. Omit it for a blank drive whose size follows the firmware profile and whose writes stay in memory. */
     nvmemory2?: V86SyborgDisk;
     /** Start the interactive installer bridge for an attached transfer card. Defaults to false. */
     install_bridge?: boolean;
@@ -1020,7 +1020,7 @@ export interface V86Options {
     apple_build?: "10B329" | "13G37";
     ios?: { kernelcache?: V86Image; devicetree?: V86Image; ramdisk?: V86Image; nand?: V86HardDiskImage; bootlogo?: V86Image; boot_args?: string; nand_boot?: boolean;
         cellular?: boolean; display?: boolean; boot_media?: V86Image };
-    /** Nokia 5800 Syborg boot media. */
+    /** Syborg boot media. */
     symbian?: V86SyborgMedia;
 
     /**
@@ -1161,7 +1161,7 @@ export interface V86Options {
      * @default the cpu_type's generic model ("cortex-a15" for "arm32")
      */
     cpu_profile?: "generic-x86" | "generic-x86-64" | "generic-arm64" | "generic-arm64-compat32" | "generic-arm64-v1" | "generic-arm64-v1.1" |
-        "cortex-a8" | "cortex-a9" | "cortex-a15" | "arm1136-r2";
+        "cortex-a8" | "cortex-a9" | "cortex-a15" | "arm1136-r2" | "arm1176";
 
     /**
      * With cpu_type "x86_64", "x86-64-v1" selects the psABI baseline,

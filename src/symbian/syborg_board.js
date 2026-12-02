@@ -15,24 +15,22 @@ import { syborg_install_channel } from "./syborg_install_channel.js";
 import { syborg_install_rom } from "./syborg_install_rom.js";
 import { syborg_modem } from "./syborg_modem.js";
 import { blank_syborg_card, syborg_nvmemory } from "./syborg_nvmemory.js";
-import { SYBORG_DIAGNOSTIC, SYBORG_PROFILE, SYBORG_MIB } from "./syborg_profile.js";
+import { find_syborg_cpu_profile, SYBORG_DIAGNOSTIC, SYBORG_PROFILE, SYBORG_MIB } from "./syborg_profile.js";
 
 export const SYBORG_LAYOUT_VERSION = 2;
-const PLATFORM_ADDRESS = SYBORG_PROFILE.devicetree_address - 0x1000;
 const DTB_OFFSET = 0x1000, CONFIG_OFFSET = 0x400, DEVICE_ID_OFFSET = 0x800;
-const BOOT_DTB_ADDRESS = SYBORG_PROFILE.ram_size / 2;
 const STUB = Uint8Array.from([
     0x00, 0x00, 0xA0, 0xE3, // mov r0, #0
     0x04, 0x10, 0x9F, 0xE5, // ldr r1, [pc, #4]
     0x04, 0x20, 0x9F, 0xE5, // ldr r2, [pc, #4]
     0x04, 0xF0, 0x9F, 0xE5, // ldr pc, [pc, #4]
     0x00, 0x00, 0x00, 0x00, // Board ID
-    0x00, 0x00, 0x60, 0x05, // r2, reference boot information address
-    0x00, 0x00, 0x01, 0x00, // XIP physical entry
+    0x00, 0x00, 0x00, 0x00, // r2, boot information address
+    0x00, 0x00, 0x00, 0x00, // XIP physical entry
 ]);
 
 // ARM's boot loader passes a tree adjusted for the installed RAM. Only the
-// pinned, hash-checked 5800 tree uses this layout. The platform window still
+// pinned, hash-checked tree shared by both profiles uses this layout. The platform window
 // exposes the original bytes, as it does in QEMU.
 function syborg_boot_dtb(source, memory_size)
 {
@@ -64,30 +62,39 @@ export async function syborg_boot_files(settings)
     const identity = diagnostic ? "diagnostic:" + [rom, rofs, devicetree].map(bytes => sha256_hex(bytes)).join(":") : sha256_hex(manifest_bytes);
     if(settings.symbian["manifest_sha256"] !== undefined && settings.symbian["manifest_sha256"] !== identity)
         throw new Error("Syborg manifest differs from the imported firmware");
-    const validation = diagnostic ? null : await validate_syborg_artifacts(manifest_bytes, { rom, rofs, devicetree }, SYBORG_PROFILE);
-    const profile = validation?.profile || SYBORG_PROFILE;
-    if(rom.length < 4 || rom.length > BOOT_DTB_ADDRESS - profile.rom_address || rofs.length > profile.rofs_window_size ||
-        devicetree.length > 0x7000)
+    const validation = diagnostic ? null : await validate_syborg_artifacts(manifest_bytes, { rom, rofs, devicetree });
+    const profile = validation?.profile || find_syborg_cpu_profile(settings["cpu_profile"]) || SYBORG_PROFILE;
+    if(settings["cpu_profile"] !== undefined && settings["cpu_profile"] !== profile.cpu ||
+        settings.memory_size !== undefined && settings.memory_size !== profile.ram_size)
+        throw new Error(`Syborg ${profile.name} firmware requires ${profile.cpu} and ${profile.ram_size / SYBORG_MIB} MiB RAM`);
+    const rom_window = profile.boot_dtb_address - profile.rom_address;
+    const platform_dtb = devicetree.slice();
+    const boot_dtb = validation ? syborg_boot_dtb(devicetree, profile.ram_size) : platform_dtb;
+    if(rom.length < 4 || rom.length > rom_window || rofs.length > profile.rofs_window_size ||
+        devicetree.length > 0x7000 || profile.boot_dtb_address + boot_dtb.length > profile.ram_size)
         throw new Error("Syborg boot artifacts exceed their physical windows");
-    const disks = [media["nvmemory"] || null, media["nvmemory2"] || blank_syborg_card()];
+    const disks = [media["nvmemory"] || null, media["nvmemory2"] || blank_syborg_card(profile.default_card_size)];
     for(const disk of disks)
         if(disk && (!disk.byteLength || disk.byteLength % 512 || disk.byteLength / 512 > 0xFFFFFFFF))
             throw new Error("Syborg NVMemory image size must be a positive multiple of 512 bytes, within 2 TiB");
-    const platform_dtb = devicetree.slice();
-    const boot_dtb = validation ? syborg_boot_dtb(devicetree, profile.ram_size) : platform_dtb;
     const network = settings.symbian["network"] === true;
-    const install_rom = validation && media["nvmemory2"] && settings.symbian["install_bridge"] === true ?
-        syborg_install_rom(rom, validation.xip, BOOT_DTB_ADDRESS - profile.rom_address) : null;
+    const s60v5 = validation && profile === SYBORG_PROFILE;
+    const install_rom = s60v5 && media["nvmemory2"] && settings.symbian["install_bridge"] === true ?
+        syborg_install_rom(rom, validation.xip, rom_window) : null;
     const boot_rom = install_rom || rom.slice();
-    if(network && validation) enable_syborg_isc_data(boot_rom, validation.xip);
+    if(network && s60v5) enable_syborg_isc_data(boot_rom, validation.xip);
     return { profile, rom: boot_rom, rofs, devicetree: platform_dtb, boot_dtb, disks, identity, network, install_bridge: !!install_rom };
 }
 
 export function load_syborg_rom(cpu, boot)
 {
-    cpu.write_blob_physical(STUB, 0);
+    const stub = STUB.slice();
+    const literals = new DataView(stub.buffer);
+    literals.setUint32(20, boot.profile.boot_dtb_address, true);
+    literals.setUint32(24, boot.profile.rom_address, true);
+    cpu.write_blob_physical(stub, 0);
     cpu.write_blob_physical(boot.rom, boot.profile.rom_address);
-    if(boot.boot_dtb.length) cpu.write_blob_physical(boot.boot_dtb, BOOT_DTB_ADDRESS);
+    if(boot.boot_dtb.length) cpu.write_blob_physical(boot.boot_dtb, boot.profile.boot_dtb_address);
     cpu.wm.exports["a32_boot_with_registers"](0, 0, 0, 0, 0);
 }
 
@@ -101,7 +108,7 @@ function create_platform(cpu, boot)
     data.set(encoder.encode(boot.profile.platform_config), CONFIG_OFFSET);
     data.set(encoder.encode(boot.profile.id), DEVICE_ID_OFFSET);
     data.set(boot.devicetree, DTB_OFFSET);
-    cpu.io.register_mmio(PLATFORM_ADDRESS, data.length, {
+    cpu.io.register_mmio(boot.profile.devicetree_address - DTB_OFFSET, data.length, {
         name: "Syborg platform",
         read(offset, width)
         {

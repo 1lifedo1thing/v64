@@ -5,7 +5,7 @@
 // machine runs the arm64 CPU; an option of the other family is an error,
 // never silently ignored.
 
-import { SYBORG_DIAGNOSTIC, SYBORG_MACHINE, SYBORG_PROFILE, syborg_wisp_url } from "./symbian/syborg_profile.js";
+import { find_syborg_cpu_profile, SYBORG_DIAGNOSTIC, SYBORG_MACHINE, SYBORG_N8_PROFILE, SYBORG_PROFILE, syborg_wisp_url } from "./symbian/syborg_profile.js";
 
 /** The guest CPUs (`cpu_type`); the first is the default */
 export const CPU_TYPES = ["x86", "x86_64", "arm64", "arm32"];
@@ -39,6 +39,7 @@ export const CPU_PROFILES = {
     "cortex-a8": { cpu_type: "arm32" },
     "cortex-a9": { cpu_type: "arm32" },
     "arm1136-r2": { cpu_type: "arm32" },
+    "arm1176": { cpu_type: "arm32" },
 };
 
 /** Each cpu_type's CPU model when cpu_profile is not given */
@@ -48,7 +49,7 @@ export const DEFAULT_CPU_PROFILES = { "x86": "generic-x86", "x86_64": "generic-x
 export const MACHINE_CPU_PROFILES = { "virt": { "arm32": ["cortex-a15"] }, "ranchu": { "arm32": ["cortex-a15"] },
     "s5l8930": { "arm32": ["cortex-a8"] },
     "s5l8940": { "arm32": ["cortex-a9"] },
-    [SYBORG_MACHINE]: { "arm32": [SYBORG_PROFILE.cpu] } };
+    [SYBORG_MACHINE]: { "arm32": [SYBORG_PROFILE.cpu, SYBORG_N8_PROFILE.cpu] } };
 
 /**
  * The CPU models a page may offer for a CPU type and machine (the hidden ones left out)
@@ -178,7 +179,7 @@ export function check_machine_options(options)
     const arm = is_arm(cpu_type);
     const machine_type = options["machine_type"] === undefined ?
         (cpu_profile === "cortex-a8" ? "s5l8930" : cpu_profile === "cortex-a9" ? "s5l8940" :
-            cpu_profile === SYBORG_PROFILE.cpu ? SYBORG_MACHINE : arm ? "virt" : "i440fx") : options["machine_type"];
+            find_syborg_cpu_profile(cpu_profile) ? SYBORG_MACHINE : arm ? "virt" : "i440fx") : options["machine_type"];
     if(!MACHINE_TYPES.includes(machine_type))
     {
         throw new Error("machine_type must be one of " + MACHINE_TYPES.map(m => "\"" + m + "\"").join(", ") +
@@ -239,12 +240,14 @@ export function check_machine_options(options)
             options["net_device"] && options["net_device"]["type"] !== "none") throw new Error(machine_type + " requires graphics and network adapters set to none");
     }
     const syborg = machine_type === SYBORG_MACHINE;
+    const syborg_profile = find_syborg_cpu_profile(cpu_profile) ||
+        (options["memory_size"] === SYBORG_N8_PROFILE.ram_size ? SYBORG_N8_PROFILE : SYBORG_PROFILE);
     if(options["symbian"] !== undefined && !syborg) throw new Error("symbian requires machine_type " + SYBORG_MACHINE);
     if(syborg)
     {
         if(cpu_type !== "arm32" || options["cpu_cores"] !== undefined && options["cpu_cores"] !== 1 ||
-            options["memory_size"] !== undefined && options["memory_size"] !== SYBORG_PROFILE.ram_size)
-            throw new Error("Syborg requires one ARM32 core and " + (SYBORG_PROFILE.ram_size >> 20) + " MiB RAM");
+            options["memory_size"] !== undefined && options["memory_size"] !== syborg_profile.ram_size)
+            throw new Error("Syborg requires one ARM32 core and " + (syborg_profile.ram_size >> 20) + " MiB RAM");
         for(const name of SYBORG_UNAVAILABLE)
             if(given(options[name])) throw new Error(name + " is not available on " + SYBORG_MACHINE);
         if(options["graphics_adapter"] && options["graphics_adapter"] !== "none" ||
@@ -277,7 +280,7 @@ export function check_machine_options(options)
             }
         }
     }
-    const profile = cpu_profile === undefined ? (n94 ? "cortex-a9" : apple ? "cortex-a8" : syborg ? SYBORG_PROFILE.cpu : DEFAULT_CPU_PROFILES[cpu_type]) : cpu_profile;
+    const profile = cpu_profile === undefined ? (n94 ? "cortex-a9" : apple ? "cortex-a8" : syborg ? syborg_profile.cpu : DEFAULT_CPU_PROFILES[cpu_type]) : cpu_profile;
     const only = MACHINE_CPU_PROFILES[machine_type] && MACHINE_CPU_PROFILES[machine_type][cpu_type];
     if(only && !only.includes(profile))
     {

@@ -33,7 +33,7 @@ function matches_record(record, expected)
 }
 
 /** Validate manifest metadata before asking the caller to read large files. */
-export function parse_syborg_manifest(bytes, expected)
+export function parse_syborg_manifest(bytes, expected = undefined)
 {
     if(bytes.length > SYBORG_MANIFEST_MAX_BYTES) invalid("manifest.json exceeds the size limit");
     let manifest;
@@ -182,7 +182,7 @@ async function read_syborg_rofs(bytes, profile)
 }
 
 /** Verify the boot set plus the immutable source seed and composition file when provided for folder import. */
-export async function validate_syborg_artifacts(manifest_bytes, { rom, rofs, devicetree, c_seed, composition }, expected)
+export async function validate_syborg_artifacts(manifest_bytes, { rom, rofs, devicetree, c_seed, composition }, expected = undefined)
 {
     const manifest = parse_syborg_manifest(manifest_bytes, expected);
     const profile = find_syborg_profile(manifest["profile"]);
