@@ -1559,6 +1559,11 @@ A64CPU.prototype.validate_state = function(state)
     else if(state[16]) throw new Error("The snapshot requires iPhone IPA installation support");
 };
 
+A64CPU.prototype.prepare_device_state = function(state)
+{
+    return this.devices.syborg?.prepare_state?.(state[4]?.[DEVICE_ORDER.indexOf("syborg")]);
+};
+
 A64CPU.prototype.set_state = function(state, skip_memory = false)
 {
     this.validate_state(state);

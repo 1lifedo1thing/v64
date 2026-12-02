@@ -326,7 +326,7 @@ export async function open_console(root, target)
             }
             if(config.symbian && config.machine.type !== SYBORG_DEVICE.id)
             {
-                fail("This Symbian machine is unavailable. Create a Nokia 5800 VM using an RM-356 firmware archive.");
+                fail("This Symbian machine is unavailable. Choose a supported Nokia firmware archive.");
                 return;
             }
             // (one tab at a time: its lock, held until it powers off or the tab closes)
@@ -397,7 +397,11 @@ export async function open_console(root, target)
             if(config.symbian?.webgpu)
             {
                 try { await load_graphics_proxy(); }
-                catch(e) { console.warn("Using the Symbian software display: " + e.message); }
+                catch(e)
+                {
+                    if(config.symbian.device === SYBORG_N8_DEVICE.id) throw e;
+                    console.warn("Using the Symbian software display: " + e.message);
+                }
             }
             // (an emulator image's GLES on the host's GPU, docs/plan/gles-proxy-plan.md
             // E5: the WebGPU renderer's bundle; without WebGPU the guest's CPU
@@ -673,7 +677,7 @@ function console_ui(layout, emulator, ctx)
         if(running) tick();
         running = false;
         clearInterval(interval);
-        if(iphone && !powered_off && await emulator.power_state() === "S5")
+        if((iphone || symbian?.device === SYBORG_N8_DEVICE.id) && !powered_off && await emulator.power_state() === "S5")
         {
             await power_off(false);
             return;

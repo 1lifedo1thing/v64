@@ -114,6 +114,7 @@ export const SYBORG_N8_PROFILE = {
     screen: { width: 360, height: 640 },
     drives: { Z: [9, 10, 11], C: 1, D: 0, E: 2 },
     default_card_size: 8192 * SYBORG_MIB,
+    blank_mass_sha256: "ebfb4ef19ae410f190327b5ebd312711263bc7579970e87d9c1e2d84e06b3c25",
     platform_config: "modem.imei=490154203237518;modem.power_off_ms=3000;modem.ind=09ef0506@35;modem.simst=01:01;" +
         "d_display.partial=0;aamdaifdriver.ctl_map=0:2,1:5,2:6,3:7,4:8,5:15,6:10,7:11;bootprops.props=2726beef/0=0;" +
         "exyin.rotate=0;medrofs.flash_mb=256;audio.ring_units=16;audio.streams=48000/2/24/240,48000/1/24,16000/1/24;" +
@@ -147,7 +148,7 @@ const SYBORG_N8_ROFS_LAYERS = [
     { role: "rofs3", source: "rofs3", sha256: "4c29e8ac7310dd3b2132962c95815043f3c014cd2f6f984f746a296bf8515503" },
 ];
 
-const SYBORG_N8_C_SEEDS = {
+export const SYBORG_N8_C_SEEDS = {
     blank: {
         name: "C-blank-seed.img",
         bytes: 256 * SYBORG_MIB,

@@ -10,6 +10,8 @@ S3 已在发布版 Chrome 的 CPU Worker 中完成原厂首次设置、主屏滑
 
 S4 已从原厂安装器取消并重新安装 Notes 1.0，在原生菜单中打开应用并保存笔记。客体关机、刷新浏览器后仍可读回，同 UID 的 2.0 升级保留笔记，卸载清除了 C 盘的应用和注册记录，E 盘的已有文件保留。[S4 构建与验收记录](../symbian-n8-belle-reference.md#s4-原厂安装器与-v86-notes)
 
+S5 已从发布版建机向导用原包与预构建包分别建立 N8。实测两台的 C、E 卷隔离，库入口可完成 S3、S4，并能挂起展开的通知面板、刷新后恢复并继续触摸。程序化恢复另验证了错误固件和磁盘的拒绝，以及旧 5800 快照的兼容性。[S5 快照](../symbian-n8-belle-reference.md#s5-belle-活动快照) · [建机向导](../symbian-n8-belle-reference.md#s5-从-vm-库创建-n8)
+
 ## 固件与 QEMU 对照环境
 
 固定 qembian 提交 `a89bc13385d27e965b2e8e2e38224c916c258944`，其 `sources.lock` 的 SHA-256 为 `93849628aadbc3f974e50c8c5462f6d2283c8605b5cdc3ba19a0a5ba56770d25`。上游机型目录为 `models/nokia-n8-rm596/`，裸机型名默认选择首发固件。构建和创建实例时均指定 Belle 配置 `nokia-n8-rm596-v111`。[机型配置][model] · [Belle 固件配置][firmware] · [构建说明][upstream]

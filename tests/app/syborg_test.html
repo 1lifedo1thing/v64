@@ -83,7 +83,8 @@ async function create(name, archive, exercise_retry = false)
     const dialog = doc().querySelector(".wizard-dialog");
     dialog.querySelector('input[value="symbian"]').click();
     const selector = dialog.querySelector('select[aria-label="Symbian device"]');
-    check(selector.options.length === 2 && selector.options[1].textContent === "S60v5 → Nokia 5800 (RM-356)", "5800 is the only new Symbian machine");
+    check([...selector.options].some(option => option.value === "symbian-syborg" &&
+        option.textContent === "S60v5 → Nokia 5800 (RM-356)"), "5800 remains available under its existing identifier");
     selector.value = "symbian-syborg";
     emit(selector, "change");
     const pick = () => dialog.querySelector('input[type="file"]');

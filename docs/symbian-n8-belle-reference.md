@@ -343,4 +343,37 @@ TEST_ARTIFACT_DIR=build/n8-s4/browser-apps TIMEOUT_MS=1500000 BROWSER_FOCUS=1 \
 
 2026-12-02 在发布版 Chrome 从两块空白盘无人值守运行通过。完整输出在 `build/n8-s4/browser-apps.log`。产物目录内的 `apps-v1-cold-read.png` 与 `apps-v2-read.png` 记录跨冷启动及升级的读回；`apps-after-reload-serial.txt` 依次记录两版原生代码的装载及卸载状态 258。
 
-空白双盘的自动运行返回 `PASS Belle cancelled, installed, saved, cold reopened, upgraded and uninstalled Notes`。保存后的原厂关机和冷启动串口分别写入 `apps-before-reload-serial.txt` 与 `apps-after-reload-serial.txt`。`apps-v1-cold-read.png`、`apps-v2-read.png` 和 `apps-uninstall-confirmation.png` 记录了各原厂界面。
+## S5 Belle 活动快照
+
+CPU Worker 在 SYGL 寄存器写入时记录模式、TTBR0 和该操作实际发生的客体内存访问。快照包含设备状态、图形记录和最后一帧。记录按约 1 MiB 独立分块，完整块在后台压缩，保存和恢复可逐块处理。128 MiB 上限只用于异常大的单条寄存器事务。保存等待设备 I/O 完成并写回两个 OPFS 卷。恢复先检查固件指纹、布局、媒体身份和代次、ScreenPlay 与原厂安装桥模式。随后在独立 WebGL2 上下文重放 EGL、OpenVG 和 GCE 操作，使用记录中的 DMA 输入，客体 RAM 和页面只在预检通过后接收状态。回放中的帧无需上传到页面。
+
+已设置的 256 MiB C 盘和 8 GiB E 盘上，发布版 Chrome 在原厂通知面板展开时保存了 719 帧后的状态。完整快照为 51,851,179 字节，ScreenPlay 的 17,146,829 字节原始记录分块压缩后保留 1,320,358 字节。同容量的另一对盘和字节不同的固件清单均在恢复前被拒绝。用原双盘创建新 CPU Worker，主动在快照第二遍读盘时失败，候选画面未发布。在同一 Worker 重试，恢复的 PC 与停机状态一致，通知面板与保存前逐像素一致。启动 Worker 并触摸收起面板后，桌面恢复可操作，合成帧数增加且串口没有固件冷启动记录。截图保存在 `build/n8-s5/programmatic-paged/`。
+
+合成输入连续记录 1,152 条写入，累计原始数据为 151,031,808 字节。每写入八条后间隔 25 毫秒，记录驻留峰值为 6,088,363 字节。165 块压缩后保留 4,775,832 字节，逐块重新读取并核对了写入顺序和内存数据。
+
+同一实现恢复了由 S4 提交 `94779cb2d` 从原厂 5800 固件生成的旧格式快照。快照为 90,573,173 字节，恢复后暂停在原 PC `0x826bb348`。[5800 原厂输入记录](symbian-syborg-reference.md)
+
+```sh
+node --test tests/symbian/syborg_screenplay_journal.mjs tests/symbian/syborg_screenplay_memory.mjs tests/symbian/syborg_board.mjs
+make build/libv86.mjs build/cpu-worker.js glbridge
+TEST_ARTIFACT_DIR=build/n8-s5/programmatic-paged TIMEOUT_MS=1000000 BROWSER_FOCUS=1 \
+  node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html snapshot=1 webgpu=1 capture=1
+```
+
+已有测试用 OPFS 盘时，使用该盘所在的 `BROWSER_PROFILE` 和 `BROWSER_PORT`，并传入 `reuse=1`。省略 `reuse=1` 时用例用空盘完成首次设置。
+
+## S5 从 VM 库创建 N8
+
+在发布版页面选择 **New VM → Symbian → Belle Refresh → Nokia N8 (RM-596)**，选定产品代码 0598998 的固件 ZIP，或选用 S0 预构建 ZIP。向导显示已验证的版本号和两个卷的容量。完成后从库中选中该设备并开机。首次设置选英语后，手机会重启一次，随后选择地区、日期和时间。
+
+每台 N8 使用独立 VM ID 派生的 OPFS 文件，首次创建 256 MiB 的 C 盘和 8 GiB 的 E 盘。浏览器为新 E 盘的扩展部分提供零填充。固件导入、卷创建及库记录共用导入日志；取消或失败时只清理本次创建的文件。E 盘通过客体文件服务接收文件。库的固件设置显示 **Mass memory (E:)**，启动时启用 ScreenPlay、WebGPU 及安装助手，默认离线。5800 保存的设备标识和可拆卸 E 盘仍按原来的方式读取。
+
+发布版向导验收使用原厂包和预构建包分别创建一台 N8。通过库的 **Power on** 进入手机，使用控制台 **Send Files…** 递送文件。完整浏览器用例还会通过 **Power → Suspend** 保存展开的通知面板，刷新后在库中重新开机，检查面板及触摸操作，并读取第二台 VM 的卷以检查隔离。
+
+```sh
+make -j3 build/v86_app.js build/symbian-import-worker.js build/libv86.mjs build/cpu-worker.js
+BROWSER_FOCUS=1 TIMEOUT_MS=1800000 TEST_ARTIFACT_DIR=build/n8-s5/library \
+  node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html webgpu=1 capture=1 apps=1 library=1
+```
+
+2026-12-02 此流程从空白盘无人值守运行通过。完整日志在 `build/n8-s5/library.log`，挂起与恢复画面在 `library/library-suspend-overlay.png` 和 `library/library-resume-touch.png`。另以 5800 归档实测库入口和原有网络配置，记录于 `build/n8-s5/5800-library.log`。

@@ -95,6 +95,9 @@ async function read_syborg_package(file, expected)
         const record = info.files[role === "phone" ? "c_seed" : role];
         images[role] = { name: record.name, size: record.bytes, sha256: record.sha256, bytes };
     }
+    if(info.profile === SYBORG_N8_PROFILE.id)
+        images.mass = { name: "Mass memory (E:)", size: SYBORG_N8_PROFILE.default_card_size,
+            sha256: SYBORG_N8_PROFILE.blank_mass_sha256 };
     const media = Object.fromEntries(Object.entries(images).map(([role, { size, sha256 }]) => [role, { size, sha256 }]));
     return { images, result: { media, manifest: file.name, profile: info.profile, firmware_version: info.firmware_version, seed: info.c_seed } };
 }
@@ -107,7 +110,7 @@ async function write_images(images, ids)
     for(const [role, image] of Object.entries(images))
     {
         const id = ids[role];
-        if(typeof id !== "string" || !/^[a-f0-9-]+-symbian-(?:manifest|rom|rofs|devicetree|phone)$/.test(id) ||
+        if(typeof id !== "string" || !/^[a-f0-9-]+-symbian-(?:manifest|rom|rofs|devicetree|phone|mass)$/.test(id) ||
             !id.endsWith("-" + role))
         {
             throw new Error("Invalid firmware import destination");
@@ -125,9 +128,11 @@ async function write_images(images, ids)
             }
             store.truncate(image.size);
             store.flush();
+            if(store.getSize() !== image.size) throw new Error("Unexpected stored size for " + image.name);
+            // The browser zero-fills a new extent. No firmware bytes are imported for E:.
+            if(role === "mass") continue;
             progress("Verifying the stored " + image.name + "…");
             const hash = new SHA256();
-            if(store.getSize() !== image.size) throw new Error("Unexpected stored size for " + image.name);
             for(let at = 0; at < image.size; at += CHUNK)
             {
                 const bytes = chunk.subarray(0, Math.min(CHUNK, image.size - at));

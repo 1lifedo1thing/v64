@@ -17,7 +17,7 @@ import { delete_state, hold_machine, running_machines, storage_space } from "../
 import { reset_ios_data } from "../ios_import.js";
 import { MACHINE_TYPES } from "../../machine_options.js";
 import { recover_symbian_imports } from "../symbian_import.js";
-import { SYBORG_DEVICE } from "../../symbian/catalog.js";
+import { syborg_device, SYBORG_DEVICE } from "../../symbian/catalog.js";
 import { ios_saved_label } from "../../ios/catalog.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
@@ -199,7 +199,7 @@ export async function open_library(root)
             });
             if(!draft.symbian) return store.put(draft);
             const lock = await hold_machine(draft.id);
-            if(!lock) throw new Error("Power off the " + SYBORG_DEVICE.name + " before changing these settings");
+            if(!lock) throw new Error("Power off the phone before changing these settings");
             try
             {
                 return await store.update(draft.id, current => {
@@ -251,8 +251,8 @@ export async function open_library(root)
             onclick: () => { selected = c.id; render(); },
             onkeydown: e => { if(e.key === "Enter" || e.key === " ") { selected = c.id; render(); } },
         }, h("span.vm-name", null, c.name), c.ios ? h("span.vm-state", null, ios_saved_label(c.ios)) :
-            c.symbian ? h("span.vm-state", null, c.machine.type === SYBORG_DEVICE.id ?
-                SYBORG_DEVICE.name + " (" + SYBORG_DEVICE.model + ") · " + c.symbian.sw_version : "Unavailable Symbian machine") : null,
+            c.symbian ? h("span.vm-state", null, c.machine.type === SYBORG_DEVICE.id && syborg_device(c.symbian.device) ?
+                syborg_device(c.symbian.device).name + " (" + c.symbian.model + ") · " + c.symbian.sw_version : "Unavailable Symbian machine") : null,
         h("span.vm-state", null, running.has(c.id) ? "Running in another tab" :
             c.suspended ? "Suspended" : "Powered off"))));
         const sidebar = h("aside.library-list", null,

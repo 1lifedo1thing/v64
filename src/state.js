@@ -232,8 +232,13 @@ async function preflight_host_state(cpu, state)
 async function install_legacy_state(cpu, state)
 {
     cpu.validate_state(state);
-    await preflight_host_state(cpu, state);
-    cpu.set_state(state);
+    const release = await cpu.prepare_device_state?.(state);
+    try
+    {
+        await preflight_host_state(cpu, state);
+        cpu.set_state(state);
+    }
+    finally { release?.(); }
 }
 
 /** @param {CPU} cpu @param {!ArrayBuffer} input */
@@ -882,16 +887,21 @@ export async function restore_state_stream(cpu, input)
         await read_packed_pages(reader, RECORD_RAM, 0, packed_size, bitmap, null, checksums);
         await read_packed_pages(reader, RECORD_EXTENDED, 0, extended_size, extended_bitmap, null, checksums);
         await reader.check_commit();
-        await preflight_host_state(cpu, state);
+        const release = await cpu.prepare_device_state?.(state);
+        try
+        {
+            await preflight_host_state(cpu, state);
 
-        cpu.zero_memory(0, memory_size);
-        reader.rewind(ram_start);
-        const record_index = await read_packed_pages(reader, RECORD_RAM, 0, packed_size, bitmap,
-            (page, bytes) => cpu.mem8.set(bytes, page * PAGE_SIZE), checksums, 0);
-        cpu.clear_extended_memory();
-        await read_packed_pages(reader, RECORD_EXTENDED, 0, extended_size, extended_bitmap,
-            (page, bytes) => cpu.extended_store.write(page, bytes), checksums, record_index);
-        cpu.set_state(state, true);
+            cpu.zero_memory(0, memory_size);
+            reader.rewind(ram_start);
+            const record_index = await read_packed_pages(reader, RECORD_RAM, 0, packed_size, bitmap,
+                (page, bytes) => cpu.mem8.set(bytes, page * PAGE_SIZE), checksums, 0);
+            cpu.clear_extended_memory();
+            await read_packed_pages(reader, RECORD_EXTENDED, 0, extended_size, extended_bitmap,
+                (page, bytes) => cpu.extended_store.write(page, bytes), checksums, record_index);
+            cpu.set_state(state, true);
+        }
+        finally { release?.(); }
     }
     finally { codec?.close(); }
 }

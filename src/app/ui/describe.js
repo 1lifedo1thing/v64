@@ -4,8 +4,8 @@
 
 import { format_size } from "./dom.js";
 import { ios_restore, ios_saved_label } from "../../ios/catalog.js";
-import { SYBORG_DEVICE } from "../../symbian/catalog.js";
-import { SYBORG_MIB, SYBORG_PROFILE } from "../../symbian/syborg_profile.js";
+import { syborg_device } from "../../symbian/catalog.js";
+import { SYBORG_MACHINE, SYBORG_MIB } from "../../symbian/syborg_profile.js";
 import { NIC_LABELS, SOUND_LABELS } from "./panels/devices.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
@@ -40,13 +40,15 @@ export function describe_image(image)
  */
 export function hardware_rows(c)
 {
-    if(c.symbian && c.machine.type === SYBORG_DEVICE.id) return [
-        ["Device", SYBORG_DEVICE.family + " · " + SYBORG_DEVICE.name + " (" + SYBORG_DEVICE.model + ")"],
+    const phone = c.symbian && c.machine.type === SYBORG_MACHINE && syborg_device(c.symbian.device);
+    if(phone) return [
+        ["Device", phone.family + " · " + phone.name + " (" + phone.model + ")"],
         ["Firmware", c.symbian.sw_version],
-        ["Processor", SYBORG_PROFILE.cpu],
-        ["Memory", SYBORG_PROFILE.ram_size / SYBORG_MIB + " MiB"],
+        ["Processor", phone.profile.cpu],
+        ["Memory", phone.profile.ram_size / SYBORG_MIB + " MiB"],
         ["Phone memory (C:)", describe_image(c.symbian.media.phone)],
-        ["Transfer card (E:)", c.symbian.sd ? describe_image(c.symbian.sd) : "Temporary blank card"],
+        c.symbian.media.mass ? ["Mass memory (E:)", describe_image(c.symbian.media.mass)] :
+            ["Transfer card (E:)", c.symbian.sd ? describe_image(c.symbian.sd) : "Temporary blank card"],
     ];
     if(c.ios)
     {

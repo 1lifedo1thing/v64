@@ -3,16 +3,18 @@ import { syborg_controls } from "../../src/app/ui/syborg_controls.js";
 import { SYBORG_N8_DEVICE } from "../../src/symbian/catalog.js";
 import { check_belle_delivery, check_installed_notes } from "./syborg_sis_checks.js";
 
-const screen = document.querySelector("#screen");
+let screen = document.querySelector("#screen");
+let library;
 const result = document.querySelector("#result");
 const args = new URLSearchParams(location.search);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const log = message => document.querySelector("#log").append(message + "\n");
 const media = name => ({ url: new URL("/build/n8-s1/assembled/" + name, location.href).href });
 const serial = [];
-const apps_key = "n8-belle-apps";
+const apps_key = args.has("library") ? "n8-belle-library-apps" : "n8-belle-apps";
 const apps = args.has("apps") && !args.has("observe") ?
     JSON.parse(sessionStorage.getItem(apps_key) || "null") || { id: crypto.randomUUID() } : null;
+const snapshot_id = args.has("snapshot") && !args.has("reuse") ? crypto.randomUUID() : null;
 let vm, failure;
 async function artifact(name, body)
 {
@@ -173,7 +175,7 @@ async function interactive()
     await match("cold-notifications", [12, 120, 309, 113]);
     await drag(179, 618, 179, 94);
     await match("cold-home-return", home);
-    const menu_button = document.querySelector('[data-key="menu"]');
+    const menu_button = screen.ownerDocument.querySelector('[data-key="menu"]');
     menu_button.click();
     await match("first-menu", menu);
     await tap(68, 500);
@@ -421,7 +423,7 @@ async function close_notes()
 
 async function app_disk_check(version, files)
 {
-    await vm.stop();
+    if(vm.is_running()) await vm.stop();
     await check_installed_notes(await window.belle.volume("c"), version, { belle: true, marker: note_text });
     await check_belle_delivery(await window.belle.volume("e"), files);
 }
@@ -430,13 +432,17 @@ async function apps_power_off()
 {
     const start = serial.length;
     await scan_key(0xA6, 2400);
-    await wait_until("Guest reached power state S5", async () => await vm.power_state() === "S5", 45000);
+    if(library)
+        await library.until("guest powered off in the console", () => library.doc().querySelector(".console-notice")?.textContent.includes("Power on again"));
+    else
+        await wait_until("Guest reached power state S5", async () => await vm.power_state() === "S5", 45000);
     assert(serial_since(start, /ch 35 deliver .* 66 00 00/), "Missing native modem power-off response");
 }
 
 async function prepare_apps_boot()
 {
-    await setup();
+    if(library) await interactive();
+    else await setup();
     await wait_until("Belle file bridge ready", () => serial.some(line => bridge_ready.test(line)), 170000);
     await apps_power_off();
     await artifact("apps-setup-serial.txt", serial.join("\n"));
@@ -450,8 +456,12 @@ async function first_apps_boot()
     // Start the first installation after the guest's background application startup.
     await wait_until("Belle background application startup", () => serial.some(line => background_apps_ready.test(line)), 150000);
     const file = await transfer_files(1);
-    await vm.symbian_send_file(existing_file);
-    await vm.symbian_send_file(file);
+    if(library) await library.deliver([existing_file, file]);
+    else
+    {
+        await vm.symbian_send_file(existing_file);
+        await vm.symbian_send_file(file);
+    }
     const start = await open_package(file, "apps-cancel-confirmation", install_dialog);
     await app_advance("apps-after-cancel", install_dialog, apps_home, () => tap(260, 425));
     await wait_until("Native install cancelled", () => serial_since(start, cancelled_install) &&
@@ -513,11 +523,134 @@ async function second_apps_boot()
     await artifact("apps-after-reload-serial.txt", serial.join("\n"));
 }
 
-async function boot()
+async function save_active_desktop()
 {
+    if(!args.has("reuse")) await setup();
+    await see("snapshot-home", apps_home, 180000);
+    await wait_until("Belle startup complete", () => serial.includes("System start ok"), 150000);
+    const notifications = await reference("cold-notifications", [12, 120, 309, 113]);
+    await app_advance("snapshot-notifications", apps_home, data => distance(data, notifications) < 32,
+        () => drag(185, 7, 185, 470));
+    await vm.stop();
+    const expected = read_pixels(await shot());
+    const saved = await vm.get_diagnostics();
+    assert(saved.syborg_graphics.frames > 0 && saved.syborg_graphics.snapshot_history_bytes > 0,
+        "Expected an active ScreenPlay history");
+    const chunks = [];
+    await vm.save_state_stream(bytes => { chunks.push(bytes); });
+    const snapshot = new Blob(chunks);
+    log("Saved active desktop with " + saved.syborg_graphics.frames + " frames, " +
+        saved.syborg_graphics.snapshot_history_bytes + " graphics bytes (" +
+        saved.syborg_graphics.snapshot_history_stored_bytes + " stored) and " + snapshot.size + " snapshot bytes");
+    return { snapshot, expected, saved };
+}
+
+async function check_snapshot_rejection(source, reason)
+{
+    let failure;
+    try { await vm.restore_state_stream(source); }
+    catch(error) { failure = error; }
+    assert(failure && reason.test(failure.message), failure?.message || "Unexpectedly restored an incompatible snapshot");
+    log(failure.message.split("\n", 1)[0]);
+}
+
+async function restore_active_desktop({ snapshot, expected, saved })
+{
+    const start = serial.length;
+    let first_pass_complete = false;
+    const cancelled = {
+        size: snapshot.size,
+        async read(offset, length)
+        {
+            if(first_pass_complete) throw new Error("Cancelled after snapshot preflight");
+            const bytes = new Uint8Array(await snapshot.slice(offset, offset + length).arrayBuffer());
+            first_pass_complete = offset + length === snapshot.size;
+            return bytes;
+        },
+    };
+    await check_snapshot_rejection(cancelled, /Cancelled after snapshot preflight/);
+    const after_failure = await vm.get_diagnostics();
+    assert(!vm.is_running() && after_failure.syborg_graphics.frames === 0, "Cancelled restore published staged graphics");
+    await vm.restore_state_stream(snapshot);
+    assert(!vm.is_running(), "The restored Worker started without run()");
+    const restored = await vm.get_diagnostics();
+    assert(restored.syborg_graphics.frames === saved.syborg_graphics.frames &&
+        restored.syborg_graphics.snapshot_history_bytes === saved.syborg_graphics.snapshot_history_bytes,
+        "Cold restore did not recover the active graphics state");
+    assert(restored.pc === saved.pc && restored.cores[0].state === saved.cores[0].state,
+        "The new Worker did not recover the suspended CPU state");
+    await see("snapshot-restored-while-stopped", data => data.every((value, index) => value === expected[index]), 30000);
+    await vm.run();
+    const notifications = await reference("cold-notifications", [12, 120, 309, 113]);
+    await app_advance("snapshot-desktop-after-touch", data => distance(data, notifications) < 32, apps_home,
+        () => drag(179, 618, 179, 94));
+    const moved = await vm.get_diagnostics();
+    assert(moved.syborg_graphics.frames > restored.syborg_graphics.frames &&
+        !serial_since(start, /^SYBROFS:|^System start ok/), "The restored desktop did not continue composing");
+    await artifact("restored-serial.txt", serial.slice(start).join("\n"));
+}
+
+async function suspend_library_desktop()
+{
+    await vm.run();
+    const sample = await reference("first-menu", menu);
+    await app_advance("library-home-before-suspend", data => distance(data, sample) < 32, apps_home, () => scan_key(0xB4));
+    const box = [12, 120, 309, 113];
+    const overlay = await reference("cold-notifications", box);
+    await app_advance("library-suspend-overlay", apps_home, data => distance(data, overlay) < 32, () => drag(185, 7, 185, 470));
+    const frames = (await vm.get_diagnostics()).syborg_graphics.frames;
+    const page = library.doc();
+    library.button(page, "Power").click();
+    page.querySelector("#menu_suspend").click();
+    await library.until("suspended machine", async () => (await library.store.get(library.config.id)).suspended?.size > 0 &&
+        page.querySelector(".console-notice")?.textContent.includes("Suspended ("));
+    sessionStorage.setItem(apps_key, JSON.stringify({ ...apps, suspended_frames: frames }));
+}
+
+async function check_library_resume()
+{
+    await match("cold-notifications", [12, 120, 309, 113], 60000);
+    const before = (await vm.get_diagnostics()).syborg_graphics.frames;
+    assert(before >= apps.suspended_frames && !serial.some(line => /^SYBROFS:|^System start ok/.test(line)),
+        "The library cold booted instead of resuming the active desktop");
+    await drag(179, 618, 179, 94);
+    await see("library-resume-touch", apps_home);
+    assert((await vm.get_diagnostics()).syborg_graphics.frames > before, "Resumed desktop stopped composing");
+    await library.until("consumed library snapshot", async () => !(await library.store.get(library.config.id)).suspended);
+    await library.isolated();
+}
+
+function watch_guest()
+{
+    let line = "";
+    vm.add_listener("serial0-output-byte", byte => {
+        if(byte !== 10) { if(byte !== 13) line += String.fromCharCode(byte); return; }
+        serial.push(line);
+        if(/^(SYBROFS:|System start ok|FAULT:)|DisplayDriver open .* by EwSrv.exe::Wserv|homescreen\.exe::.* sets 101f8766\/43/.test(line)) log(line);
+        if(/^FAULT:|^Thread EwSrv\.exe::Wserv Panic/i.test(line)) failure = new Error(line);
+        line = "";
+    });
+    vm.add_listener("emulator-error", error => { failure = error; });
+}
+
+async function boot(start = true, disk_id, manifest = media("manifest.json"))
+{
+    if(args.has("library"))
+    {
+        const { open_belle_library } = await import("../app/syborg_belle_library.js");
+        screen.hidden = true;
+        library = await open_belle_library(log);
+        vm = library.vm;
+        screen = library.screen;
+        watch_guest();
+        await library.until("Belle running with its native screen", () => vm.is_running() &&
+            screen.querySelector("canvas")?.width === 360 && screen.querySelector("canvas").height === 640);
+        window.belle = { vm, capture, serial, screen, tap, drag, volume: library.volume };
+        return library.close;
+    }
     let disks = await navigator.storage.getDirectory();
     for(const name of ["v86", "disks"]) disks = await disks.getDirectoryHandle(name, { create: true });
-    const id = apps?.id || (args.has("reuse") ? "n8-screenplay-test" :
+    const id = disk_id || apps?.id || snapshot_id || (args.has("reuse") ? "n8-screenplay-test" :
         args.has("loss") ? "n8-screenplay-loss" : crypto.randomUUID());
     const volumes = [];
     for(const [letter, mib] of [["c", 256], ["e", 8192]])
@@ -537,32 +670,24 @@ async function boot()
         cpu_worker: true, cpu_worker_url: "/build/cpu-worker.js", wasm_path: "/build/v86-arm64.wasm",
         screen: { container: screen }, graphics_adapter: "none", net_device: { type: "none" },
         autostart: false, disable_keyboard: true, disable_mouse: true,
-        symbian: { manifest: media("manifest.json"), rom: media("ROM.img"), rofs: media("ROM.rofs"),
+        symbian: { manifest, rom: media("ROM.img"), rofs: media("ROM.rofs"),
             devicetree: media("syborg.dtb"), nvmemory: volumes[0], nvmemory2: volumes[1], install_bridge: args.has("apps"), webgpu: !args.has("disabled"), network: false },
     });
     const controls = syborg_controls(screen, (scan, down) => vm.symbian_send_key(scan, down),
         (x, y, down) => vm.symbian_set_touch(x, y, down), () => vm.is_running(), SYBORG_N8_DEVICE);
-    let line = "";
-    vm.add_listener("serial0-output-byte", byte => {
-        if(byte !== 10) { if(byte !== 13) line += String.fromCharCode(byte); return; }
-        serial.push(line);
-        if(/^(SYBROFS:|System start ok|FAULT:)|DisplayDriver open .* by EwSrv.exe::Wserv|homescreen\.exe::.* sets 101f8766\/43/.test(line)) log(line);
-        if(/^FAULT:|^Thread EwSrv\.exe::Wserv Panic/i.test(line)) failure = new Error(line);
-        line = "";
-    });
-    vm.add_listener("emulator-error", error => { failure = error; });
+    watch_guest();
     await new Promise((resolve, reject) => {
         vm.add_listener("emulator-loaded", resolve);
         vm.add_listener("emulator-error", reject);
     });
-    await vm.run();
+    if(start) await vm.run();
     const volume = async letter => (await disks.getFileHandle(id + "-" + letter + ".img")).getFile();
     window.belle = { vm, capture, serial, screen, tap, drag, volume };
     return async keep => {
         controls.dispose();
         await vm.destroy();
         screen.closest(".syborg-phone")?.replaceWith(screen);
-        if(!keep && !args.has("reuse"))
+        if(!keep && (disk_id || !args.has("reuse")))
             for(const letter of ["c", "e"]) await disks.removeEntry(id + "-" + letter + ".img");
     };
 }
@@ -588,11 +713,27 @@ try
         }
         else if(apps)
         {
-            if(apps.saved)
+            if(library && apps.suspended_frames)
+            {
+                await check_library_resume();
+                sessionStorage.removeItem(apps_key);
+                sessionStorage.removeItem("n8-s5-library-id");
+                sessionStorage.removeItem("n8-s5-other-id");
+                success = "PASS release wizard, isolated N8 disks, stock desktop and Notes lifecycle, active library suspend and resume";
+            }
+            else if(apps.saved)
             {
                 await second_apps_boot();
-                sessionStorage.removeItem(apps_key);
-                success = "PASS Belle cancelled, installed, saved, cold reopened, upgraded and uninstalled Notes";
+                if(library)
+                {
+                    await suspend_library_desktop();
+                    reload = true;
+                }
+                else
+                {
+                    sessionStorage.removeItem(apps_key);
+                    success = "PASS Belle cancelled, installed, saved, cold reopened, upgraded and uninstalled Notes";
+                }
             }
             else if(apps.prepared)
             {
@@ -605,10 +746,27 @@ try
                 reload = true;
             }
         }
+        else if(args.has("snapshot"))
+        {
+            const state = await save_active_desktop();
+            await close(true);
+            close = null;
+            const wrong_disks = await boot(false, crypto.randomUUID());
+            try { await check_snapshot_rejection(state.snapshot, /disk|volume/i); }
+            finally { await wrong_disks(false); }
+            const response = await fetch(media("manifest.json").url);
+            const wrong_manifest = await new Blob([await response.blob(), "\n"]).arrayBuffer();
+            const wrong_firmware = await boot(false, undefined, { buffer: wrong_manifest });
+            try { await check_snapshot_rejection(state.snapshot, /same Syborg firmware/); }
+            finally { await wrong_firmware(true); }
+            close = await boot(false);
+            await restore_active_desktop(state);
+            success = "PASS active Belle desktop restored in a new CPU Worker; touch and composition continued";
+        }
         else if(args.has("loss") && sessionStorage.getItem("n8-loss-reopen"))
         {
             await match("cold-home-return", [23, 480, 315, 85], 240000);
-            document.querySelector('[data-key="menu"]').click();
+            screen.ownerDocument.querySelector('[data-key="menu"]').click();
             await match("first-menu", [10, 38, 340, 242]);
             sessionStorage.removeItem("n8-loss-reopen");
             success = "PASS WebGPU device loss stopped the VM, flushed both disks and allowed cold reopening to the English desktop";
@@ -632,7 +790,7 @@ try
                     close = await boot();
                     if(screen.querySelector("canvas") !== canvas) throw new Error("The second VM replaced the page canvas");
                     await match("cold-home-return", [23, 480, 315, 85], 240000);
-                    document.querySelector('[data-key="menu"]').click();
+                    screen.ownerDocument.querySelector('[data-key="menu"]').click();
                     await match("first-menu", [10, 38, 340, 242]);
                     success = "PASS cold reopen on the same page after WebGPU device loss";
                 }

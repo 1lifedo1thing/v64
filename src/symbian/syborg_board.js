@@ -159,6 +159,7 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
     boot.rofs = null;
 
     create_platform(cpu, boot);
+    const belle = boot.profile === SYBORG_N8_PROFILE;
     const screenplay = boot.screenplay;
     map_offline_slots(cpu, !!graphics || !!screenplay);
     screenplay?.attach();
@@ -168,8 +169,8 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
     const irq = syborg_irq_controller(cpu);
     const timer = syborg_timer(cpu, irq.source(1));
     const audio = syborg_audio(cpu, bus);
-    const modem = syborg_modem(cpu, irq, boot.network, bus, audio, boot.profile === SYBORG_N8_PROFILE);
-    const install = syborg_install_channel(bus, bytes => ports[1].queue_packet(bytes), boot.install_bridge, boot.profile === SYBORG_N8_PROFILE);
+    const modem = syborg_modem(cpu, irq, boot.network, bus, audio, belle);
+    const install = syborg_install_channel(bus, bytes => ports[1].queue_packet(bytes), boot.install_bridge, belle);
     const ports = [0, 1, 2, 3].map(port => syborg_uart(cpu, bus, port, irq.source(5 + port),
         port === 1 && boot.install_bridge ? install.receive : null));
     const [nvmemory, nvmemory2] = boot.disks;
@@ -196,17 +197,28 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
         destroy() { screenplay?.destroy(); },
         get_state()
         {
-            if(screenplay) throw new Error("Saving an active Belle ScreenPlay context requires graphics snapshot support");
-            return [boot.identity, devices.map(device => device.get_state()), gpu?.get_state() ?? null,
+            const state = [boot.identity, devices.map(device => device.get_state()), gpu?.get_state() ?? null,
                 boot.network, audio.get_state(), install.get_state(), accelerometer.get_state()];
+            if(belle) state.push([1, boot.install_bridge, screenplay?.get_state() ?? null]);
+            return state;
         },
         check_state(state)
         {
-            if(screenplay) throw new Error("Restoring a Belle ScreenPlay context requires graphics snapshot support");
             if(state?.[0] !== boot.identity || state[1]?.length !== devices.length)
                 throw new Error("The snapshot requires the same Syborg firmware and device layout");
             if(!!state[2] !== !!gpu || gpu && (!(state[2] instanceof Uint32Array) || state[2].length !== 10))
                 throw new Error("The snapshot requires the original Syborg graphics backend");
+            if(belle)
+            {
+                const mode = state[7];
+                if(mode !== undefined && (!Array.isArray(mode) || mode.length !== 3 || mode[0] !== 1 || typeof mode[1] !== "boolean"))
+                    throw new Error("Unsupported Belle snapshot configuration");
+                if(!!mode?.[2] !== !!screenplay)
+                    throw new Error("The snapshot requires the original Belle ScreenPlay mode");
+                if((mode?.[1] ?? false) !== boot.install_bridge)
+                    throw new Error("The snapshot requires the original Belle installer bridge mode");
+                screenplay?.check_state(mode[2]);
+            }
             if((state[3] === true) !== !!boot.network)
                 throw new Error("The snapshot requires the original Syborg network mode");
             if(state[6] !== undefined && (!Array.isArray(state[6]) || !syborg_orientation(state[6][0]) ||
@@ -215,10 +227,12 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
             disks[0].check_state(state[1][devices.length - 2]);
             disks[1].check_state(state[1][devices.length - 1]);
         },
+        prepare_state: screenplay ? state => screenplay.prepare_state(state[7][2]) : undefined,
         set_state(state)
         {
             devices.forEach((device, index) => device.set_state(state[1][index]));
             gpu?.set_state(state[2]);
+            screenplay?.set_state(state[7][2]);
             audio.set_state(state[4]);
             install.set_state(state[5]);
             accelerometer.set_state(state[6]);

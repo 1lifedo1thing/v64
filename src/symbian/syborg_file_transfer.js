@@ -22,7 +22,8 @@ export async function send_belle_file(file, send, signal)
     if(typeof name !== "string" || !name.length || name.length + dir.length > 256 ||
         /^ |[. ]$|[\x00-\x1F"*/:<>?\\|\uFFFE\uFFFF]/.test(name))
         throw new Error("Choose a filename that fits in " + dir);
-    if(!(file instanceof Blob) || file.size > 0x7FFFFFFF) throw new Error("File exceeds the Symbian RFile size limit");
+    if(typeof file.slice !== "function" || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > 0x7FFFFFFF)
+        throw new Error("Expected a file within the Symbian RFile size limit");
 
     async function transmit(packet)
     {

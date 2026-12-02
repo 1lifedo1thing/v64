@@ -123,7 +123,12 @@ try
     check(JSON.stringify(original_report.media) === JSON.stringify(prebuilt_report.media), "Original and prebuilt imports differ");
     for(const [role, pin] of Object.entries(SYBORG_N8_REFERENCE))
         if(role !== "composition") check(original_report.media[role].sha256 === pin.sha256, role + " differs from S0");
-    await rejects(() => import_syborg_package(stock, original_report, "Unsupported browser VM", "", { store }), /currently create Nokia 5800/);
+    const stop = new AbortController();
+    await rejects(() => import_syborg_package(prebuilt_sparse, prebuilt_report, "Interrupted Nokia N8", "", {
+        store, signal: stop.signal, progress: message => {
+            if(message.includes("Writing Mass memory")) stop.abort(new Error("Interrupted E: creation"));
+        },
+    }), /Interrupted E: creation/);
 
     await check_existing();
     const ids = Object.fromEntries(Object.keys(prebuilt_report.media).map(role => [role, crypto.randomUUID() + "-symbian-" + role]));
@@ -134,6 +139,9 @@ try
         const seed = await (await disks.getFileHandle(ids.phone + ".img")).getFile();
         check(seed.size === SYBORG_N8_PROFILE.c_seeds.blank.bytes, "Wrong staged C: size");
         check(new Uint8Array(await seed.slice(-512).arrayBuffer()).every(byte => byte === 0), "Staged blank C: is not zero-filled");
+        const mass = await (await disks.getFileHandle(ids.mass + ".img")).getFile();
+        check(mass.size === 8 * 1024 ** 3 && new Uint8Array(await mass.slice(-512).arrayBuffer()).every(byte => !byte),
+            "Wrong staged E: size or contents above 4 GiB");
     }
     finally
     {
