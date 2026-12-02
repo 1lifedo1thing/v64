@@ -398,7 +398,7 @@
                 if (this.device !== device) return;   // already replaced
                 if (info && info.reason === "destroyed") return;
                 console.error("[webgpu-host] GPUDevice lost", info && info.message);
-                this.recover();
+                if (this.options.recoverDevice !== false) return this.recover();
             }).catch(() => { /* a destroyed device rejecting is not an error */ });
         }
 
@@ -466,7 +466,25 @@
         hosts.delete(canvas);
     }
 
-    const api = { V86GPUHost, GPUErrorLog, GPUResourceRegistry, acquire, reset, DEFAULT_FEATURES, srgbSiblingOf };
+    // Belle stops the guest on loss and cold boots with a new device. Its
+    // presenter owns this host for the lifetime of one VM.
+    function acquireExclusive(canvas) {
+        if (hosts.has(canvas)) throw new Error("The canvas already has a WebGPU host");
+        return acquire(canvas, { recoverDevice: false });
+    }
+
+    function releaseExclusive(host) {
+        if (host.options.recoverDevice !== false || hosts.get(host.canvas) !== host) return;
+        reset(host.canvas);
+        host.destroyed = true;
+        host.deviceLostHandlers.clear();
+        host.context?.unconfigure();
+        host.device?.destroy();
+        host.context = host.device = null;
+    }
+
+    const api = { V86GPUHost, GPUErrorLog, GPUResourceRegistry, acquire, reset,
+        acquireExclusive, releaseExclusive, DEFAULT_FEATURES, srgbSiblingOf };
     global.V86GPUHost = api;
     if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -1677,7 +1677,7 @@ A64CPU.prototype.get_diagnostics = function(include_steps = false)
 {
     const exports = this.wm.exports;
     const nand = this.devices?.apple_nand;
-    const syborg_graphics = this.devices.syborg && this.devices.gles?.device["syborg"]?.["summary"]();
+    const syborg_graphics = this.devices.syborg && (this.boot_files.screenplay?.summary() || this.devices.gles?.device["syborg"]?.["summary"]());
     const power = ["on", "off", "on-pending"];
     const psci = this.machine_state_bytes(1);
     const cores = this.each_core(core => {

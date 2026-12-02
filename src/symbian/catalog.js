@@ -1,4 +1,4 @@
-import { SYBORG_MACHINE, SYBORG_PROFILE } from "./syborg_profile.js";
+import { SYBORG_MACHINE, SYBORG_N8_PROFILE, SYBORG_PROFILE } from "./syborg_profile.js";
 
 // Each listed device has a firmware importer and a machine implementation.
 export const SYBORG_DEVICE = {
@@ -23,6 +23,17 @@ export const SYBORG_DEVICE = {
             { id: "power", label: "Phone power", scan: 0xA6 },
             { id: "media", label: "Media", scan: 0xF0 },
         ],
+    },
+};
+// RM-596 switch.dll uses the same side-key scan codes as the 5800.
+// Its only front key is Menu. Rotation is delivered by the sensor.
+export const SYBORG_N8_DEVICE = {
+    id: SYBORG_N8_PROFILE.id, family: "Belle Refresh", name: "Nokia N8", model: SYBORG_N8_PROFILE.model,
+    orientation_keys: null,
+    controls: {
+        front: SYBORG_DEVICE.controls.front.filter(key => key.id === "menu"),
+        side: SYBORG_DEVICE.controls.side,
+        top: SYBORG_DEVICE.controls.top.filter(key => key.id === "power"),
     },
 };
 export const SYMBIAN_DEVICES = [SYBORG_DEVICE];

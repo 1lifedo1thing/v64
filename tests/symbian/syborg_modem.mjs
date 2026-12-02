@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { syborg_modem } from "../../src/symbian/syborg_modem.js";
 
-function fixture(network = false)
+function fixture(network = false, belle = false)
 {
-    let now = 0, resets = 0;
+    let now = 0, resets = 0, power_offs = 0;
     const mmio = new Map(), levels = new Map(), listeners = new Map(), traffic = [];
     const modem = syborg_modem({
         clock: { now: () => now, wall_time: () => Date.UTC(2026, 10, 20, 12, 34, 56) },
-        wm: { exports: { "a64_request_reset": () => resets++ } },
+        wm: { exports: { "a64_request_reset": () => resets++, "a64_request_power_off": () => power_offs++ } },
         io: { register_mmio(address, size, handler) {
             assert.equal(size, 0x2000);
             mmio.set(address, handler);
@@ -16,7 +16,7 @@ function fixture(network = false)
     }, { source: irq => level => levels.set(irq, level) }, network, {
         register: (name, handler) => listeners.set(name, handler),
         send: (name, data) => traffic.push([name, data]),
-    });
+    }, null, belle);
     const port = address => {
         const { read, write } = mmio.get(address);
         function send(channel, kind, bytes = [], length = bytes.length)
@@ -38,7 +38,8 @@ function fixture(network = false)
         }
         return { read, write, send, take, count: () => read(0x10, 4) };
     };
-    return { modem, first: port(0xC0019000), second: port(0xC001B000), levels, resets: () => resets, traffic,
+    return { modem, first: port(0xC0019000), second: port(0xC001B000), levels,
+        resets: () => resets, power_offs: () => power_offs, traffic,
         receive: frame => listeners.get("net0-receive")(frame),
         advance: ms => modem.poll(now += ms) };
 }
@@ -157,6 +158,81 @@ test("Syborg modem answers offline queries on the requesting port and channel", 
     assert.deepEqual(first.take(0x0107).slice(16, 23), [7, 234, 11, 20, 12, 34, 56]);
     assert.equal(levels.get(15), false);
     assert.equal(levels.get(16), false);
+});
+
+test("Belle reports no SIM to SystemAdaptation when it subscribes", () => {
+    const { first, second, modem } = fixture(false, true);
+    const startup = 0x0323, telephony = 0x0207;
+    first.send(telephony, 3);
+    first.send(telephony, 2, [9, 0xEF]);
+    assert.equal(first.count(), 0);
+    second.send(startup, 3);
+    second.send(startup, 2, [9, 0xEF, 0x08, 0x10, 0xC8, 0x1E]);
+    const snapshot = modem.get_state();
+    const no_sim = [0, 0x6C, 0, 9, 6, 0, 35, 0, 0, 0xEF, 5, 6];
+    assert.deepEqual(second.take(startup), no_sim);
+    modem.set_state(snapshot);
+    assert.deepEqual(second.take(startup), no_sim);
+    second.send(startup, 2, [9, 0xEF]);
+    assert.equal(second.count(), 0);
+    second.send(startup, 1, request(9, 14, 0xC0, 0, 0));
+    assert.deepEqual(second.take(startup).slice(8), [14, 0xC1, 0, 6, 0, 255, 0, 0]);
+    assert.equal(second.count(), 0);
+    second.send(startup, 4);
+    second.send(startup, 3);
+    second.send(startup, 2, [9, 0xEF]);
+    assert.deepEqual(second.take(startup), no_sim);
+});
+
+test("Belle answers the TSY and SystemAdaptation boot queries from the RM-596 reference", () => {
+    const { first, second } = fixture(false, true);
+    const telephony = 0x0207, accessory = 0x040C, startup = 0x0323;
+    first.send(telephony, 3);
+    first.send(accessory, 3);
+    second.send(startup, 3);
+    const replies = [
+        [first, telephony, 0x23, 0x04, 0x05, [0, 1, 1, 0x10, ...Array(14).fill(0)]],
+        [first, telephony, 0xC8, 0x0B, 0xF0, [1, 0x0B, 0, 0, 0, 0]],
+        [first, telephony, 0xC8, 0x36, 0x37, [0, 1, 0x2C, 4, 1, 0]],
+        [first, telephony, 0xC8, 0x00, 0x01, [0, 1, 0, 4, 6, 0]],
+        [first, telephony, 0xC9, 0x24, 0x25, [0, 0]],
+        [first, accessory, 0x1C, 0x9E, 0x9F, [1, ...Array(11).fill(0)]],
+        [second, startup, 0x19, 0x19, 0x1A, [0, 0]],
+    ];
+    for(const [port, channel, resource, id, response, payload] of replies)
+    {
+        port.send(channel, 1, request(resource, 4, id));
+        assert.deepEqual(port.take(channel), [
+            0, 0x6C, 0, resource, payload.length + 4, 0, channel & 255, 0, 4, response, ...payload,
+        ]);
+    }
+    const rm356 = fixture().first;
+    rm356.send(telephony, 3);
+    rm356.send(telephony, 1, request(0xC8, 4, 0x36));
+    assert.equal(rm356.count(), 0);
+});
+
+test("Belle defers language restart and power off until the disks can finish writing", () => {
+    const { modem, second, advance, resets, power_offs } = fixture(false, true);
+    const startup = 0x0323;
+    second.send(startup, 3);
+    second.send(startup, 1, request(0x15, 0x16, 6, 7, 0));
+    assert.deepEqual(second.take(startup).slice(8), [0x16, 0x69, 0, 0]);
+    assert.equal(advance(2999), 1);
+    assert.equal(resets(), 0);
+    assert.equal(advance(1), Infinity);
+    assert.equal(resets(), 1);
+    second.send(startup, 1, request(0x15, 0x18, 3, 0, 0));
+    assert.deepEqual(second.take(startup).slice(8), [0x18, 0x66, 0, 0]);
+    const pending = modem.get_state();
+    modem.reset();
+    assert.equal(advance(1), Infinity);
+    modem.set_state(pending);
+    assert.equal(advance(2998), 1);
+    assert.equal(power_offs(), 0);
+    assert.equal(advance(1), Infinity);
+    assert.equal(power_offs(), 1);
+    assert.equal(resets(), 1);
 });
 
 test("Syborg modem defers DSP completion and cancels it at close or reset", () => {

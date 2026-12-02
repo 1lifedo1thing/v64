@@ -1,7 +1,8 @@
 import { syborg_key, syborg_touch } from "../symbian/syborg_input.js";
 import { syborg_orientation } from "../symbian/syborg_accelerometer.js";
 import { syborg_boot_files } from "../symbian/syborg_board.js";
-import { SYBORG_BOOT_FILES, SYBORG_MACHINE } from "../symbian/syborg_profile.js";
+import { prepare_syborg_screenplay } from "../symbian/syborg_screenplay.js";
+import { SYBORG_BOOT_FILES, SYBORG_MACHINE, SYBORG_N8_PROFILE } from "../symbian/syborg_profile.js";
 import { SYBORG_WISP_OPTIONS } from "../symbian/syborg_packet_data.js";
 import { wasm_fallback_path } from "./wasm_paths.js";
 import { instantiate_v86, memory_import } from "../parallel/relocate.js";
@@ -163,33 +164,71 @@ V86.prototype.create_adapter_renderer = async function(options, host)
  * (libv86-webgpu.js) and a browser screen; null otherwise or if it fails
  * @return {!Promise<Object>}
  */
-V86.prototype.gles_screen_compositor = async function()
+V86.prototype.gles_screen_compositor = async function(exclusive = false)
 {
     const Compositor = globalThis["V86WebGPUCompositor"], hosts = globalThis["V86GPUHost"];
     const screen_adapter = this.screen_adapter;
     if(typeof Compositor !== "function" || !hosts || !screen_adapter || !screen_adapter.claim_canvas) return null;
     const canvas = screen_adapter.claim_canvas("webgpu");
     const compositor = new Compositor(canvas);
+    let host;
+    const release = () => {
+        compositor["destroy"]();
+        if(exclusive && host) hosts["releaseExclusive"](host);
+    };
     try
     {
-        compositor["useHost"](hosts["acquire"](canvas, undefined));
-        await compositor["attach"](hosts["acquire"](canvas, undefined));
+        host = exclusive ? hosts["acquireExclusive"](canvas) : hosts["acquire"](canvas, undefined);
+        await compositor["attach"](host);
     }
     catch(e)
     {
-        dbg_log("GLES: the screen's compositor did not start (" + e + "): frames are read back", LOG_VGA);
-        compositor["destroy"]();
+        dbg_log("GLES: the screen's compositor did not start (" + e + ")", LOG_VGA);
+        release();
         screen_adapter.use_canvas2d();
         return null;
     }
     if(this.destroyed)
     {
-        compositor["destroy"]();
+        release();
         return null;
     }
     screen_adapter.set_backend(compositor);
     this.gles_compositor = compositor;
+    if(exclusive) this.belle_compositor_release = release;
     return compositor;
+};
+
+V86.prototype.attach_belle_display = async function(enabled)
+{
+    if(!enabled)
+    {
+        if(this.screen_container) throw new Error("Enable symbian.webgpu to display the Nokia Belle desktop");
+        return;
+    }
+    const compositor = await this.gles_screen_compositor(true);
+    if(!compositor) throw new Error("Nokia Belle requires the WebGPU screen compositor and an available GPU adapter");
+    const device = compositor["host"]["device"];
+    device.lost.then(() => {
+        if(!this.destroyed && this.gles_compositor === compositor) this.belle_display_lost();
+    });
+};
+
+V86.prototype.belle_display_lost = function()
+{
+    if(this.destroyed || this.belle_graphics_lost) return;
+    this.belle_graphics_lost = true;
+    this.gles_compositor?.["detach"]();
+    this.screen_adapter?.pause();
+    // Stop the guest and flush its writable disks before reporting the loss.
+    this.stop().then(() => this.emulator_bus.send("emulator-error",
+        new Error("Nokia Belle graphics device lost. Reopen the machine to resume from its disks.")),
+        error => this.emulator_bus.send("emulator-error", error));
+};
+
+V86.prototype.check_belle_graphics = function()
+{
+    if(this.belle_graphics_lost) throw new Error("Reopen the machine after loss of its Belle graphics device");
 };
 
 /**
@@ -269,7 +308,7 @@ export function V86(options)
     // image's GPU mode "host"): it needs the page's renderer, as a 3D
     // display adapter does (docs/plan/gles-proxy-plan.md)
     const android_device = options.android && ANDROID_DEVICES[options.android.device || "cf_arm64_only_phone"];
-    this.gles_host = this.machine_type === SYBORG_MACHINE && options["symbian"]?.["webgpu"] === true ||
+    this.gles_host = this.machine_type === SYBORG_MACHINE && options["symbian"]?.["webgpu"] === true && options["cpu_profile"] !== SYBORG_N8_PROFILE.cpu ||
         options.ranchu_gpu === "host" || !!options.gles_backdoor || !!(android_device && android_device.machine === "ranchu" &&
         ranchu_gpu_mode(android_device, options.android.gpu_mode).ranchu_gpu === "host");
     // each disk's disk_option and disk_error (docs/plan/disk-persistence-plan.md
@@ -804,7 +843,8 @@ V86.prototype.continue_init = async function(emulator, options)
         this.screen_container = screen_options.container;
         // A plugin that draws the screen (graphics_proxy's compositor) owns the canvas:
         // the screen waits for it
-        screen_options.deferred_backend = this.device_plugins.some(plugin => plugin["wants_screen"]);
+        screen_options.deferred_backend = this.device_plugins.some(plugin => plugin["wants_screen"]) ||
+            options["cpu_profile"] === SYBORG_N8_PROFILE.cpu && options["symbian"]?.["webgpu"] === true;
         this.screen_adapter = new ScreenAdapter(screen_options, full => this.worker_controller ? this.worker_controller.request_frame(full) :
             this.v86.cpu.devices.display && this.v86.cpu.devices.display.request_frame(full));
     }
@@ -1532,7 +1572,26 @@ V86.prototype.continue_init = async function(emulator, options)
 
         // the GLES host's plugin (ranchu_gpu "host", gles_backdoor; docs/plan/gles-proxy-plan.md):
         // the machine's GPU mode is known only now, after Android's bootloader
-        const syborg_gpu = settings.machine_type === SYBORG_MACHINE && settings.symbian?.["webgpu"] === true;
+        if(this.machine_type === SYBORG_MACHINE)
+        {
+            const boot = settings.syborg_boot = await syborg_boot_files(settings);
+            if(this.destroyed) return;
+            settings.memory_size = boot.profile.ram_size;
+            settings["cpu_profile"] = boot.profile.cpu;
+            const belle_graphics = boot.profile === SYBORG_N8_PROFILE && settings.symbian["webgpu"] === true;
+            if(boot.profile === SYBORG_N8_PROFILE && !options["worker_bus_setup"])
+                await this.attach_belle_display(belle_graphics);
+            if(belle_graphics)
+            {
+                const wasm = new URL(options.wasm_path || "build/v86-arm64.wasm", globalThis.location?.href);
+                const module = new URL("syborg-screenplay.mjs", wasm);
+                module.search = wasm.search;
+                boot.screenplay = await prepare_syborg_screenplay(this.v86.cpu, boot.profile, module.href,
+                    () => this.belle_display_lost());
+                if(this.destroyed) { boot.screenplay.destroy(); return; }
+            }
+        }
+        const syborg_gpu = settings.syborg_boot && settings.syborg_boot.profile !== SYBORG_N8_PROFILE && settings.symbian["webgpu"] === true;
         if(settings.ranchu_gpu === "host" || settings.gles_backdoor || syborg_gpu && settings.graphics_adapter_renderer)
         {
             settings.gles_plugin = await load_device_plugin(GLES_PLUGINS, "gles", options.ranchu_gpu_path, "ranchu_gpu_path");
@@ -1565,13 +1624,6 @@ V86.prototype.continue_init = async function(emulator, options)
         }
 
         if(this.destroyed) return;
-        if(this.machine_type === SYBORG_MACHINE)
-        {
-            settings.syborg_boot = await syborg_boot_files(settings);
-            if(this.destroyed) return;
-            settings.memory_size = settings.syborg_boot.profile.ram_size;
-            settings["cpu_profile"] = settings.syborg_boot.profile.cpu;
-        }
         this.v86.init(settings);
         this.v86.cpu.snapshot_host_preflight = options["worker_snapshot_preflight"];
 
@@ -1624,6 +1676,7 @@ V86.prototype.continue_init = async function(emulator, options)
             settings.initial_state = undefined;
         }
 
+        this.check_belle_graphics();
         if(options.autostart)
         {
             this.v86.run();
@@ -1859,7 +1912,8 @@ V86.prototype.get_bzimage_initrd_from_filesystem = function(filesystem)
  */
 V86.prototype.run = async function()
 {
-    if(this.worker_controller) return this.worker_controller.serialize(() => this.worker_controller.rpc("run"));
+    this.check_belle_graphics();
+    if(this.worker_controller) return this.worker_controller.serialize(() => this.worker_controller.run());
     this.v86.run();
 };
 
@@ -1959,7 +2013,12 @@ V86.prototype.destroy = async function()
         plugin["destroy"] && await plugin["destroy"]();
     }
     this.adapter_renderer && this.adapter_renderer["destroy"]();
-    this.gles_compositor && this.gles_compositor["destroy"]();
+    if(this.belle_compositor_release)
+    {
+        this.belle_compositor_release();
+        this.belle_compositor_release = this.gles_compositor = null;
+    }
+    else this.gles_compositor && this.gles_compositor["destroy"]();
     this.v86 && this.v86.destroy();
     this.keyboard_adapter && this.keyboard_adapter.destroy();
     this.network_adapter && this.network_adapter.destroy();

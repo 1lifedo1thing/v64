@@ -6,6 +6,8 @@
 
 S1 已验证 RM-596 原包组装和预构建归档导入。四件只读产物与 S0 参考文件逐字节相同，浏览器 Worker 可预检并写入 OPFS，5800 的旧清单及磁盘通过回归。S2 已在 ARM1176 解释器和 JIT 上从空白盘启动 Belle，挂载三层系统卷并运行到窗口服务器打开显示驱动。[S1、S2 复现记录](../symbian-n8-belle-reference.md)
 
+S3 已在发布版 Chrome 的 CPU Worker 中完成原厂首次设置、主屏滑动、通知面板、菜单与设置，并观察到时钟更新。客体 EGL/OpenVG 和 GCE 在 Worker 的 WebGL2 上执行，DisplayHub 将合成帧交给页面的 WebGPU 呈现器。[S3 构建与验收记录](../symbian-n8-belle-reference.md#s3-screenplay-宿主与原厂窗口服务器)
+
 ## 固件与 QEMU 对照环境
 
 固定 qembian 提交 `a89bc13385d27e965b2e8e2e38224c916c258944`，其 `sources.lock` 的 SHA-256 为 `93849628aadbc3f974e50c8c5462f6d2283c8605b5cdc3ba19a0a5ba56770d25`。上游机型目录为 `models/nokia-n8-rm596/`，裸机型名默认选择首发固件。构建和创建实例时均指定 Belle 配置 `nokia-n8-rm596-v111`。[机型配置][model] · [Belle 固件配置][firmware] · [构建说明][upstream]

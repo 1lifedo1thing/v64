@@ -274,7 +274,8 @@ export class CPUWorkerController
         });
         try
         {
-            await this.rpc("init", [encode_worker_options(this.options, plugins, this.adapter_renderer), channel.port2], [channel.port2]);
+            const display = await this.rpc("init", [encode_worker_options(this.options, plugins, this.adapter_renderer), channel.port2], [channel.port2]);
+            if(display?.["belle"]) await this.emulator.attach_belle_display(display["screenplay"]);
             if(this.options.initial_state) await this.after_plugins_restore(host_states());
         }
         catch(error) { this.cancel_plugins_restore(); throw error; }
@@ -291,10 +292,16 @@ export class CPUWorkerController
             await this.rpc("audio-attach", [port], [port]);
             this.direct_audio = true;
         }
+        this.emulator.check_belle_graphics();
         this.ready = true;
         for(const [name, value] of this.input_queue) this.emulator.bus.send(name, value);
         this.input_queue = [];
-        if(this.options.autostart && !this.emulator.destroyed) await this.rpc("run");
+        if(this.options.autostart && !this.emulator.destroyed)
+        {
+            await this.run();
+            if(this.emulator.belle_graphics_lost) await this.stop();
+        }
+        this.emulator.check_belle_graphics();
         this.startup_resolve();
         this.emulator.emulator_bus.send("emulator-loaded");
         this.options = null;
@@ -409,6 +416,12 @@ export class CPUWorkerController
         await this.emulator.speaker_adapter?.pause();
     }
 
+    run()
+    {
+        this.emulator.check_belle_graphics();
+        return this.rpc("run");
+    }
+
     /** @return {!Promise<!Object>} each plugin's host state, by name */
     async prepare_plugins_save()
     {
@@ -509,7 +522,8 @@ export class CPUWorkerController
             finally
             {
                 if(kind === "save") this.release_plugins_save();
-                if(running && !this.emulator.destroyed && (ok || kind === "save")) await this.rpc("run");
+                if(running && !this.emulator.destroyed && !this.emulator.belle_graphics_lost && (ok || kind === "save"))
+                    await this.run();
             }
         });
     }
@@ -544,7 +558,8 @@ export class CPUWorkerController
             {
                 server["close"]();
                 if(kind === "save") this.release_plugins_save();
-                if(running && !this.emulator.destroyed && (success || kind === "save")) await this.rpc("run");
+                if(running && !this.emulator.destroyed && !this.emulator.belle_graphics_lost && (success || kind === "save"))
+                    await this.run();
             }
         });
     }

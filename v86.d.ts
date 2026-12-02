@@ -205,7 +205,7 @@ export interface V86SyborgMedia {
     rom: V86Image;
     rofs: V86Image;
     devicetree: V86Image;
-    /** Enable the Syborg EGL/GLES bridge when the browser has a WebGPU adapter. Defaults to false. */
+    /** Enable accelerated Syborg graphics. The Belle desktop requires WebGL2 in the CPU thread and a WebGPU presenter on the page. Defaults to false. */
     webgpu?: boolean;
     /** Insert a virtual SIM in the Syborg modem. Defaults to false. */
     network?: boolean;

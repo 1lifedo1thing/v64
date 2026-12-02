@@ -6,7 +6,7 @@ const BPP = 8, PITCH = 12, ENABLED = 13, PARTIAL_START = 14, PARTIAL_END = 15, P
 const FRAME_COUNT = 17, REFRESH_RATE = 18;
 const VSYNC = 1, BASE_UPDATE = 2, REFRESH = 60;
 
-export function syborg_framebuffer(cpu, hub, set_irq)
+export function syborg_framebuffer(cpu, hub, set_irq, screenplay = null)
 {
     const registers = new Uint32Array(23);
     const palette = new Uint32Array(256);
@@ -40,6 +40,7 @@ export function syborg_framebuffer(cpu, hub, set_irq)
     }
     function render()
     {
+        if(screenplay?.present(hub, invalid)) { invalid = false; return; }
         if(!pixels || registers[WIDTH] !== pixels.width || registers[HEIGHT] !== pixels.height) return;
         const { width, height } = pixels;
         const rotation = registers[ORIENTATION];

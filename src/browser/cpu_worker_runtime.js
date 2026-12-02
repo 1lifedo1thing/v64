@@ -1,3 +1,4 @@
+import { SYBORG_N8_PROFILE } from "../symbian/syborg_profile.js";
 import { state_stream_client } from "./state_stream_transport.js";
 import { send_plugin_preflight, unpack_plugin_states } from "./plugin_state_transport.js";
 import { wasm_fallback_path } from "./wasm_paths.js";
@@ -217,6 +218,8 @@ export function start_cpu_worker()
             if(options.initial_state) send_frame(true);
             stats();
             timer = setInterval(stats, 250);
+            const boot = emulator.v86.cpu.boot_files;
+            return { "belle": boot?.profile === SYBORG_N8_PROFILE, "screenplay": !!boot?.screenplay };
         },
         "audio-attach": async port => {
             audio_port = port;

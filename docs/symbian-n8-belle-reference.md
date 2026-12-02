@@ -263,3 +263,38 @@ node tests/symbian/syborg_belle_boot.mjs build/n8-s1/assembled
 | JIT | 1.9 s | 2.4 s | 25.7 s | 29.1 s |
 
 省略 `nvmemory2` 时，8 GiB 空白 `E:` 在内存中按需分配。格式化向尚未分配的块写零时保留空洞，向已写块写零时清除其数据。盘测试跨越 4 GiB 边界，验证清零、混合写入及旧快照恢复。单独使用默认空白 `E:` 复跑 JIT，35.8 秒到达窗口服务器的显示驱动检查点，盘快照记录 5888 字节数据，日志为 `build/n8-s2/transient-jit.log`。
+
+## S3 ScreenPlay 宿主与原厂窗口服务器
+
+浏览器的 ScreenPlay 模块从 S0 固定 qembian 修订和其中 `external/oss.FCL.sf.os.graphics` 的 `ff133bc50e6158bfb08cc093b0f0055321dcde99` 构建。实测使用 Emscripten 6.0.0。构建将 qembian 的 GPL-2.0-or-later Syborg GL 设备、MIT EGL 转发实现和带许可声明的 Khronos OpenVG 参考实现编为独立的 WebAssembly 模块。初始化使用 N8 的 EGL 配置与 64 MiB 图形预算。宿主构建输入为公开源码，客体转发库已在 S0 镜像中。[Syborg GL 设备](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/src/qemu-syborg/hw/arm/syborg_gl.c) · [EGL 宿主实现](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/src/syvg/syvg_egl.cpp) · [Khronos 参考实现与许可](https://github.com/SymbianSource/oss.FCL.sf.os.graphics/blob/ff133bc50e6158bfb08cc093b0f0055321dcde99/openvg/openvgrefimplementation/sfopenvg/sfopenvg/riApi.cpp)
+
+```sh
+make symbian-screenplay SYBORG_QEMBIAN=/path/to/pinned/qembian
+node --test tests/symbian/syborg_screenplay_memory.mjs tests/symbian/syborg_modem.mjs
+node tests/app/browser_runner.mjs tests/symbian/syborg_screenplay.html
+```
+
+宿主外层入口为 `build/syborg-screenplay.mjs`，与 `syborg-screenplay-runtime.mjs` 和 `syborg-screenplay-runtime.wasm` 一同加载。CPU Worker 中的 WebGL2 执行 EGL/OpenVG 和 GCE，页面侧的 WebGPU 合成器呈现 DisplayHub 画面。原厂窗口服务器调用 EGL 建立 OpenVG 上下文并提交窗口缓冲区。交换后，窗口纹理留在合成设备，已注册的 EGL 端点收到一次完成通知。随后 GCE 按层顺序合成，按源矩形裁剪、应用旋转并以预乘 alpha 混合。CPU Worker 读回最终画面，将顶行优先的 BGRA 像素转为不透明 RGBA 并交给 DisplayHub。客体明确要求的图像读回通过客体缓冲区返回。
+
+SYGL MMIO 根据执行指令的 ARM 模式和 TTBR0 区分发起进程。虚拟缓冲按用户权限逐页验证，目标跨页时先检查全段再写入，物理读限于 RAM 和只读 ROFS，写限于 RAM。Chrome 组件回归验证 OpenVG 窗口像素、两层混合与顺序、裁剪和旋转、交换与通知、合成权限和地址空间互相隔离。屏幕设备复位后，测试重新注册进程并出图。测试也用实际 WebGL2 上下文丢失事件触发设备停用，销毁后重建上下文可完成新一帧。独立模块在禁用 WebGPU 时仍能完成上述测试，Belle 页面入口另需 WebGPU 呈现能力。
+
+同一空盘固件的原厂离线启动需要额外的 ISI 回复。SAServer 在通道 35 订阅后即接收 `09/EF 05 06` 无 SIM 通知，TSY 在通道 7 查询永久数据、RAT 与注册状态。按 QEMU 串口补齐这些回复及启动中收到的附件、RTC 和产品查询回复后，Chrome 串口记录到 `homescreen.exe` 将 `101f8766/43` 置为 `101`，进入原厂首次设置。语言更改触发 `15/06` 重启请求并收到 `15/69` 应答。重启与 `15/03` 关机请求均等待 3 秒再执行，为客体文件服务留出写盘时间。该兼容路径由 N8 离线配置选择。[RM-596 ISI 回复表](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/models/nokia-n8-rm596/isi-replies.txt)
+
+从 S1 组装目录加载固件，为每次测试分配全新的 256 MiB 与 8 GiB OPFS 卷。像素比较使用 S0 的 QEMU 截图，同时核对亮部和暗部，避免将白色开机动画误认为语言对话框。实测选择英语后客体自行重启，接受地区、日期与时间，显示 Offline 桌面。触摸横滑切到第二个主屏并滑回，下拉通知面板后收回，按 N8 的菜单键打开 Settings 并返回。时钟从 09:00 变为 09:01，串口记录到 `System start ok`。Chrome 的截图直接取自页面呈现器，保存在本地验收目录。
+
+```sh
+make build/libv86.mjs build/cpu-worker.js glbridge
+TEST_ARTIFACT_DIR=build/n8-s3/browser-final TIMEOUT_MS=900000 BROWSER_FOCUS=1 \
+  node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html webgpu=1 capture=1
+node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html disabled=1
+node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html missing=1
+```
+
+有屏幕的 N8 显式启用 `symbian.webgpu`。关闭此开关、页面缺少 WebGPU 适配器时，两个验收用例都在客体输出第一条串口日志前收到错误。仅使用串口的 S2 无头引导可继续关闭图形。
+
+在 Chrome 158.0.8127.89 中执行 `GPUDevice.destroy()` 后，模拟器停止客体并完成磁盘写回。用原有双盘分别测试了刷新页面与同页重开，两次都从英文桌面打开了原厂菜单。同页测试还检查新实例使用了原来的 DOM canvas，并获得可呈现的新设备。
+
+```sh
+BROWSER_FOCUS=1 TIMEOUT_MS=950000 node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html webgpu=1 loss=1
+BROWSER_FOCUS=1 TIMEOUT_MS=950000 node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html webgpu=1 loss=same
+```

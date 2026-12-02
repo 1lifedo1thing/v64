@@ -1,4 +1,4 @@
-// BB5 mailbox used by the 5800's ISC drivers. Register and ISI wire
+// BB5 mailbox used by the 5800 and N8 ISC drivers. Register and ISI wire
 // formats follow the Syborg reference in docs/symbian-syborg-reference.md.
 import { syborg_packet_data } from "./syborg_packet_data.js";
 
@@ -10,9 +10,15 @@ const QUEUE_LIMIT = 64;
 const DELAYED_LIMIT = 16;
 const SUBSCRIPTION_LIMIT = 128;
 
+function fixed_replies(entries)
+{
+    return new Map(entries.map(([request, [id, payload]]) => [request, [id, Uint8Array.from(
+        payload.match(/../g), byte => parseInt(byte, 16))]]));
+}
+
 // Resource/request -> response ID and payload. These are the fixed replies
 // exercised by the offline RM-356 boot and desktop in the reference run.
-const REPLIES = new Map([
+const REPLIES = fixed_replies([
     [0x0801, [0x02, "0000"]],             // Lock code state
     [0x0867, [0x68, "0100000000"]],       // Lock disabled and unlocked
     [0x0909, [0x0A, "9720"]],
@@ -49,8 +55,22 @@ const REPLIES = new Map([
     [0xF33D, [0x3E, "00000000"]],
     [0xF33F, [0x40, "0000"]],
     [0xF341, [0x42, "0000"]],
-].map(([request, [id, payload]]) => [request, [id, Uint8Array.from(
-    payload.match(/../g), byte => parseInt(byte, 16))]]));
+]);
+
+// PN_MODEM_NETWORK and other Belle boot queries from the qembian RM-596
+// reply table. Connection Monitor waits for the RAT and registration status.
+const BELLE_REPLIES = fixed_replies([
+    [0x1919, [0x1A, "0000"]],
+    [0x1B0B, [0x0C, "00014e0c0006524d2d3539360000"]], // RM-596 product name
+    [0x1C9E, [0x9F, "01" + "00".repeat(11)]],
+    [0x2304, [0x05, "00010110" + "00".repeat(14)]],  // Permanent data read
+    [0x5478, [0x79, "00011100000801000000"]],
+    [0xC800, [0x01, "000100040600"]],                // No service, no SIM
+    [0xC80B, [0xF0, "010b00000000"]],
+    [0xC836, [0x37, "00012c040100"]],                // GSM radio access
+    [0xC840, [0x41, "010000"]],
+    [0xC924, [0x25, "0000"]],
+]);
 
 const EM_BLOCKS = new Map([
     [0x00, [[0x00, 2, 0], [0x01, 0, 0], [0x02, 0, 0], [0x03, 0, 0]]],
@@ -100,7 +120,7 @@ function subscribed(channel, resource, id)
     return false;
 }
 
-function create_port(cpu, address, set_irq, respond, send_data, close_channel)
+function create_port(cpu, address, set_irq, respond, send_data, close_channel, belle_offline)
 {
     const tx = new Uint8Array(BUFFER_SIZE);
     let channel_number = 0;
@@ -151,6 +171,13 @@ function create_port(cpu, address, set_irq, respond, send_data, close_channel)
             {
                 channel.mtc_sent = true;
                 reply(0x15, 0, 0xC0, [1, 3]);
+            }
+            if(belle_offline && number === 35 && !channel.sim_sent && subscribed(channel, 9, 0xEF))
+            {
+                // Belle SystemAdaptation waits for the no-SIM indication
+                // on subscription before it asks for SIM_STATUS.
+                channel.sim_sent = true;
+                reply(9, 0, 0xEF, [5, 6]);
             }
         }
         if(kind === 1 && length >= 10 && length <= ISC_MESSAGE_SIZE)
@@ -281,12 +308,14 @@ const HOME_REGISTRATION = [
     9, 24, 0, 1, 0, 0, 0, 1, 0, 0xF1, 0x10, 0, 0, 1, 1, 1, ...Array(8).fill(0),
 ];
 const TEST_SIM_IMSI = [8, 0x09, 0x10, 0x10, 0x10, 0x32, 0x54, 0x76, 0x98];
-const RESET_DELAY_MS = 3000;
+const POWER_DELAY_MS = 3000;
 
-export function syborg_modem(cpu, irq, network = false, bus = null, audio = null)
+export function syborg_modem(cpu, irq, network = false, bus = null, audio = null, belle = false)
 {
+    const belle_offline = belle && !network;
     let mtc_state = 1;
-    let reset_at = null;
+    let power_at = null;
+    let power_off = false;
     function respond(port, channel, request, send)
     {
         const resource = request[3], transaction = request[8], id = request[9];
@@ -356,12 +385,13 @@ export function syborg_modem(cpu, irq, network = false, bus = null, audio = null
                 send(0x15, 0, 0xC0, [1, 3]);
                 return;
             }
-            // Startup asks the modem to reset after detecting a changed SIM.
-            // Let the guest finish its disk writes before making the reset visible.
-            if(network && id === 6)
+            // Startup requests a modem reset after a SIM or language change.
+            // Leave time for the file server to finish writing its disks.
+            if((network || belle_offline) && (id === 6 || belle_offline && id === 3))
             {
-                reply(0x69, [0, 0]);
-                reset_at = cpu.clock.now() + RESET_DELAY_MS;
+                power_off = id === 3;
+                reply(power_off ? 0x66 : 0x69, [0, 0]);
+                power_at = cpu.clock.now() + POWER_DELAY_MS;
                 return;
             }
             if(id === 0x16) return reply(0x79, [0, Number(mtc_state === 1 || mtc_state === 4 || mtc_state === 5)]);
@@ -388,7 +418,8 @@ export function syborg_modem(cpu, irq, network = false, bus = null, audio = null
             return;
         }
         if(packet_data?.control(port, request, send)) return;
-        const fixed = REPLIES.get(resource << 8 | id);
+        const key = resource << 8 | id;
+        const fixed = (belle_offline ? BELLE_REPLIES.get(key) : undefined) || REPLIES.get(key);
         if(fixed) reply(...fixed);
     }
 
@@ -396,36 +427,41 @@ export function syborg_modem(cpu, irq, network = false, bus = null, audio = null
         create_port(cpu, address, irq.source(15 + index),
             (channel, request, send) => respond(index, channel, request, send),
             (key, packet) => packet_data?.send_data(index, key, packet),
-            key => packet_data?.close_channel(index, key)));
+            key => packet_data?.close_channel(index, key), belle_offline));
     const packet_data = network && bus ? syborg_packet_data(bus, ports) : null;
     return {
         poll(now)
         {
-            if(reset_at !== null && reset_at <= now)
+            if(power_at !== null && power_at <= now)
             {
-                reset_at = null;
-                cpu.wm.exports["a64_request_reset"]();
+                const request = power_off ? "a64_request_power_off" : "a64_request_reset";
+                power_at = null;
+                power_off = false;
+                cpu.wm.exports[request]();
             }
-            return Math.min(ports[0].poll(now), ports[1].poll(now), reset_at === null ? Infinity : reset_at - now);
+            return Math.min(ports[0].poll(now), ports[1].poll(now), power_at === null ? Infinity : power_at - now);
         },
         reset()
         {
             mtc_state = 1;
-            reset_at = null;
+            power_at = null;
+            power_off = false;
             packet_data?.reset();
             ports.forEach(port => port.reset());
         },
         get_state()
         {
             const state = [mtc_state, ports.map(port => port.get_state())];
-            if(reset_at !== null || packet_data) state.push(reset_at);
-            if(packet_data) state.push(packet_data.get_state());
+            if(power_at !== null || packet_data) state.push(power_at);
+            if(packet_data || power_off) state.push(packet_data?.get_state() ?? null);
+            if(power_off) state.push(true);
             return state;
         },
-        set_state([mode, state, deadline = null, packet_state = null])
+        set_state([mode, state, deadline = null, packet_state = null, pending_power_off = false])
         {
             mtc_state = mode;
-            reset_at = deadline;
+            power_at = deadline;
+            power_off = pending_power_off;
             ports.forEach((port, index) => port.set_state(state[index]));
             if(packet_state) packet_data?.set_state(packet_state);
             else packet_data?.reset();

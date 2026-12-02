@@ -1,0 +1,175 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Syborg ScreenPlay composition</title>
+<pre id="result">Starting</pre>
+<pre id="log"></pre>
+<script type="module">
+import createScreenPlay from "/build/syborg-screenplay.mjs";
+
+const result = document.querySelector("#result");
+function equal(actual, expected, label)
+{
+    if(JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error(label + ": " + JSON.stringify(actual) + " expected " + JSON.stringify(expected));
+}
+
+try
+{
+    let canvas, frame, frames = 0, losses = 0, writable_end = 0x100000;
+    const Canvas = globalThis.OffscreenCanvas;
+    Object.defineProperty(navigator, "gpu", { configurable: true, value: undefined });
+    globalThis.OffscreenCanvas = class extends Canvas {
+        constructor(width, height) { super(width, height); canvas = this; }
+    };
+    const bytes = new Uint8Array(0x101000);
+    const words = new Uint32Array(bytes.buffer);
+    const read = (address, output) => {
+        if(address + output.length > bytes.length) return false;
+        output.set(bytes.subarray(address, address + output.length));
+        return true;
+    };
+    const write = (address, input) => {
+        if(address + input.length > writable_end) return false;
+        bytes.set(input, address);
+        return true;
+    };
+    const launch = () => createScreenPlay({ read, write, frame: (width, height, pixels) => {
+        frame = { width, height, pixels: Array.from(pixels) };
+        frames++;
+    }, lost: () => losses++ });
+    let backend = await launch();
+    const ttbr0 = 0x14000n;
+    const peek = (index, user = false) => backend.read(index * 4, user, ttbr0);
+    const poke = (index, value, user = false) => backend.write(index * 4, value, user, ttbr0);
+    equal(peek(0, true), 0xc51d0011, "SYGL ID");
+    equal(peek(1, true), 1, "WebGL2 capabilities");
+    poke(9, 2);
+    poke(10, 41);
+    equal(peek(10), 1, "bind compositor's TTBR0");
+    poke(10, 12, true);
+    equal(peek(10), 1, "user cannot replace a binding");
+
+    words.set([0xffff0000, 0xffff0000, 0xffff0000, 0xff00ff00, 0xff00ff00, 0xff00ff00], 0x1000 / 4);
+    words.set([0x80000080, 0x80000080], 0x1100 / 4);
+    const base = [11, 0, 0, 0,  0, 0, 3, 2,  0, 0, 3, 2,  255, 0, 0x1000, 12, 3, 2, 1];
+    const overlay = [12, 0, 0, 0,  2, 0, 4, 1,  0, 0, 2, 1,  255, 2, 0x1100, 8, 2, 1, 1];
+    function kick(command, replies = 0)
+    {
+        words.set(command, 0x2000 / 4);
+        words.set([0x2000, command.length * 4, 0x4000, replies * 4, 0xffffffff], 0x3000 / 4);
+        poke(7, 0x3000, true);
+        equal(words[0x3010 / 4], 0, "virtual kick completed (opcode " + command[0] + ", argument " + command[2] + ")");
+        return Array.from(words.subarray(0x4000 / 4, 0x4000 / 4 + replies));
+    }
+    function compose(layers, width = 3, height = 2, rotation = 0)
+    {
+        kick([14, 7 + layers.length * 19, 0, width, height, width * 4, layers.length | rotation << 24, ...layers.flat()]);
+    }
+    compose([base, overlay]);
+    equal(frame, { width: 3, height: 2, pixels: [
+        255, 0, 0, 255, 255, 0, 0, 255, 127, 0, 128, 255,
+        0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+    ] }, "premultiplied overlay, clipping and top-down rows");
+    compose([base]);
+    equal(frame.pixels.slice(0, 12), [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255], "removed overlay reveals underlying pixels");
+    equal(frames, 2, "one frame per composition");
+    compose([base], 2, 3, 1);
+    equal(frame, { width: 2, height: 3, pixels: [0, 255, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255,
+        255, 0, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255] }, "quarter-turn composition");
+
+    const other = 0x18000n;
+    backend.write(7 * 4, 0x3000, true, other);
+    equal(backend.read(7 * 4, true, other), 0xffffffff, "unbound TTBR0 cannot kick");
+    backend.write(10 * 4, 42, false, other);
+    backend.write(7 * 4, 0x3000, true, other);
+    equal(words[0x3010 / 4], 1, "a bound app without compositor rights cannot compose");
+    equal(frames, 3, "unauthorized submissions leave existing pixels intact");
+    words.set([0xFFFFFFFC, 8], 0x3008 / 4);
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 1, "an output window may not wrap through zero");
+    equal(frames, 3, "invalid buffer descriptors leave existing pixels intact");
+
+    // EGL initializes the Khronos RI, which owns the OpenVG context, draw
+    // target and its window. A swap publishes a texture for later composition.
+    const egl = (fn, args, replies = 1) => kick([31, 4 + args.length, fn, 17, ...args], replies);
+    const vg = (fn, args) => kick([30, 4 + args.length, fn, 17, ...args], 1);
+    const sid = [31, 0, 0, 0];
+    words.set(sid, 0x5000 / 4);
+    equal(egl(2, [1, 0x5010, 0x5014]), [1], "EGL initialize");
+    equal(Array.from(words.subarray(0x5010 / 4, 0x5018 / 4)), [1, 4], "EGL version via guest pointers");
+    equal(egl(13, [0x30A1]), [1], "bind OpenVG");
+    const [ctx] = egl(21, [1, 1, 0, 0]);
+    const [surface] = egl(8, [1, 1, ...sid, 3, 2, 0]);
+    equal(egl(23, [1, surface, surface, ctx]), [1], "make the OpenVG window current");
+    new Float32Array(bytes.buffer).set([0, 0, 1, 1], 0x5100 / 4);
+    vg(5, [0x1121, 4, 0x5100]);
+    vg(35, [0, 0, 3, 2]);
+
+    const [endpoint] = egl(41, [1, 0x30D5, 0x30D3, 0x5000, 0, 3, 2, 12, 0, 1, 0, 0, 0]);
+    if(!endpoint) throw new Error("EGL did not allocate the endpoint");
+    equal(egl(50, [1, endpoint]), [1], "arm the endpoint notification");
+    equal(egl(52, [], 2)[0], 0, "no completion before swap");
+    equal(egl(30, [1, surface]), [3], "OpenVG window swap published its surface");
+    equal(egl(52, [], 2), [1, endpoint], "one surface completion for the armed endpoint");
+    equal(egl(52, [], 2)[0], 0, "endpoint completion was consumed");
+    const crossing = 0xFFFFC;
+    words.set([31, 4, 52, 17], 0x2000 / 4);
+    words.set([0x2000, 16, crossing, 8, 0xffffffff], 0x3000 / 4);
+    words.set([0x55555555, 0x66666666], crossing / 4);
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 1, "a result crossing a read-only page fails");
+    equal(Array.from(words.subarray(crossing / 4, crossing / 4 + 2)), [0x55555555, 0x66666666],
+        "failed write leaves the first page untouched");
+    writable_end = bytes.length;
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 0, "the whole result can be written when both pages are writable");
+    equal(frames, 3, "window swap stays on the device until composition");
+    const window_layer = [...sid, 0, 0, 3, 2, 0, 0, 3, 2, 255, 0, 0, 0, 3, 2, 0];
+    compose([window_layer]);
+    equal(frame.pixels, [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+        0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255], "OpenVG window scan-out pixels");
+
+    backend.reset();
+    words[0x3010 / 4] = 0x12345678;
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 0x12345678, "reset revokes old address-space bindings");
+    poke(9, 2);
+    poke(10, 41);
+    compose([base]);
+    equal(frames, 5, "the next guest boot can present again after reset");
+    const extension = canvas.getContext("webgl2").getExtension("WEBGL_lose_context");
+    if(!extension) throw new Error("The browser lacks the WEBGL_lose_context test extension");
+    extension.loseContext();
+    for(let i = 0; i < 100 && !losses; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    equal(losses, 1, "one device-loss notification");
+    equal(backend.available(), false, "device stays unavailable after loss");
+    equal(peek(1, true), 0, "lost device capabilities");
+    backend.destroy();
+    backend = await launch();
+    equal(backend.available(), true, "a fresh renderer starts after context loss");
+    words[0x3010 / 4] = 0x7ABCDEF0;
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 0x7ABCDEF0, "a reopened device discards old bindings");
+    poke(9, 2);
+    poke(10, 41);
+    compose([base]);
+    equal(frames, 6, "a reopened device composes a new frame");
+    backend.destroy();
+    globalThis.OffscreenCanvas = class extends Canvas { getContext() { return null; } };
+    try
+    {
+        const unsupported = await createScreenPlay({ read, write, frame: () => {} });
+        unsupported.destroy();
+        throw new Error("The startup capability check accepted an unavailable context");
+    }
+    catch(error)
+    {
+        if(!/requires WebGL2/.test(error.message)) throw error;
+    }
+    result.textContent = "PASS EGL/OpenVG window pixels, GCE layers, rotation, endpoint completion, authority and WebGL2 loss";
+}
+catch(error)
+{
+    result.textContent = "FAIL " + error.stack;
+}
+</script>

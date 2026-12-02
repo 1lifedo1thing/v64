@@ -15,7 +15,7 @@ import { syborg_install_channel } from "./syborg_install_channel.js";
 import { syborg_install_rom } from "./syborg_install_rom.js";
 import { syborg_modem } from "./syborg_modem.js";
 import { blank_syborg_card, syborg_nvmemory } from "./syborg_nvmemory.js";
-import { find_syborg_cpu_profile, SYBORG_DIAGNOSTIC, SYBORG_PROFILE, SYBORG_MIB } from "./syborg_profile.js";
+import { find_syborg_cpu_profile, SYBORG_DIAGNOSTIC, SYBORG_N8_PROFILE, SYBORG_PROFILE, SYBORG_MIB } from "./syborg_profile.js";
 
 export const SYBORG_LAYOUT_VERSION = 2;
 const DTB_OFFSET = 0x1000, CONFIG_OFFSET = 0x400, DEVICE_ID_OFFSET = 0x800;
@@ -155,14 +155,16 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
     boot.rofs = null;
 
     create_platform(cpu, boot);
-    map_offline_slots(cpu, !!graphics);
+    const screenplay = boot.screenplay;
+    map_offline_slots(cpu, !!graphics || !!screenplay);
+    screenplay?.attach();
     const accelerometer = syborg_accelerometer(cpu, bus);
     const gpu = graphics ? syborg_graphics(cpu, graphics, privileged) : null;
     const hub = new DisplayHub(bus, screen);
     const irq = syborg_irq_controller(cpu);
     const timer = syborg_timer(cpu, irq.source(1));
     const audio = syborg_audio(cpu, bus);
-    const modem = syborg_modem(cpu, irq, boot.network, bus, audio);
+    const modem = syborg_modem(cpu, irq, boot.network, bus, audio, boot.profile === SYBORG_N8_PROFILE);
     const install = syborg_install_channel(bus, bytes => ports[1].queue_packet(bytes), boot.install_bridge);
     const ports = [0, 1, 2, 3].map(port => syborg_uart(cpu, bus, port, irq.source(5 + port),
         port === 1 && boot.install_bridge ? install.receive : null));
@@ -174,7 +176,7 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
     const rtc = syborg_rtc(cpu);
     const keyboard = syborg_keyboard(cpu, bus, irq.source(2));
     const pointer = syborg_pointer(cpu, bus, irq.source(3), () => framebuffer.rotation());
-    const framebuffer = syborg_framebuffer(cpu, hub, irq.source(4));
+    const framebuffer = syborg_framebuffer(cpu, hub, irq.source(4), screenplay);
     const devices = [
         irq, timer, rtc, keyboard, pointer, framebuffer, ...ports, modem, ...disks,
     ];
@@ -186,14 +188,17 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
             const next = Math.min(timer.poll(now), hub.timer(now), audio.poll(now), modem.poll(now));
             return !was_asserted && irq.asserted() ? 0 : next;
         },
-        reset() { for(const device of devices) device.reset?.(); gpu?.reset(); audio.reset(); install.reset(); },
+        reset() { for(const device of devices) device.reset?.(); gpu?.reset(); screenplay?.reset(); audio.reset(); install.reset(); },
+        destroy() { screenplay?.destroy(); },
         get_state()
         {
+            if(screenplay) throw new Error("Saving an active Belle ScreenPlay context requires graphics snapshot support");
             return [boot.identity, devices.map(device => device.get_state()), gpu?.get_state() ?? null,
                 boot.network, audio.get_state(), install.get_state(), accelerometer.get_state()];
         },
         check_state(state)
         {
+            if(screenplay) throw new Error("Restoring a Belle ScreenPlay context requires graphics snapshot support");
             if(state?.[0] !== boot.identity || state[1]?.length !== devices.length)
                 throw new Error("The snapshot requires the same Syborg firmware and device layout");
             if(!!state[2] !== !!gpu || gpu && (!(state[2] instanceof Uint32Array) || state[2].length !== 10))
