@@ -2,7 +2,10 @@
 #include "qemu_shim.h"
 #include <emscripten.h>
 #include <emscripten/html5_webgl.h>
+static unsigned screenplay_context_error(void);
+static unsigned screenplay_draw_buffer(unsigned slot);
 #include "syborg_gl.c"
+#include "egl_state.h"
 
 AddressSpace address_space_memory = { 0 };
 AddressSpace gs_user_space = { 1 };
@@ -12,7 +15,43 @@ static SyborgGlState renderer;
 
 static EMSCRIPTEN_WEBGL_CONTEXT_HANDLE webgl;
 static EGLContext current_context;
-static uintptr_t next_context;
+static ScreenplayContext *bound_context;
+
+static const GLenum context_errors[] = {
+    GL_INVALID_ENUM, GL_INVALID_VALUE, GL_INVALID_OPERATION,
+    GL_INVALID_FRAMEBUFFER_OPERATION, GL_OUT_OF_MEMORY,
+};
+
+static void save_context_errors(ScreenplayContext *context)
+{
+    GLenum error;
+    while ((error = glGetError()) != GL_NO_ERROR) {
+        if (!context) continue;
+        for (unsigned i = 0; i < G_N_ELEMENTS(context_errors); ++i) {
+            if (context_errors[i] == error) context->errors |= 1u << i;
+        }
+    }
+}
+
+static unsigned screenplay_context_error(void)
+{
+    if (bound_context && bound_context->errors) {
+        for (unsigned i = 0; i < G_N_ELEMENTS(context_errors); ++i) {
+            if (!(bound_context->errors & (1u << i))) continue;
+            bound_context->errors &= ~(1u << i);
+            return context_errors[i];
+        }
+    }
+    return glGetError();
+}
+
+static unsigned screenplay_draw_buffer(unsigned slot)
+{
+    if (!bound_context || slot >= G_N_ELEMENTS(bound_context->draw_buffers)) return 0;
+    GLuint *buffer = &bound_context->draw_buffers[slot];
+    if (!*buffer) glGenBuffers(1, buffer);
+    return *buffer;
+}
 
 static int epoxy_has_egl_extension(EGLDisplay display, const char *name) { return 1; }
 static EGLDisplay eglGetDisplay(EGLNativeDisplayType device) { return (EGLDisplay)1; }
@@ -27,22 +66,54 @@ static EGLBoolean eglChooseConfig(EGLDisplay display, const EGLint *attrs, EGLCo
 }
 static EGLBoolean eglGetConfigAttrib(EGLDisplay display, EGLConfig config, EGLint name, EGLint *value)
 {
-    *value = name == EGL_RENDERABLE_TYPE ? EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT : 0;
+    *value = name == EGL_RENDERABLE_TYPE ? EGL_OPENGL_ES_BIT | EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT : 0;
     return EGL_TRUE;
 }
 static EGLContext eglCreateContext(EGLDisplay display, EGLConfig config, EGLContext share, const EGLint *attrs)
 {
-    for(const EGLint *at = attrs; at && *at != EGL_NONE; at += 2)
-        if(at[0] == EGL_CONTEXT_CLIENT_VERSION && at[1] == 1) return EGL_NO_CONTEXT;
-    return (EGLContext)++next_context;
+    return (EGLContext)context_new();
 }
 static EGLBoolean eglMakeCurrent(EGLDisplay display, EGLSurface draw, EGLSurface read, EGLContext context)
 {
+    if (emscripten_webgl_make_context_current(context ? webgl : 0) != EMSCRIPTEN_RESULT_SUCCESS) return EGL_FALSE;
+    ScreenplayContext *next = (ScreenplayContext *)context;
+    if (next && next != bound_context) {
+        if (!context_texture_units) {
+            GLint units = 0;
+            glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
+            context_texture_units = MIN(units, CONTEXT_TEXTURE_UNITS);
+        }
+        save_context_errors(bound_context);
+        if (bound_context) context_read(bound_context);
+        if (!next->initial_vao) {
+            glGenVertexArrays(1, &next->initial_vao);
+            next->vao = next->initial_vao;
+        }
+        context_apply(next);
+        GLenum error;
+        while ((error = glGetError()) != GL_NO_ERROR)
+            warn_report("syborg-gl: WebGL context switch error %#x", error);
+        bound_context = next;
+    }
     current_context = context;
-    return emscripten_webgl_make_context_current(context ? webgl : 0) == EMSCRIPTEN_RESULT_SUCCESS;
+    return EGL_TRUE;
 }
 static EGLContext eglGetCurrentContext(void) { return current_context; }
-static EGLBoolean eglDestroyContext(EGLDisplay display, EGLContext context) { return EGL_TRUE; }
+static EGLBoolean eglDestroyContext(EGLDisplay display, EGLContext context)
+{
+    ScreenplayContext *state = (ScreenplayContext *)context;
+    if (!state) return EGL_FALSE;
+    if (state->initial_vao && !emscripten_is_webgl_context_lost(webgl)) {
+        emscripten_webgl_make_context_current(webgl);
+        glDeleteVertexArrays(1, &state->initial_vao);
+        glDeleteBuffers(G_N_ELEMENTS(state->draw_buffers), state->draw_buffers);
+    }
+    if (bound_context == state) bound_context = NULL;
+    if (current_context == context) current_context = EGL_NO_CONTEXT;
+    if (current_context == EGL_NO_CONTEXT) emscripten_webgl_make_context_current(0);
+    free(state);
+    return EGL_TRUE;
+}
 static EGLint eglGetError(void) { return EGL_SUCCESS; }
 static EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig cfg, EGLNativeWindowType win, const EGLint *attrs) { return EGL_NO_SURFACE; }
 static EGLBoolean eglDestroySurface(EGLDisplay display, EGLSurface surface) { return EGL_FALSE; }
@@ -68,6 +139,18 @@ EM_JS(void, send_frame, (uint32_t width, uint32_t height, const void *pixels), {
     if(width > 0 && width <= 2048 && height > 0 && height <= 2048 && end <= HEAPU8.length)
         Module["screenplayFrame"](width, height, HEAPU8.subarray(offset, end));
 });
+
+EM_JS(int, screenplay_buffer_read_js, (GLenum target, size_t offset, void *dest, size_t length), {
+    const start = dest >>> 0;
+    if(start + (length >>> 0) > HEAPU8.length) return 0;
+    GLctx.getBufferSubData(target, offset >>> 0, HEAPU8, start, length >>> 0);
+    return 1;
+});
+
+static int screenplay_buffer_read(GLenum target, size_t offset, void *dest, size_t length)
+{
+    return screenplay_buffer_read_js(target, offset, dest, length);
+}
 
 MemTxResult address_space_read(AddressSpace *space, hwaddr address, MemTxAttrs attrs, void *dst, hwaddr length)
 {
@@ -162,6 +245,7 @@ EMSCRIPTEN_KEEPALIVE void screenplay_destroy(void)
 {
     if(webgl <= 0) return;
     if(!emscripten_is_webgl_context_lost(webgl)) syborg_gl_reset((DeviceState *)&renderer);
+    if(renderer.ctx != EGL_NO_CONTEXT) eglDestroyContext(renderer.dpy, renderer.ctx);
     emscripten_webgl_destroy_context(webgl);
     webgl = 0;
 }

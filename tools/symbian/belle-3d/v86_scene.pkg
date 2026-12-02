@@ -1,0 +1,8 @@
+&EN
+#{"v86 3D Lab"},(0xE0860606),1,0,0
+%{"v86"}
+:"v86"
+[0x1028315F],0,0,0,{"Series60ProductID"}
+"v86_scene.exe"-"!:\sys\bin\v86_scene.exe"
+"v86_scene_reg.rsc"-"!:\private\10003a3f\import\apps\v86_scene_reg.rsc"
+"v86_scene_loc.rsc"-"!:\resource\apps\v86_scene_loc.rsc"

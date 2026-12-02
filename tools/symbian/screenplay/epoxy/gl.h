@@ -5,6 +5,8 @@
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 
+static int screenplay_buffer_read(GLenum target, size_t offset, void *dest, size_t length);
+
 #define glBindFramebufferOES glBindFramebuffer
 #define glBindRenderbufferOES glBindRenderbuffer
 #define glBlendEquationOES glBlendEquation

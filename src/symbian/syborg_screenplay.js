@@ -47,7 +47,7 @@ export async function prepare_syborg_screenplay(cpu, profile, url, lost)
         next.renderer["destroy"]();
     }
 
-    async function open(history)
+    async function open(history = [])
     {
         const next = { replay: null, history: screenplay_journal(history), capturing: false, renderer: null };
         function access(address, bytes, virtual, write)

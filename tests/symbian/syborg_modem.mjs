@@ -82,13 +82,15 @@ test("Syborg acknowledges and defers the reset requested after changing its SIM"
     assert.equal(resets(), 1);
 });
 
-test("Syborg attaches a GPDS context to a DATAPORT and carries IPv4 in both directions", () => {
-    const { modem, first, second, receive, traffic, levels } = fixture(true);
-    const control = 0x0107, data = 0x012E;
+for(const belle of [false, true])
+test((belle ? "Belle" : "S60v5") + " carries IPv4 between the active DATAPORT and its GPDS pipe", () => {
+    const { modem, first, second, receive, traffic, levels } = fixture(true, belle);
+    const control = 0x0107, owner = belle ? 0x0D0D : 0x012E;
+    let data = owner;
     first.send(control, 3);
     second.send(data, 3);
     second.write(0x24, 4, 1);
-    first.send(control, 1, request(0xD9, 1, 0, 1, 2, 0x6C, 0x2E, 1, 0, 0, 0x31, 4, 0));
+    first.send(control, 1, request(0xD9, 1, 0, 1, 2, 0x6C, owner & 255, 1, 0, 0, 0x31, 4, 0));
     assert.deepEqual(first.take(control).slice(8), [1, 1, 1, 0, 0, 0]);
     assert.deepEqual(second.take(data).slice(8), [0, 0x40, 1, 1, 4, 0, 0, 0]);
     first.send(control, 1, request(0x31, 2, 2));
@@ -109,6 +111,23 @@ test("Syborg attaches a GPDS context to a DATAPORT and carries IPv4 in both dire
     const payload = new Uint8Array(20);
     payload.set([0x45, 0, 0, 20]);
     payload.set([192, 168, 86, 100, 192, 0, 2, 1], 12);
+    if(belle)
+    {
+        // CTelServer and ESock_DIP use different handles for ISC channel 13.
+        data = 0x0E0D;
+        second.send(data, 3);
+        second.send(owner, 5, payload);
+        assert.equal(modem.network_status().sent, 0);
+    }
+    if(belle)
+    {
+        const unrelated = 0x0F0D;
+        second.send(unrelated, 3);
+        second.send(unrelated, 5, payload);
+        assert.equal(modem.network_status().sent, 0);
+        second.send(unrelated, 4);
+        assert.equal(modem.network_status().active, true);
+    }
     second.send(data, 5, payload);
     const [event, outgoing] = traffic.at(-1);
     assert.equal(event, "net0-send");
@@ -123,6 +142,41 @@ test("Syborg attaches a GPDS context to a DATAPORT and carries IPv4 in both dire
     assert.equal(levels.get(16), false);
 
     const snapshot = modem.get_state();
+    if(belle)
+    {
+        first.send(control, 1, request(0x15, 8, 1, 0x0A, 0));
+        assert.equal(first.take(control)[9], 0x64);
+        first.send(control, 1, request(0xC8, 11, 0));
+        assert.deepEqual(first.take(control).slice(8), [11, 2, 0, 1, 0, 4, 5, 0]);
+        assert.deepEqual(first.take(control).slice(8), [0, 1, 0, 1, 0, 4, 5, 0]);
+        first.send(control, 1, request(0xC8, 12, 0x36));
+        assert.deepEqual(first.take(control).slice(8), [12, 0x37, 0, 1, 0x2C, 4, 0, 0]);
+        assert.deepEqual(modem.network_status(), { attached: false, active: false, sent: 1, received: 1 });
+        second.send(data, 5, payload);
+        receive(incoming);
+        assert.equal(modem.network_status().sent, 1);
+        assert.equal(second.count(), 0);
+        first.send(control, 1, request(0x31, 9, 0x13, 0, 0));
+        assert.deepEqual(first.take(control).slice(8), [9, 0x14, 2, 0, 0]);
+        first.send(control, 1, request(0x15, 10, 1, 1, 0));
+        assert.equal(first.take(control)[9], 0x64);
+        assert.equal(modem.network_status().attached, true);
+        assert.equal(modem.network_status().active, false);
+        first.send(control, 1, request(0xD9, 11, 2, 1, 0));
+        assert.equal(first.take(control)[9], 3);
+        assert.equal(second.take(owner)[9], 0x42);
+        first.send(control, 1, request(0xD9, 12, 0, 1, 2, 0x6C, owner & 255, 1, 0, 0, 0x31, 4, 0));
+        const new_pipe = first.take(control)[10];
+        assert.equal(second.take(owner)[9], 0x40);
+        first.send(control, 1, request(0x31, 13, 0, 1, new_pipe, 2));
+        assert.equal(first.take(control)[9], 1);
+        first.send(control, 1, request(0x31, 14, 8, 1, 0));
+        assert.deepEqual([first.take(control)[9], first.take(control)[9], first.take(control)[9], first.take(control)[9]],
+            [9, 0x25, 0x0A, 0x1E]);
+        receive(incoming);
+        assert.deepEqual(second.take(data, 3), Array.from(incoming.subarray(14)));
+        modem.set_state(snapshot);
+    }
     second.send(data, 4);
     receive(incoming);
     assert.equal(second.count(), 0);
@@ -182,6 +236,37 @@ test("Belle reports no SIM to SystemAdaptation when it subscribes", () => {
     second.send(startup, 3);
     second.send(startup, 2, [9, 0xEF]);
     assert.deepEqual(second.take(startup), no_sim);
+});
+
+test("Belle virtual SIM registers on PN_MODEM_NETWORK and keeps RM-596 service replies", () => {
+    const { first, second, advance } = fixture(true, true);
+    const startup = 0x0323, tsy = 0x0207;
+    second.send(startup, 3);
+    second.send(startup, 2, [9, 0xEF]);
+    assert.equal(second.count(), 0);
+    second.send(startup, 1, request(9, 7, 0xC0, 0, 0));
+    assert.deepEqual(second.take(startup).slice(8), [7, 0xC1, 0, 1, 1, 0, 0, 0]);
+    advance(250);
+    assert.deepEqual(second.take(startup).slice(8), [0, 0xEF, 5, 0x4A]);
+    advance(250);
+    assert.equal(second.count(), 0);
+    first.send(tsy, 3);
+    for(const tid of [1, 2])
+    {
+        first.send(tsy, 1, request(0xC8, tid, 0));
+        const response = first.take(tsy).slice(8);
+        assert.deepEqual(response.slice(0, 10), [tid, 2, 0, 2, 0, 4, 0, 2, 9, 24]);
+        assert.equal(response.length, 32);
+        assert.deepEqual(first.take(tsy).slice(8), [0, 1, ...response.slice(2)]);
+    }
+    first.send(tsy, 1, request(0xC8, 3, 0x36));
+    assert.deepEqual(first.take(tsy).slice(8), [3, 0x37, 0, 1, 0x2C, 4, 2, 0]);
+    first.send(tsy, 1, request(9, 4, 0x33, 0x3E));
+    assert.deepEqual(first.take(tsy).slice(9), [0x34, 0x3E, 1, ...Array(50).fill(0)]);
+    first.send(tsy, 1, request(9, 4, 0xBC, 1, 0));
+    assert.deepEqual(first.take(tsy).slice(9), [0xBD, 1, 0x24]);
+    first.send(tsy, 1, request(0x1B, 4, 0x0B));
+    assert.equal(Buffer.from(first.take(tsy).slice(16, 22)).toString(), "RM-596");
 });
 
 test("Belle answers the TSY and SystemAdaptation boot queries from the RM-596 reference", () => {

@@ -35,7 +35,7 @@ function context_apn(request)
     return [];
 }
 
-export function syborg_packet_data(bus, ports)
+export function syborg_packet_data(bus, ports, separate_data_handle = false, radio_on = () => true)
 {
     // The virtual modem supplies a single IPv4 address for an Internet
     // connection. Track context and pipe identities separately so a stale
@@ -47,18 +47,24 @@ export function syborg_packet_data(bus, ports)
     const guest_mac = GUEST_MAC.map(byte => byte.toString(16).padStart(2, "0")).join(":");
     bus.send("net0-mac", guest_mac);
 
-    function peer(port, number)
+    function create_pipe(port, number)
     {
-        const key = ports[port].channel_key(number);
-        if(key) return [port, key];
-        const alternate = port ^ 1;
-        const other_key = ports[alternate].channel_key(number);
-        return other_key ? [alternate, other_key] : null;
+        for(const index of [port, port ^ 1])
+        {
+            const keys = ports[index].channel_keys(number);
+            if(keys.length) return {
+                peer: [index, separate_data_handle ? keys[0] : keys[keys.length - 1]],
+                data_key: separate_data_handle ? keys[1] || 0 : 0,
+            };
+        }
+        return { peer: null, data_key: 0 };
     }
 
     function endpoint()
     {
-        return attached && pipes.get(contexts.get(active)?.pipe)?.peer || null;
+        const pipe = attached && pipes.get(contexts.get(active)?.pipe);
+        if(!pipe?.peer) return null;
+        return pipe.data_key ? [pipe.peer[0], pipe.data_key] : pipe.peer;
     }
 
     function receive(frame)
@@ -100,8 +106,9 @@ export function syborg_packet_data(bus, ports)
             while(pipes.has(next_pipe)) next_pipe = next_pipe % 254 + 1;
             const pipe = next_pipe;
             next_pipe = next_pipe % 254 + 1;
-            const target = peer(port, request[13]);
-            pipes.set(pipe, { peer: target });
+            const binding = create_pipe(port, request[13]);
+            const target = binding.peer;
+            pipes.set(pipe, binding);
             reply(1, [pipe, 0, 0, 0]);
             if(target) ports[target[0]].indicate(target[1], PIPE, 0x40, [pipe, request[10], request[18], 0, 0, 0]);
             return true;
@@ -177,6 +184,11 @@ export function syborg_packet_data(bus, ports)
                 indicate(0x0D, [cid, 0]);
                 return true;
             case 0x13: // ATTACH
+                if(!radio_on())
+                {
+                    reply(0x14, [2, 0, 0]);
+                    return true;
+                }
                 attached = true;
                 reply(0x14, [1, 1, 0]);
                 indicate(0x15, [1, 0]);
@@ -209,13 +221,28 @@ export function syborg_packet_data(bus, ports)
             if(resource === PIPE) return pipe_control(port, request, reply);
             return false;
         },
-        send_data,
-        close_channel(port, key)
+        radio_changed()
         {
+            attached = radio_on();
+            active = 0;
+        },
+        send_data,
+        channel_changed(port, key, opened)
+        {
+            if(opened && !separate_data_handle) return;
             for(const [handle, pipe] of pipes)
             {
-                if(pipe.peer?.[0] !== port || pipe.peer[1] !== key) continue;
-                pipes.delete(handle);
+                if(pipe.peer?.[0] !== port || (pipe.peer[1] & 255) !== (key & 255)) continue;
+                if(opened)
+                {
+                    // Belle's CTelServer owns the pipe. ESock_DIP opens a second
+                    // ISC handle for IPv4; retain it for this connection's lifetime.
+                    if(!pipe.data_key && key !== pipe.peer[1]) pipe.data_key = key;
+                    continue;
+                }
+                if(key === pipe.peer[1]) pipes.delete(handle);
+                else if(key === pipe.data_key) pipe.data_key = 0;
+                else continue;
                 if(contexts.get(active)?.pipe === handle) active = 0;
             }
         },
@@ -232,7 +259,7 @@ export function syborg_packet_data(bus, ports)
         {
             return [attached, active, next_context, next_pipe,
                 Array.from(contexts, ([id, { pipe, pdp, apn }]) => [id, pipe, pdp, apn]),
-                Array.from(pipes, ([id, pipe]) => [id, pipe.peer])];
+                Array.from(pipes, ([id, pipe]) => [id, pipe.peer, pipe.data_key])];
         },
         set_state([attached_state, active_id, context_id, pipe_id, context_entries, pipe_entries])
         {
@@ -241,7 +268,14 @@ export function syborg_packet_data(bus, ports)
             next_context = context_id;
             next_pipe = pipe_id;
             contexts = new Map(context_entries.map(([id, pipe, pdp, apn]) => [id, { pipe, pdp, apn }]));
-            pipes = new Map(pipe_entries.map(([id, target]) => [id, { peer: target }]));
+            pipes = new Map(pipe_entries.map(([id, target, data_key]) => {
+                // Previous snapshots stored only the CTelServer handle.
+                if(data_key === undefined && separate_data_handle && target)
+                {
+                    data_key = ports[target[0]].channel_keys(target[1] & 255).find(key => key !== target[1]);
+                }
+                return [id, { peer: target, data_key: data_key || 0 }];
+            }));
             sent = received = 0;
         },
         status() { return { "attached": attached, "active": !!endpoint(), "sent": sent, "received": received }; },

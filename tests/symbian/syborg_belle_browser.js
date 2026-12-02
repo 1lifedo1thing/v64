@@ -351,23 +351,23 @@ async function open_package(file, name, dialog)
     return start;
 }
 
-async function install(file, version)
+async function install(file, version, uid = installed_uid, label = "Notes " + version + ".0", tag = "apps-v" + version)
 {
-    const start = await open_package(file, "apps-v" + version + "-install",
+    const start = await open_package(file, tag + "-install",
         data => install_dialog(data) || signing_dialog(data) || destination_dialog(data));
     let last_tap = -Infinity;
-    await wait_until("Native Notes " + version + ".0 installation committed", async () => {
-        if(serial_since(start, completed_install) && serial_since(start, installed_uid) && serial_since(start, finished_install)) return true;
+    await wait_until("Native " + label + " installation committed", async () => {
+        if(serial_since(start, completed_install) && serial_since(start, uid) && serial_since(start, finished_install)) return true;
         const data = read_pixels(await shot());
         if(await wake_apps_screen(data) || performance.now() - last_tap < 2000) return false;
         if(signing_dialog(data))
         {
-            await capture("apps-v" + version + "-signer");
+            await capture(tag + "-signer");
             await tap(87, 385);
         }
         else if(destination_dialog(data))
         {
-            await capture("apps-v" + version + "-destination");
+            await capture(tag + "-destination");
             await tap(124, 275);
         }
         else if(install_dialog(data))
@@ -523,6 +523,98 @@ async function second_apps_boot()
     await artifact("apps-after-reload-serial.txt", serial.join("\n"));
 }
 
+const lab_shell = data => pixels(data, [14, 25, 24, 67], (r, g, b) =>
+    Math.min(r, g, b) > 14 && Math.max(r, g, b) < 70 && Math.max(r, g, b) - Math.min(r, g, b) > 10) > 300 &&
+    pixels(data, [43, 27, 178, 29], white) > 55;
+const lab_icon = data => notes_search(data) && pixels(data, [32, 35, 68, 66], red) > 130;
+const lab_rendered = data => lab_shell(data) && pixels(data, [79, 168, 201, 202], (r, g, b) =>
+    Math.max(r, g, b) > 100 && Math.max(r, g, b) - Math.min(r, g, b) > 65) > 1000;
+
+function lab_probe(start, api)
+{
+    const results = serial.slice(start);
+    const error = results.find(line => line.includes("N8 3D ES" + api + " start "));
+    assert(!error, error);
+    const line = results.find(line => line.includes("N8 3D ES" + api + " probe "));
+    if(!line) return false;
+    const result = line.match(/probe (\d+) ([\da-f ]+)$/i);
+    assert(result && result[1] === "0", line);
+    const colors = result[2].trim().split(/ +/).map(hex => parseInt(hex, 16));
+    const reference = [0xE62814, 0x0AD21E, 0x143CF0, 0xE6D214, 0x7D3282, 0x143CF0];
+    assert(colors.length === reference.length && colors.every((color, i) => [0, 8, 16].every(shift =>
+        Math.abs((color >> shift & 255) - (reference[i] >> shift & 255)) <= 2)), line);
+    log(line);
+    return true;
+}
+
+async function lab_open(menu_visible)
+{
+    const data = read_pixels(await shot());
+    if(!lab_icon(data))
+    {
+        await app_advance("lab-native-menu", apps_home, menu_visible, () => scan_key(0xB4), 120000);
+        await app_advance("lab-search", menu_visible, notes_search, () => tap(178, 610));
+        await type_text("Lab");
+        await see("lab-app-icon", lab_icon);
+    }
+    const start = serial.length;
+    await app_advance("lab-open", lab_icon, lab_shell, () => tap(65, 65));
+    await wait_until("Native GLES 1.1 pixel probe", () => lab_probe(start, 1), 45000);
+    return see("lab-gles1-scene", lab_rendered);
+}
+
+async function lab_close(menu_visible)
+{
+    const start = serial.length;
+    await app_advance("lab-exited", lab_shell, data => menu_visible(data) || lab_icon(data), () => tap(299, 609));
+    await wait_until("Native 3D app closed", () => serial_since(start, /N8 3D exit/), 15000);
+    assert(!serial_since(start, /Thread v86_scene\.exe::Main (Panic|Killed -)/i), "The 3D app did not exit cleanly");
+}
+
+async function lab_lifecycle()
+{
+    if(!args.has("reuse")) await setup();
+    await see("lab-desktop", apps_home, 170000);
+    await wait_until("Belle file bridge ready", () => serial.some(line => bridge_ready.test(line)), 170000);
+    await wait_until("Belle background application startup", () => serial.some(line => background_apps_ready.test(line)), 150000);
+    const response = await fetch(new URL("./fixtures/belle-3d-lab.sisx", import.meta.url));
+    assert(response.ok, "Build the signed Belle 3D Lab fixture");
+    const file = new File([await response.blob()], "belle-3d-lab.sisx");
+    await vm.symbian_send_file(file);
+    const uid = new RegExp("installserver\\.exe::.*101f75b6/10272c8e = " + (0xE0860606 | 0));
+    await install(file, 1, uid, "v86 3D Lab", "lab");
+
+    const sample = await reference("first-menu", menu);
+    const menu_visible = data => distance(data, sample) < 32;
+    await lab_open(menu_visible);
+    const start = serial.length;
+    await app_advance("lab-gles2-selected", lab_shell, () => lab_probe(start, 2), () => tap(132, 610));
+    const previous = await see("lab-gles2-scene", lab_rendered);
+    const turn_start = serial.length;
+    await app_advance("lab-gles2-turned", lab_shell, data => {
+        if(!serial_since(turn_start, /N8 3D ES2 turn 1 status 0/)) return false;
+        let changed = 0;
+        for(let y = 163; y < 372; y += 2)
+            for(let x = 63; x < 299; x += 2)
+            {
+                const at = (y * 360 + x) * 4;
+                if(Math.abs(data[at] - previous[at]) + Math.abs(data[at + 1] - previous[at + 1]) +
+                    Math.abs(data[at + 2] - previous[at + 2]) > 60) changed++;
+            }
+        return changed > 350;
+    }, () => tap(218, 610));
+    await lab_close(menu_visible);
+    await lab_open(menu_visible);
+    await capture("lab-reopened");
+    await lab_close(menu_visible);
+    const before = await vm.get_diagnostics();
+    await app_advance("lab-desktop-restored", data => menu_visible(data) || lab_icon(data), apps_home,
+        () => scan_key(0xB4));
+    await wait_until("Stock desktop continued composition", async () =>
+        (await vm.get_diagnostics()).syborg_graphics.frames > before.syborg_graphics.frames, 25000);
+    await artifact("lab-serial.txt", serial.join("\n"));
+}
+
 async function save_active_desktop()
 {
     if(!args.has("reuse")) await setup();
@@ -668,10 +760,12 @@ async function boot(start = true, disk_id, manifest = media("manifest.json"))
     vm = new V86({
         machine_type: "symbian-syborg", cpu_type: "arm32", cpu_profile: "arm1176", memory_size: 300 * 1048576,
         cpu_worker: true, cpu_worker_url: "/build/cpu-worker.js", wasm_path: "/build/v86-arm64.wasm",
-        screen: { container: screen }, graphics_adapter: "none", net_device: { type: "none" },
+        screen: { container: screen }, graphics_adapter: "none",
+        net_device: { type: "none", dns_method: args.has("relay") ? "static" : undefined },
+        network_relay_url: args.get("relay") || undefined,
         autostart: false, disable_keyboard: true, disable_mouse: true,
         symbian: { manifest, rom: media("ROM.img"), rofs: media("ROM.rofs"),
-            devicetree: media("syborg.dtb"), nvmemory: volumes[0], nvmemory2: volumes[1], install_bridge: args.has("apps"), webgpu: !args.has("disabled"), network: false },
+            devicetree: media("syborg.dtb"), nvmemory: volumes[0], nvmemory2: volumes[1], install_bridge: args.has("apps") || args.has("gles"), webgpu: !args.has("disabled"), network: args.has("relay") },
     });
     const controls = syborg_controls(screen, (scan, down) => vm.symbian_send_key(scan, down),
         (x, y, down) => vm.symbian_set_touch(x, y, down), () => vm.is_running(), SYBORG_N8_DEVICE);
@@ -745,6 +839,11 @@ try
                 await prepare_apps_boot();
                 reload = true;
             }
+        }
+        else if(args.has("gles"))
+        {
+            await lab_lifecycle();
+            success = "PASS native Belle GLES 1.1 and 2.0 pixels, rotation, exit, reopen and stock composition";
         }
         else if(args.has("snapshot"))
         {

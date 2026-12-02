@@ -112,6 +112,45 @@ test("The Belle Notes pair preserves registration and validates file hashes and 
     }
 });
 
+for(const [name, label, uid, stem] of [
+    ["3d", "3D Lab", 0xE0860606, "v86_scene"],
+    ["audio", "Audio Lab", 0xE0860707, "v86_audio"],
+])
+{
+    test("The Belle " + label + " fixture signs its executable and both registration resources", async () => {
+        const filename = "belle-" + name + "-lab.sisx";
+        const pkg = await readFile(new URL("./fixtures/" + filename, import.meta.url));
+        assert.deepEqual(await inspect_sis(new File([pkg], filename)), { uid });
+        const control = controller(pkg);
+        const certificate = verify_signature(control);
+        assert.ok(Date.parse(certificate.validFrom) <= Date.UTC(2012, 6, 29) &&
+            Date.parse(certificate.validTo) > Date.UTC(2012, 6, 29));
+        const [{ data: targets }] = fields(field(control, 17));
+        assert.equal(field(fields(targets, true)[0].data, 9).readUInt32LE(), 0x1028315F);
+        const files = executable_files(pkg);
+        const descriptions = fields(field(field(control, 28), 2), true);
+        const paths = ["!:\\sys\\bin\\" + stem + ".exe", "!:\\private\\10003a3f\\import\\apps\\" + stem + "_reg.rsc",
+            "!:\\resource\\apps\\" + stem + "_loc.rsc"];
+        assert.equal(files.length, 3);
+        assert.equal(descriptions.length, files.length);
+        const [exe, registration] = files;
+        assert.equal(exe.readUInt32LE(8), uid);
+        assert.equal(exe.readUInt32LE(128), uid);
+        assert.equal(exe.readBigUInt64LE(136), 0n);
+        assert.equal(registration.readUInt32LE(8), uid);
+        for(const [i, { data }] of descriptions.entries())
+        {
+            const attributes = data.length - 28;
+            assert.equal(field(data.subarray(0, attributes), 1).toString("utf16le"), paths[i]);
+            assert.equal(data.readUInt32LE(attributes + 24), i);
+            assert.equal(data.readBigUInt64LE(attributes + 16), BigInt(files[i].length));
+            const hash = field(data.subarray(0, attributes), 25);
+            assert.equal(hash.readUInt32LE(0), 1);
+            assert.deepEqual(field(hash.subarray(4), 37), createHash("sha1").update(files[i]).digest());
+        }
+    });
+}
+
 for(const [profile, path, package_for] of [
     [SYBORG_PROFILE, process.env.SYBORG_ROM, load],
     [SYBORG_N8_PROFILE, process.env.SYBORG_BELLE_ROM, load_belle],

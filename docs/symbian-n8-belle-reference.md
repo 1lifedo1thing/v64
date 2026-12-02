@@ -377,3 +377,110 @@ BROWSER_FOCUS=1 TIMEOUT_MS=1800000 TEST_ARTIFACT_DIR=build/n8-s5/library \
 ```
 
 2026-12-02 此流程从空白盘无人值守运行通过。完整日志在 `build/n8-s5/library.log`，挂起与恢复画面在 `library/library-suspend-overlay.png` 和 `library/library-resume-touch.png`。另以 5800 归档实测库入口和原有网络配置，记录于 `build/n8-s5/5800-library.log`。
+
+## S6 虚拟 SIM 和原厂浏览器
+
+关机后在虚拟机的固件设置中勾选 **Internet via virtual SIM**，填入 Wisp 地址。使用构造函数时传入 `symbian.network: true` 和顶层 `network_relay_url`。保留上次离线设定的手机会问是否继续使用 Offline，选择 **No**。主屏出现 **3G** 后，在手机上操作。
+
+1. 进入 **Menu → Settings → Connectivity → Settings → Network destinations → Access point**。
+2. 自动查找接入点时选 **No**，选 **Mobile data**，名称输入 `internet`，选择 **Internet** 作为目的地。该配置随虚拟机的 C 盘保存。
+3. 从原厂主屏打开 **Web**，输入地址。测试使用 `http://192.0.2.1/`。本机中继只向这个测试地址提供页面，每次启动生成一个新的六位数字。
+4. 回到 **Settings → Profiles → Offline → Activate**，按手机菜单键返回主屏。此时主屏显示 **Offline**，数据通道断开。选择 **General** 可重新启用无线电。
+
+本机测试中继依赖 Node 的 `ws` 包。让测试进程可解析该包后运行以下命令，虚拟机中继设为 `wisp://127.0.0.1:19496/`。浏览器和服务日志的六位数应相同。
+
+```sh
+node tests/symbian/manual/belle_http_relay.cjs 19496
+```
+
+2026-12-02 用 RM-596 / 111.040.1511 实测。原厂 NokiaBrowser 8.3.1.4 发出 `GET / HTTP/1.1`，屏幕显示与服务日志一致的 `N8 712258`。最终构建在切换 Offline 前收发各 31 个 IP 包。切换后调制解调器报告已脱离网络、数据连接已关闭，收发计数均保持 31。ESock_DIP 为已有的 ISC 通道 13 打开了新的数据句柄，控制请求仍由 CTelServer 的原句柄处理。可复核本地的 `build/n8-s6/http-relay.log`、`build/n8-s6/radio-final/guest-http-marker.png`、`guest-offline-home.png` 和同目录的 `verified-online.json`、`verified-offline.json`。
+
+## S6 原生 3D Lab
+
+**3D Lab** 是附源码的 Belle 测试应用，UID 和 SID 为 `0xE0860606`，应用权限为空。可执行文件通过客体的 EGL 转发库在原生子窗口建立 GLES 1.1 或 2.0 上下文。1.1 使用固定管线，2.0 使用程序化顶点和片元着色器。两者绘制同一个原生可触控立方体。正常交换把窗口交给 GCE 合成，探针使用显式的 `glReadPixels`。浏览器的两种模式通过 WebGL2 执行，逻辑 EGL 上下文分别保存帧缓冲、纹理绑定、顶点数组与常量属性、光栅状态和 GL 错误。着色器程序在最后一个逻辑上下文取消绑定时完成延迟删除。当前 1.1 路径覆盖变换、含 16.16 固定点的顶点、纹理和颜色数组、纹理、深度、混合和模板等操作。固定管线光照、雾化和矩阵调色板尚未实现。[应用源码](../tools/symbian/belle-3d/app.cc) · [GLES 1.1 执行器](../tools/symbian/screenplay/gles1_webgl.h)
+
+通过库的 **Send Files…** 发送 `tests/symbian/fixtures/belle-3d-lab.sisx`，用原厂安装器确认测试签名并选择 **C: Phone memory**。按菜单键搜索 `Lab` 后打开应用。底部 **ES 1.1** 和 **ES 2.0** 切换 API，**Turn** 或点击立方体可旋转，**Exit** 返回原厂菜单。每次切换或打开会采六个点，顺序为纹理四象限、半透明近端覆盖并遮挡远端、近端几何范围之外的原像素。两端已通过的探针都精确返回 `e62814 0ad21e 143cf0 e6d214 7d3282 143cf0`。
+
+用 S0 固定的 qembian、SDK、Clang 和 Linux 工具构建。资源编译器是 S0 的 i386 `rcomp`，在相同的 i386 容器中调用。签名步骤复用 S4 的测试证书格式，原有测试密钥保留在本地。
+
+```sh
+out=build/n8-s6/guest
+epoc=/path/to/Symbian3/cpp_api/epoc32
+pinned=/path/to/pinned/qembian
+CLANG=clang-19 LLD=ld.lld-19 bash tools/symbian/belle-3d/build.sh "$pinned" "$epoc" "$out"
+for name in v86_scene_reg v86_scene_loc; do
+  gcc -E -P -x c -I "$epoc/include" "tools/symbian/belle-3d/$name.rss" -o "$out/$name.rpp"
+  podman run --rm --network none -v "$PWD/$out:/asset" \
+    -v "$pinned/build/epocroot/epoc32/tools:/sdktools:ro" localhost/qembian-legacy:squeeze-i386 \
+    /sdktools/rcomp -u "-s/asset/$name.rpp" "-o/asset/$name.rsc" "-h/asset/$name.rsg"
+done
+node tools/symbian/belle-3d/package.mjs tests/symbian/fixtures/notes-belle-v1.sisx "$out" \
+  build/n8-s4/signing/notes-cert.pem build/n8-s4/signing/notes-key.pem "$out/v86-3d-lab.sisx"
+```
+
+仓库中 SISX 的 SHA-256 为 `4d7581fe228ab9eed9efc2ed901075f8996bb0b768629a7f258b8dfd09d26a50`，其中 E32 可执行文件的 SHA-256 为 `76e4aac3d8644c6455a2fa409d8717339338213c193279932c9e89a90b2cb428`。同一包在固定 ARM64 QEMU 和发布版 Chrome 中经原厂安装器安装。Chrome 的两种模式均通过探针，旋转像素发生变化，退出并重开后再次通过，回到主屏后继续合成。QEMU 的 GLES 2.0 两次通过探针，旋转、退出、重开和主屏合成均已实测。QEMU 的 Mesa 25.0.7 llvmpipe 返回 `EGL_BAD_ALLOC`（`0x3003`）。独立 EGL 测试在同机的 llvmpipe 和 softpipe 上分别创建共享与非共享的 GLES 1.1 上下文也得到该错误。同机 Mesa 4.5 Compatibility 的独立 OpenGL 固定管线探针得到完全相同的六个像素，与 Chrome 的 GLES 1.1、QEMU 的 GLES 2.0 及预期值一致。独立探针的本地源码与记录为 `build/n8-s6/guest/reference-fixed.c` 和 `reference-fixed.log`。
+
+```sh
+make symbian-screenplay SYBORG_QEMBIAN="$pinned"
+make build/libv86.mjs build/cpu-worker.js glbridge
+node tests/app/browser_runner.mjs tests/symbian/syborg_screenplay.html webgpu=1
+BROWSER_FOCUS=1 TIMEOUT_MS=1500000 TEST_ARTIFACT_DIR=build/n8-s6/chrome-3d \
+  node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html webgpu=1 gles=1 capture=1
+```
+
+空白盘会先执行原厂向导，已有测试盘时可加 `reuse=1` 并指定相同的浏览器 profile 和服务器端口。WebGL2 的独立像素回归记录在 `build/n8-s6/screenplay-program.log`。2026-12-02 发布版 Chrome 的本地验收记录在 `build/n8-s6/chrome-final-program.log` 和 `build/n8-s6/chrome-final-program/`。QEMU 原厂安装截图、转动前后和重开画面、串口及独立 EGL 复现在 `build/n8-s6/guest/`，对应文件为 `qemu-installer.png`、`lab-qemu-es2.png`、`lab-qemu-turn.png`、`lab-qemu-app-reopened.png`、`lab-qemu-desktop.png`、`qemu-serial.txt` 和 `qemu-egl-share.log`。
+
+## S6 客体音频
+
+**Audio Lab** 使用公开的 `CMdaAudioPlayerUtility` 打开 `E:\Transfer\S6wave.wav`。客体依次调用 `Play()`、`Pause()`、`Play()` 和 `Stop()`，并记录回调和位置。原厂音频引擎把样本写入 RAPIDO DSP 环形缓冲区。Syborg PCM 设备读取缓冲区，经过 CPU Worker、AudioWorklet 和 Web Audio 混音器送到浏览器输出。浏览器验收器在混音器通往 `AudioDestinationNode` 的同一个输出上连接 `AnalyserNode`。[客体源码](../tools/symbian/belle-audio/app.cc) · [浏览器验收器](../tests/symbian/manual/belle_audio.mjs)
+
+以下命令生成 30 秒、16 kHz、16 位单声道的 997 Hz 测试音，并在同一端口和浏览器 profile 上启动已完成设置的离线 N8 测试盘。`reuse=1` 沿用该测试盘的 OPFS 文件。也可从空盘手动完成首次设置。[签名测试包](../tests/symbian/fixtures/belle-audio-lab.sisx)
+
+```sh
+mkdir -p build/n8-s6/audio
+ffmpeg -hide_banner -loglevel error -y -f lavfi \
+  -i 'aevalsrc=0.28*sin(2*PI*997*t):s=16000:d=30' \
+  -map_metadata -1 -metadata title='S6 WAV 997 Hz' -c:a pcm_s16le build/n8-s6/audio/S6wave.wav
+BROWSER_PORT=19194 BROWSER_DEBUG_PORT=19397 BROWSER_PROFILE=/path/to/test/profile \
+  BROWSER_FOCUS=1 TIMEOUT_MS=1500000 TEST_ARTIFACT_DIR=build/n8-s6/audio \
+  node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html \
+    observe=1 reuse=1 apps=1 capture=1 webgpu=1 autoplay=1
+```
+
+手机到达主屏后，在测试页的 DevTools 控制台送入 WAV 和 SISX，并打开客体安装器。确认测试签名，选择 **C: Phone memory**。在原厂应用菜单中搜索 `Audio`，等 **Audio Lab** 图标出现在首格，再调用验收器。验收器点击图标并记录完整的播放序列。
+
+```js
+const b = window.belle;
+for(const path of ["/build/n8-s6/audio/S6wave.wav", "/tests/symbian/fixtures/belle-audio-lab.sisx"])
+{
+    const response = await fetch(path);
+    if(!response.ok) throw Error("Missing fixture " + path);
+    await b.vm.symbian_send_file(new File([await response.blob()], path.split("/").pop()));
+}
+await b.vm.symbian_install_package("belle-audio-lab.sisx");
+// 安装完成并找到图标后运行。
+const { verify_belle_audio } = await import("/tests/symbian/manual/belle_audio.mjs");
+const result = await verify_belle_audio(b, 67, 65);
+```
+
+2026-12-02 在 RM-596 / 111.040.1511 和 Chrome 158.0.8127.89 上验收通过。44.1 kHz 输出采用 2048 点 FFT。播放的 36 个窗口和恢复后的 54 个窗口均以 990.53 Hz 为峰值，距 997 Hz 测试音小于一个频率分辨单元。暂停的 23 个窗口的 RMS 均为 0，虚拟机和 `AudioContext` 继续运行。`Pause()` 返回 0。原厂 **Music player** 打开 MP3 和 WAV 时均只短暂输出音频，进度停在 `00:00`。Audio Lab 持续输出、暂停并恢复，`GetPosition()` 仍返回 0 毫秒。音频位置报告仍需排查。本地记录为 `build/n8-s6/audio/audio-destination.json`、`audio-install.png`、`audio-native-icon.png` 和 `audio-native-serial.txt`。
+
+使用与 3D Lab 相同的工具链重新构建 Audio Lab。资源预处理可在安装 SDK 的 Linux 上完成，将 `*.rpp` 交给装有 i386 工具链的 Linux 编译。使用 S4 的测试证书和密钥生成可安装包。
+
+```sh
+out=build/n8-s6/audio
+epoc=/path/to/Symbian3/cpp_api/epoc32
+pinned=/path/to/pinned/qembian
+CLANG=clang-19 LLD=ld.lld bash tools/symbian/belle-audio/build.sh "$pinned" "$epoc" "$out"
+for name in v86_audio_reg v86_audio_loc; do
+  gcc -E -P -x c -I "$epoc/include" "tools/symbian/belle-audio/$name.rss" -o "$out/$name.rpp"
+  podman run --rm --network none -v "$PWD/$out:/asset" \
+    -v "$pinned/build/epocroot/epoc32/tools:/sdktools:ro" localhost/qembian-legacy:squeeze-i386 \
+    /sdktools/rcomp -u "-s/asset/$name.rpp" "-o/asset/$name.rsc" "-h/asset/$name.rsg"
+done
+node tools/symbian/belle-3d/package.mjs tests/symbian/fixtures/notes-belle-v1.sisx "$out" \
+  build/n8-s4/signing/notes-cert.pem build/n8-s4/signing/notes-key.pem "$out/belle-audio-lab.sisx" \
+  v86_audio 'v86 Audio Lab' 0xe0860707
+```
+
+仓库中 SISX 的 SHA-256 为 `f82803848ca87daca74ae44de9ebd665397b90a5f6a2d04cb040e2e6a5929edc`。用 Clang 19 重建的两份 E32 可执行文件逐字节相同，SHA-256 为 `3794ad682e8eacf1914123cbad44d198f9999feb323d13306ff5178cc9e38bb9`。FFmpeg 9.0.2 生成的 WAV 的 SHA-256 为 `9a7cd483b1e63d296aa0b092fc8d84c56e2318c7233a779e9077375c824f69d0`。

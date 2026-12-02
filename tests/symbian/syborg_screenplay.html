@@ -129,6 +129,176 @@ try
     equal(frame.pixels, [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
         0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255], "OpenVG window scan-out pixels");
 
+    // EGL contexts have separate errors and color state even though the two
+    // GLES dispatchers and the compositor use one physical WebGL2 context.
+    equal(egl(23, [1, 0, 0, 0]), [1], "release OpenVG context");
+    equal(egl(13, [0x30A0]), [1], "bind OpenGL ES");
+    words.set([0x3098, 1, 0x3038], 0x5200 / 4);
+    words.set([0x3098, 2, 0x3038], 0x5210 / 4);
+    const [fixed] = egl(21, [1, 1, 0, 0x5200]);
+    const [programmable] = egl(21, [1, 1, 0, 0x5210]);
+    const [gl_surface] = egl(8, [1, 1, 32, 0, 0, 0, 8, 8, 0]);
+    const gl1 = (fn, args = [], replies = 0) => kick([24, 4 + args.length, 17, fn, ...args], replies);
+    const gl2 = (fn, args = [], replies = 0) => kick([20, 4 + args.length, 17, fn, ...args], replies);
+    const current = (context, label) => equal(egl(23, [1, gl_surface, gl_surface, context]), [1], label);
+    const pixel = () => Array.from(bytes.subarray(0x5300, 0x5304));
+    const sample = [0, 0, 1, 1, 0x1908, 0x1401, 0x5300];
+    current(fixed, "make GLES 1.1 current");
+    equal(gl1(80, [], 1), [0], "clean GLES 1.1 error");
+    equal(gl1(91, [0x1F03], 1), [0], "GLES 1.1 reports only the guaranteed browser features");
+    gl1(128, [0x1701]);
+    new Float32Array(bytes.buffer).set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 0x5400 / 4);
+    gl1(118, [0x5400]);
+    gl1(128, [0x1700]);
+    gl1(58, [0x8074]);
+    gl1(58, [0x8078]);
+    gl1(57, [0x0DE1]);
+    equal(gl1(103, [0x0DE1], 1), [1], "GLES 1.1 reports the active texture enable");
+    equal(gl1(103, [0x0BC0], 1), [0], "GLES 1.1 alpha test starts disabled");
+    gl1(57, [0x0BC0]);
+    equal(gl1(103, [0x0BC0], 1), [1], "GLES 1.1 reports the enabled alpha test");
+    gl1(43, [0x0BC0]);
+    gl1(75, [0x0BC0, 0x5900]);
+    equal(bytes[0x5900], 0, "GLES 1.1 Boolean query agrees after disabling alpha test");
+    equal(gl1(80, [], 1), [0], "GLES 1.1 vertex and matrix setup");
+    gl1(73, [1, 0x5500]);
+    gl1(7, [0x0DE1, words[0x5500 / 4]]);
+    gl1(180, [0x0DE1, 0x2801, 0x2600]);
+    gl1(180, [0x0DE1, 0x2800, 0x2600]);
+    bytes.set([230, 40, 20, 255, 10, 210, 30, 255, 20, 60, 240, 255, 230, 210, 20, 255], 0x5600);
+    gl1(177, [0x0DE1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, 0x5600]);
+    equal(gl1(80, [], 1), [0], "GLES 1.1 texture setup");
+    gl1(189, [0, 0, 8, 8]);
+    gl1(57, [0x0B71]);
+    gl1(39, [0x0201]);
+    const float = new Float32Array(bytes.buffer);
+    float.set([0, 0, 0, 0, -1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1], 0x5700 / 4);
+    gl1(188, [2, 0x1406, 16, 0x5700]);
+    gl1(164, [2, 0x1406, 16, 0x5708]);
+    gl1(15, [0x4100]);
+    gl1(45, [5, 1, 4]);
+    gl1(151, sample);
+    equal(pixel(), [230, 40, 20, 255], "GLES 1.1 interleaved client arrays with nonzero first");
+    bytes.set([1, 2, 3, 4], 0x5800);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0x5800]);
+    gl1(151, sample);
+    equal(pixel(), [230, 40, 20, 255], "GLES 1.1 client index array");
+    gl1(4, [0x8893, 1]);
+    gl1(12, [0x8893, 4, 0x5800, 0x88E4]);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    gl1(151, sample);
+    equal(pixel(), [230, 40, 20, 255], "GLES 1.1 bound index buffer with client vertex arrays");
+    gl1(4, [0x8893, 0]);
+    equal(gl1(80, [], 1), [0], "GLES 1.1 client array and buffer draws succeeded");
+    gl1(17, [16384, 32768, 49152, 65536]);
+    gl1(19, [65536]);
+    gl1(42, [16384, 49152]);
+    gl1(82, [0x0B70, 0x5900]);
+    equal(Array.from(float.subarray(0x5900 / 4, 0x5908 / 4)), [0.25, 0.75], "GLES 1.1 fixed depth range");
+    gl1(15, [0x4100]);
+    gl1(151, sample);
+    equal(pixel(), [64, 128, 191, 255], "GLES 1.1 fixed-point clear color");
+    gl1(42, [0, 65536]);
+    const fixed_rows = [
+        0, 0, 0, 0, 32768, 65536, 65536, 65536, 99,
+        -65536, -65536, 0, 0, 32768, 65536, 65536, 65536, 99,
+        65536, -65536, 65536, 0, 32768, 65536, 65536, 65536, 99,
+        -65536, 65536, 0, 65536, 32768, 65536, 65536, 65536, 99,
+        65536, 65536, 65536, 65536, 32768, 65536, 65536, 65536, 99,
+    ];
+    new Int32Array(bytes.buffer).set(fixed_rows, 0x5A00 / 4);
+    const fixed_pointers = address => {
+        gl1(188, [2, 0x140C, 36, address]);
+        gl1(164, [2, 0x140C, 36, address + 8]);
+        gl1(28, [4, 0x140C, 36, address + 16]);
+    };
+    fixed_pointers(0x5A00);
+    gl1(58, [0x8076]);
+    gl1(45, [5, 1, 4]);
+    gl1(151, sample);
+    equal(pixel(), [115, 40, 20, 255], "GLES 1.1 interleaved fixed vertex, texture and color arrays");
+    gl1(4, [0x8892, 2]);
+    gl1(12, [0x8892, fixed_rows.length * 4, 0x5A00, 0x88E4]);
+    fixed_pointers(0);
+    gl1(4, [0x8893, 1]);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    gl1(151, sample);
+    equal(pixel(), [115, 40, 20, 255], "GLES 1.1 strided fixed VBO and bound index buffer");
+    equal(gl1(80, [], 1), [0], "GLES 1.1 fixed-point operations succeeded");
+    gl1(44, [0x8076]);
+    gl1(4, [0x8892, 0]);
+    gl1(4, [0x8893, 0]);
+    gl1(16, [0x3F800000, 0, 0, 0x3F800000]);
+    gl1(15, [0x4100]);
+    gl1(151, sample);
+    equal(pixel(), [255, 0, 0, 255], "GLES 1.1 window framebuffer readback");
+    gl1(57, [0xFFFF]); // The next GLES context must not inherit this error.
+    current(programmable, "make GLES 2.0 current");
+    equal(gl2(68, [], 1), [0], "GLES 2.0 error is independent");
+    gl2(17, [0, 0x3F800000, 0, 0x3F800000]);
+    gl2(16, [0x4100]);
+    gl2(101, sample);
+    equal(pixel(), [0, 255, 0, 255], "GLES 2.0 window framebuffer readback");
+    const encoder = new TextEncoder();
+    const cstring = (address, value) => bytes.set(encoder.encode(value + "\0"), address);
+    const shader = (type, source) => {
+        const [name] = gl2(30, [type], 1);
+        cstring(0x6000, source);
+        words[0x5F00 / 4] = 0x6000;
+        gl2(107, [name, 1, 0x5F00, 0]);
+        gl2(21, [name]);
+        gl2(78, [name, 0x8B81, 0x5F04]);
+        equal(words[0x5F04 / 4], 1, "GLES 2.0 compiled shader");
+        return name;
+    };
+    const vertex = shader(0x8B31, "attribute vec2 position;attribute vec4 color;varying lowp vec4 tint;" +
+        "void main(){gl_Position=vec4(position,0.0,1.0);tint=color;}");
+    const fragment = shader(0x8B30, "varying lowp vec4 tint;void main(){gl_FragColor=tint;}");
+    const [program] = gl2(29, [], 1);
+    gl2(2, [program, vertex]);
+    gl2(2, [program, fragment]);
+    cstring(0x6100, "position");
+    cstring(0x6120, "color");
+    gl2(3, [program, 0, 0x6100]);
+    gl2(3, [program, 1, 0x6120]);
+    gl2(97, [program]);
+    gl2(73, [program, 0x8B82, 0x5F04]);
+    equal(words[0x5F04 / 4], 1, "GLES 2.0 linked program");
+    gl2(142, [program]);
+    gl2(49, [0]);
+    gl2(152, [0, 2, 0x1406, 0, 16, 0x5700]);
+    gl2(150, [1, 0, 0x3F800000, 0, 0x3F800000]); // disabled color array uses a constant green
+    gl2(17, [0, 0, 0, 0x3F800000]);
+    const [shared_programmable] = egl(21, [1, 1, programmable, 0x5210]);
+    current(shared_programmable, "make shared GLES 2.0 context current");
+    gl2(142, [program]);
+    current(programmable, "return to the program's original context");
+    gl2(34, [program]); // retain the GL program while either logical context uses it
+    gl2(73, [program, 0x8B80, 0x5F04]);
+    equal(words[0x5F04 / 4], 1, "GLES 2.0 reports a deferred program deletion");
+    current(fixed, "restore GLES 1.1 current context");
+    equal(gl1(80, [], 1), [0x0500], "GLES 1.1 retains its pending error");
+    gl1(15, [0x4100]);
+    gl1(151, sample);
+    equal(pixel(), [255, 0, 0, 255], "GLES 1.1 clear color survives EGL context switches");
+    gl1(24, [0x3F800000, 0, 0, 0x3F800000]);
+    gl1(45, [5, 1, 4]); // the fixed shader uses a red constant in the same host attribute slot
+    current(programmable, "restore GLES 2.0 current context");
+    gl2(16, [0x4100]);
+    gl2(44, [5, 1, 4]);
+    gl2(101, sample);
+    equal(pixel(), [0, 255, 0, 255], "GLES 2.0 restores its pending-deletion program and constant color");
+    equal(gl2(68, [], 1), [0], "GLES 2.0 draw after context switch succeeded");
+    equal(egl(23, [1, 0, 0, 0]), [1], "release the original GLES 2.0 context");
+    equal(egl(22, [1, programmable]), [1], "destroy the original GLES 2.0 context");
+    current(shared_programmable, "restore the remaining shared context");
+    equal(gl2(92, [program], 1), [1], "the remaining shared binding keeps the program alive");
+    gl2(142, [0]);
+    equal(gl2(92, [program], 1), [0], "unbinding the last reference deletes the program");
+
     backend.reset();
     words[0x3010 / 4] = 0x12345678;
     poke(7, 0x3000, true);
@@ -166,7 +336,7 @@ try
     {
         if(!/requires WebGL2/.test(error.message)) throw error;
     }
-    result.textContent = "PASS EGL/OpenVG window pixels, GCE layers, rotation, endpoint completion, authority and WebGL2 loss";
+    result.textContent = "PASS EGL/OpenVG and GLES window pixels, context isolation, GCE, authority and WebGL2 loss";
 }
 catch(error)
 {
