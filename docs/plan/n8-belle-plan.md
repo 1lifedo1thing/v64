@@ -14,6 +14,8 @@ S5 已从发布版建机向导用原包与预构建包分别建立 N8。实测�
 
 S6 已用原厂 NokiaBrowser 通过虚拟 SIM 取回带随机标记的 HTTP 页面，切换 Offline 后两端收发停止。原生 Audio Lab 经 MMF 播放固定 997 Hz WAV，浏览器输出在暂停期间静音，恢复后再次检出测试音。原厂 Music player 的进度仍停在 00:00。原生 3D Lab 在 Chrome 上通过 GLES 1.1、2.0 纹理和深度读回、触摸旋转、退出和重开。QEMU 的 GLES 2.0 和独立 Mesa 固定管线给出相同的六个参考像素。[联网](../symbian-n8-belle-reference.md#s6-虚拟-sim-和原厂浏览器) · [3D](../symbian-n8-belle-reference.md#s6-原生-3d-lab) · [音频](../symbian-n8-belle-reference.md#s6-客体音频)
 
+S7 的本地静态发布包包含 N8 固件组装组件与 ScreenPlay 运行库。N8 与 5800 均已在发布目录完成建机、原厂安装和跨会话读回。5800 的旧库与快照也已恢复。三轮 N8 配置盘冷启到主屏的中位数为 68.492 秒，菜单接受触摸并打开 Settings 的中位数为 71.142 秒。[S7 发布构建](../symbian-n8-belle-reference.md#s7-发布构建与兼容性) · [N8 性能](../symbian-n8-belle-performance.md) · [5800 回归](../symbian-5800-release-regression.md)
+
 ## 固件与 QEMU 对照环境
 
 固定 qembian 提交 `a89bc13385d27e965b2e8e2e38224c916c258944`，其 `sources.lock` 的 SHA-256 为 `93849628aadbc3f974e50c8c5462f6d2283c8605b5cdc3ba19a0a5ba56770d25`。上游机型目录为 `models/nokia-n8-rm596/`，裸机型名默认选择首发固件。构建和创建实例时均指定 Belle 配置 `nokia-n8-rm596-v111`。[机型配置][model] · [Belle 固件配置][firmware] · [构建说明][upstream]

@@ -22,14 +22,16 @@ import { createHash as create_hash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { read_graphics_asset } from "./ios/graphics-assets.mjs";
 import { read_install_assets } from "./ios/install-assets.mjs";
-import { SYBORG_COMPONENTS_FILE } from "../src/symbian/syborg_compose.js";
+import { BELLE_COMPONENTS_SHA256, SYBORG_COMPONENTS_FILE, SYBORG_N8_COMPONENTS_FILE } from "../src/symbian/syborg_compose.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = process.argv[2] || join(root, "build/pages");
-const syborg_asset = "bios/symbian-syborg/" + SYBORG_COMPONENTS_FILE;
-const syborg_components = await read_file(join(root, syborg_asset));
-if(create_hash("sha256").update(syborg_components).digest("hex") !== "f9e50b411fe546e48107cdea387cca4bb7e6d8f9060d408bc1fcd14e8b478ebf")
-    throw new Error(syborg_asset + " does not match the verified Nokia 5800 release asset");
+const syborg_release = new Map([
+    [SYBORG_COMPONENTS_FILE, "f9e50b411fe546e48107cdea387cca4bb7e6d8f9060d408bc1fcd14e8b478ebf"],
+    [SYBORG_N8_COMPONENTS_FILE, BELLE_COMPONENTS_SHA256],
+    ["syborg-screenplay-runtime.mjs", "d5c657d335668b895751d07bd5647653d1cc94ab8461e417a342374b5cc0d0f7"],
+    ["syborg-screenplay-runtime.wasm", "654acca64da01d021b6b9f300b7907965a2d485ad3695fcc792fe2972d0a932e"],
+]);
 
 const graphics = JSON.parse(await read_file(join(root, "build/glbridge/manifest.json"), "utf8"));
 const ios_graphics = read_graphics_asset(root);
@@ -42,7 +44,7 @@ const FILES = [
     "build/ios-import-worker.js", "build/ios-import-worker.js.map", "build/ios-install-worker.js", "build/ios-install-worker.js.map", "build/libv86.mjs", "build/cpu-worker.js", "build/vcpu-worker.js", "build/xterm.js",
     "build/symbian-import-worker.js", "build/symbian-import-worker.js.map",
     "build/symbian-archive.js", "build/symbian-archive.wasm", "build/symbian-archive-LICENSE.txt",
-    "bios/symbian-syborg/README.md", "bios/symbian-syborg/QEMBIAN-LICENSE.txt",
+    "bios/symbian-syborg/README.md", "bios/symbian-syborg/QEMBIAN-LICENSE.txt", "bios/symbian-syborg/SCREENPLAY-LICENSES.txt",
     "bios/ios-guest/README.md", "bios/ios-guest/manifest.json",
     "build/v86.wasm", "build/v86-fallback.wasm", "build/v86-parallel.wasm",
     "build/v86-arm64.wasm", "build/v86-arm64-fallback.wasm", "build/v86-arm64-parallel.wasm",
@@ -68,7 +70,14 @@ for(const name of FILES)
     }
 }
 
-files.set("build/" + SYBORG_COMPONENTS_FILE, syborg_components);
+for(const [name, sha256] of syborg_release)
+{
+    const bytes = await read_file(join(root, "bios/symbian-syborg", name));
+    if(create_hash("sha256").update(bytes).digest("hex") !== sha256)
+        throw new Error(name + " does not match the verified Syborg release asset");
+    files.set("build/" + name, bytes);
+}
+files.set("build/syborg-screenplay.mjs", await read_file(join(root, "tools/symbian/screenplay/screenplay.mjs")));
 
 // Always publish the verified release adapter, even for a direct dist call
 // or when a different development adapter remains in the local build tree.

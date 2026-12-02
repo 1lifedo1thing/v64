@@ -10,7 +10,7 @@ import { audit_syborg_xip, restore_syborg_user_xip } from "./syborg_xip.js";
 export const SYBORG_COMPONENTS_FILE = "syborg-5800-components.bin";
 export const SYBORG_N8_COMPONENTS_FILE = "syborg-n8-belle-components.bin";
 const RM356_REFERENCE_ROM = "977483ad88275c596570a74c4cc4b8ba1a0b387eee58460b401f8968d00bf90c";
-const BELLE_COMPONENTS_SHA256 = "82787f1244e4639d180db246ef489b48a065d67c972ce23e067d2450a0c52a0e";
+export const BELLE_COMPONENTS_SHA256 = "82787f1244e4639d180db246ef489b48a065d67c972ce23e067d2450a0c52a0e";
 const HEADER = 16;
 const BELLE_HEADER = HEADER + BELLE_DLL_COUNT * 4;
 const PAGE_SIZE = 4096;

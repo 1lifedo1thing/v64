@@ -146,10 +146,13 @@ async function drag(x1, y1, x2, y2)
 const home = [23, 480, 315, 85];
 const menu = [10, 38, 340, 242];
 
-async function setup()
+async function setup(from_welcome = false)
 {
-    await match("first-setup", [36, 130, 159, 356], 300000);
-    await advance("first-setup", () => tap(85, 190), "first-welcome", [11, 225, 332, 108]);
+    if(!from_welcome)
+    {
+        await match("first-setup", [36, 130, 159, 356], 300000);
+        await advance("first-setup", () => tap(85, 190), "first-welcome", [11, 225, 332, 108]);
+    }
     await advance("first-welcome", () => tap(90, 399), "first-home-or-region", [18, 177, 194, 229], 300000);
     await advance("first-home-or-region", () => tap(90, 190), "first-date-time", [15, 173, 51, 35]);
     await advance("first-date-time", () => tap(85, 385), "first-time-entry", [15, 173, 51, 35]);
@@ -176,14 +179,10 @@ async function interactive()
     await drag(179, 618, 179, 94);
     await match("cold-home-return", home);
     const menu_button = screen.ownerDocument.querySelector('[data-key="menu"]');
-    menu_button.click();
-    await match("first-menu", menu);
-    await tap(68, 500);
-    await match("first-settings", [12, 33, 300, 377]);
-    await tap(30, 609);
-    await match("first-menu", menu);
-    menu_button.click();
-    await match("cold-home-return", home);
+    await advance("cold-home-return", () => menu_button.click(), "first-menu", menu);
+    await advance("first-menu", () => tap(68, 500), "first-settings", [12, 33, 300, 377]);
+    await advance("first-settings", () => tap(30, 609), "first-menu", menu);
+    await advance("first-menu", () => menu_button.click(), "cold-home-return", home);
     await wait_until("The home clock advanced", async () => {
         const data = read_pixels(await shot());
         let changed = 0;
@@ -571,22 +570,27 @@ async function lab_close(menu_visible)
     assert(!serial_since(start, /Thread v86_scene\.exe::Main (Panic|Killed -)/i), "The 3D app did not exit cleanly");
 }
 
-async function lab_lifecycle()
+async function lab_lifecycle(on_scene, install_package = true, on_install)
 {
-    if(!args.has("reuse")) await setup();
+    if(!args.has("reuse") && !args.has("metrics")) await setup();
     await see("lab-desktop", apps_home, 170000);
-    await wait_until("Belle file bridge ready", () => serial.some(line => bridge_ready.test(line)), 170000);
     await wait_until("Belle background application startup", () => serial.some(line => background_apps_ready.test(line)), 150000);
-    const response = await fetch(new URL("./fixtures/belle-3d-lab.sisx", import.meta.url));
-    assert(response.ok, "Build the signed Belle 3D Lab fixture");
-    const file = new File([await response.blob()], "belle-3d-lab.sisx");
-    await vm.symbian_send_file(file);
-    const uid = new RegExp("installserver\\.exe::.*101f75b6/10272c8e = " + (0xE0860606 | 0));
-    await install(file, 1, uid, "v86 3D Lab", "lab");
+    if(install_package)
+    {
+        await wait_until("Belle file bridge ready", () => serial.some(line => bridge_ready.test(line)), 170000);
+        const response = await fetch(new URL("./fixtures/belle-3d-lab.sisx", import.meta.url));
+        assert(response.ok, "Build the signed Belle 3D Lab fixture");
+        const file = new File([await response.blob()], "belle-3d-lab.sisx");
+        await vm.symbian_send_file(file);
+        const uid = new RegExp("installserver\\.exe::.*101f75b6/10272c8e = " + (0xE0860606 | 0));
+        await install(file, 1, uid, "v86 3D Lab", "lab");
+        on_install?.();
+    }
 
     const sample = await reference("first-menu", menu);
     const menu_visible = data => distance(data, sample) < 32;
     await lab_open(menu_visible);
+    await on_scene?.(1);
     const start = serial.length;
     await app_advance("lab-gles2-selected", lab_shell, () => lab_probe(start, 2), () => tap(132, 610));
     const previous = await see("lab-gles2-scene", lab_rendered);
@@ -603,6 +607,7 @@ async function lab_lifecycle()
             }
         return changed > 350;
     }, () => tap(218, 610));
+    await on_scene?.(2);
     await lab_close(menu_visible);
     await lab_open(menu_visible);
     await capture("lab-reopened");
@@ -765,7 +770,9 @@ async function boot(start = true, disk_id, manifest = media("manifest.json"))
         network_relay_url: args.get("relay") || undefined,
         autostart: false, disable_keyboard: true, disable_mouse: true,
         symbian: { manifest, rom: media("ROM.img"), rofs: media("ROM.rofs"),
-            devicetree: media("syborg.dtb"), nvmemory: volumes[0], nvmemory2: volumes[1], install_bridge: args.has("apps") || args.has("gles"), webgpu: !args.has("disabled"), network: args.has("relay") },
+            devicetree: media("syborg.dtb"), nvmemory: volumes[0], nvmemory2: volumes[1],
+            install_bridge: args.has("apps") || args.has("gles") || args.has("metrics"),
+            webgpu: !args.has("disabled"), network: args.has("relay") },
     });
     const controls = syborg_controls(screen, (scan, down) => vm.symbian_send_key(scan, down),
         (x, y, down) => vm.symbian_set_touch(x, y, down), () => vm.is_running(), SYBORG_N8_DEVICE);
@@ -789,11 +796,22 @@ async function boot(start = true, disk_id, manifest = media("manifest.json"))
 try
 {
     if(args.has("missing")) Object.defineProperty(navigator, "gpu", { configurable: true, value: undefined });
-    let close = await boot();
+    let close = args.has("metrics") ? null : await boot();
     let reload = false, success;
     try
     {
-        if(args.has("observe"))
+        if(args.has("metrics"))
+        {
+            const { measure_belle } = await import("./syborg_belle_metrics.js");
+            success = await measure_belle({
+                screen: () => screen, current_vm: () => vm, serial,
+                reset_guest_log() { serial.length = 0; failure = null; },
+                boot, setup, power_off: apps_power_off, artifact, log, capture, reference, distance,
+                matches_home: apps_home, gesture: drag, key: scan_key, tap, sleep, lab_lifecycle,
+                resume: args.get("metrics") === "resume",
+            });
+        }
+        else if(args.has("observe"))
         {
             for(let n = 1; ; n++)
             {
@@ -905,8 +923,11 @@ try
     catch(error)
     {
         if(apps) sessionStorage.removeItem(apps_key);
-        await artifact("serial.txt", serial.join("\n"));
-        await capture("failed");
+        if(!args.has("metrics"))
+        {
+            await artifact("serial.txt", serial.join("\n"));
+            await capture("failed");
+        }
         throw error;
     }
     finally { await close?.(reload); }

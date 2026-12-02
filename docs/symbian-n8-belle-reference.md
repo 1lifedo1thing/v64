@@ -1,4 +1,4 @@
-# Nokia N8 Belle Refresh 的 QEMU 对照
+# Nokia N8 Belle Refresh 实现与验收
 
 S0 使用 Nokia N8（RM-596）原厂 Belle Refresh `111.040.1511`，产品码 `0598998`。对照环境固定为 qembian `a89bc13385d27e965b2e8e2e38224c916c258944`，实测 `sources.lock` 的 SHA-256 为 `93849628aadbc3f974e50c8c5462f6d2283c8605b5cdc3ba19a0a5ba56770d25`。锁定文件中的六个 Git 提交和十二个下载文件均通过校验。[实施计划](plan/n8-belle-plan.md) · [上游源码锁定文件](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/sources.lock)
 
@@ -206,7 +206,7 @@ node tests/symbian/syborg_belle.mjs "$N8_FW_DIR" "$S0_REFERENCE"
 
 原包路径验证三个 FPSX 容器的摘要、记录校验和、闪存地址范围和 `Resource/versions/sw.txt` 中的版本、日期与机型。工厂 UDA 保留在原包中，S1 从空白 `C:` 开始。组装验证 1689 个保留的原厂 XIP 条目的原地址，并对比六处指令或指针补丁和 41 个替代条目。三层 ROFS 按驱动号 9、10、11 组合。ROFS1 添加六个图形转发库后的 SHA-256 为 `8d09f0d24713f7eb5c3be64a137654e05e7c54f8eb751f1229d5c2d6c76d48dc`。重组的 `ROM.img`、`ROM.rofs`、`syborg.dtb` 和 `hybrid-manifest.txt` 均与 S0 逐字节一致。
 
-预构建路径用 `node tools/symbian/syborg.mjs manifest "$N8_FW_DIR" ARTIFACT_DIR` 为 S0 产物生成 `manifest.json`。把它和四个只读文件放在同一归档目录中。可同时归档 S0 的 `C-blank-seed.img` 供摘要校验。省略该文件时，Worker 按清单创建 256 MiB 空白 `C:`，并回读校验。`E:` 的运行时分配和 N8 新建向导分别在后续阶段验证。S1 的浏览器预检显式选择 `nokia-n8-rm596-v111`，入口为 `check_syborg_package(file, { profile: "nokia-n8-rm596-v111" })`。库中的可启动 Symbian 机型是 Nokia 5800。
+预构建路径用 `node tools/symbian/syborg.mjs manifest "$N8_FW_DIR" ARTIFACT_DIR` 为 S0 产物生成 `manifest.json`。把它和四个只读文件放在同一归档目录中。可同时归档 S0 的 `C-blank-seed.img` 供摘要校验。省略该文件时，Worker 按清单创建 256 MiB 空白 `C:`，并回读校验。`E:` 的运行时分配和 N8 新建向导分别在后续阶段验证。S1 的浏览器预检显式选择 `nokia-n8-rm596-v111`，入口为 `check_syborg_package(file, { profile: "nokia-n8-rm596-v111" })`。S1 当时的库入口仅有 Nokia 5800，S5 加入 N8 新建向导。
 
 浏览器回归使用独立的 Chrome 配置。将完整的 N8 ZIP 放在 `build/n8-s0/Nokia-N8-RM-596_111.040.1511_0598998.zip`。将固定 RM-356 输入存入 `build/n8-s1/stock-5800`。从 `S0_REFERENCE` 复制四个只读文件及 `C-blank-seed.img` 到 `build/n8-s1/prebuilt` 并生成清单。按以下步骤准备测试归档。[Nokia 5800 固件说明](symbian-syborg-reference.md)
 
@@ -484,3 +484,24 @@ node tools/symbian/belle-3d/package.mjs tests/symbian/fixtures/notes-belle-v1.si
 ```
 
 仓库中 SISX 的 SHA-256 为 `f82803848ca87daca74ae44de9ebd665397b90a5f6a2d04cb040e2e6a5929edc`。用 Clang 19 重建的两份 E32 可执行文件逐字节相同，SHA-256 为 `3794ad682e8eacf1914123cbad44d198f9999feb323d13306ff5178cc9e38bb9`。FFmpeg 9.0.2 生成的 WAV 的 SHA-256 为 `9a7cd483b1e63d296aa0b092fc8d84c56e2318c7233a779e9077375c824f69d0`。
+
+## S7 发布构建与兼容性
+
+从仓库根目录运行 `make pages`，在 `build/pages/` 中运行 `python3 ../../tools/dev-server.py 8000`，再用 Chrome 访问 `http://localhost:8000/`。选择 **New VM → Symbian → Belle Refresh → Nokia N8 (RM-596)**，再选择原厂产品包或 S1 的预构建归档。首启选择 English 会触发客体自动重启，随后继续地区、日期和时间设置。程序化嵌入的 `new V86(...)` 调用、机型参数和 OPFS 卷配置见[调用约定](plan/n8-belle-plan.md#浏览器启动调用约定-new-v86)。
+
+发布目录包含两机型的开源适配组件和 N8 ScreenPlay 的加载器、JavaScript 运行库及 WASM。导入用到的原厂分区来自用户选取的归档。打包时对两个组件包及两份生成的运行库校验 SHA-256。加载器把站点版本查询参数传递给下游资源。开发环境用 `make app` 即可准备同一组文件，重新编译渲染器用 `make symbian-screenplay`。[发行资产、上游版本和许可](../bios/symbian-syborg/README.md)
+
+发布回归通过 HTTP 提供 `build/pages`，使用 Pages 同款 COOP/COEP 响应头。测试页从独立目录读取客体输入、原厂界面对照图和验证脚本。应先按 S0、S1 准备本地固件与预构建包。N8 的完整建机流程可按下列命令复测。
+
+```sh
+make -j3 pages
+BROWSER_RELEASE_ROOT=build/pages BROWSER_FIXTURE_ROOTS=build/n8-s0,build/n8-s1,build/n8-s4,build/n8-s5 \
+  TEST_ARTIFACT_DIR=build/n8-s7/n8-release-final BROWSER_FOCUS=1 TIMEOUT_MS=1800000 \
+  node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html library=1 apps=1 capture=1 webgpu=1 isolated=1
+```
+
+使用原厂 RM-596 归档与预构建归档各创建一台 N8。把 5800 固件交给 N8 向导时，向导拒绝继续。选择正确固件可完成创建，两台 N8 使用各自的 `C:` 和 `E:`。在原厂安装器取消一次后重新安装 Notes 1.0，保存 `5961511`，关机、刷新后从同一台 VM 读回。升级至 2.0、卸载后，事先写入 E 盘的其他文件仍在。展开通知面板后从库挂起并恢复，触摸可收回面板。
+
+5800 的原厂软件桌面及 WebGPU GLES 1.1、2.0 探针均通过。预 N8 版本创建的库记录保持相同 VM ID 和原 C 盘。90,573,173 字节的旧快照恢复到 `PC=0x826bb348`，启动后显示原厂地区选择页。同一发布目录也通过了 5800 Notes 的原生安装、保存 `580086`、冷启动读回、挂起和恢复。[5800 发布回归与复测命令](symbian-5800-release-regression.md)
+
+发布输出含 88 个文件，内容版本 `a83f8472930340c3e85e`。从干净 Git 索引导出运行 `make symbian-assets`，得到的五个文件与最终站点逐字节相同。另用 Emscripten 6.0.0 从固定的源码独立重建，加载器、运行库与 WASM 再次逐字节相同，证据在 `build/n8-s7/rebuilt-screenplay-sha256.txt`。本机 HTTP 检查核对了正式首页、五个资源及隔离响应头，证据在 `build/n8-s7/clean-assets.log` 和 `release-http.log`。N8 的启动、实际菜单响应、主屏切换与原生 3D 的逐轮数据、样本量和硬件条件见[性能验收](symbian-n8-belle-performance.md)。

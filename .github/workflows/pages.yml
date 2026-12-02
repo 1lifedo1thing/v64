@@ -70,7 +70,10 @@ jobs:
         run: |
           make pages
           node tools/ios/check-pages.mjs build/pages
-          cmp bios/symbian-syborg/syborg-5800-components.bin build/pages/build/syborg-5800-components.bin
+          for name in syborg-5800-components.bin syborg-n8-belle-components.bin syborg-screenplay-runtime.mjs syborg-screenplay-runtime.wasm; do
+            cmp "bios/symbian-syborg/$name" "build/pages/build/$name"
+          done
+          cmp tools/symbian/screenplay/screenplay.mjs build/pages/build/syborg-screenplay.mjs
 
       # (a pull request from a fork has no secrets: built, not deployed)
       - name: Deploy to Cloudflare Pages

@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Restore a pre-S5 Nokia 5800 snapshot</title>
+<pre id="result">Restoring Nokia 5800</pre>
+<div id="screen"><div></div><canvas></canvas></div>
+<script type="module">
+import { V86 } from "../../build/libv86.mjs";
+
+const firmware = name => ({ url: "/build/n8-s1/reference-5800/" + name });
+const result = document.querySelector("#result");
+const screen = document.querySelector("#screen");
+const canvas = screen.querySelector("canvas");
+const sleep = () => new Promise(resolve => setTimeout(resolve, 300));
+async function file(url)
+{
+    const response = await fetch(url);
+    if(!response.ok) throw new Error("Missing " + url);
+    return response.arrayBuffer();
+}
+async function artifact(name, body)
+{
+    const response = await fetch("/__artifact?name=" + name, { method: "POST", body });
+    if(!response.ok) throw new Error("Could not save " + name);
+}
+
+async function check_snapshot()
+{
+    const [seed, state] = await Promise.all([
+        file(firmware("C-blank-seed.img").url),
+        file("/build/n8-s7/5800-fixtures/nokia-5800-s4-legacy.bin"),
+    ]);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", state));
+    const state_sha256 = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+    if(state_sha256 !== "be55fb64c5f41569c54c8b60e269aa45e3fb91c01a2802b3077fb9b69f4bca0b")
+        throw new Error("The supplied file does not match the recorded pre-S5 Nokia 5800 snapshot");
+    const vm = new V86({
+        machine_type: "symbian-syborg", cpu_type: "arm32", cpu_profile: "arm1136-r2",
+        graphics_adapter: "none", net_device: { type: "none" }, cpu_worker: true, autostart: false,
+        screen_container: screen, wasm_path: "/build/v86-arm64.wasm", cpu_worker_url: "/build/cpu-worker.js",
+        disable_mouse: true, disable_keyboard: true, disable_speaker: true,
+        symbian: { manifest: firmware("manifest.json"), rom: firmware("ROM.img"), rofs: firmware("ROM.rofs"),
+            devicetree: firmware("syborg.dtb"), nvmemory: { buffer: seed }, webgpu: false },
+    });
+    try
+    {
+        await new Promise((resolve, reject) => {
+            vm.add_listener("emulator-loaded", resolve);
+            vm.add_listener("emulator-error", reject);
+        });
+        let serial = "";
+        vm.add_listener("serial0-output-byte", byte => { serial += String.fromCharCode(byte); });
+        await vm.restore_state(state);
+        const restored_pc = (await vm.get_diagnostics()).pc;
+        if(restored_pc !== "0x826bb348" || vm.is_running()) throw new Error("Unexpected restored state " + restored_pc);
+        await vm.run();
+
+        // Same region heading as the native library first-run test.
+        function at_region_selection()
+        {
+            if(canvas.width !== 360 || canvas.height !== 640) return false;
+            const data = canvas.getContext("2d").getImageData(17, 224, 245, 27).data;
+            let hash = 2166136261;
+            for(let i = 0; i < data.length; i += 4)
+                for(let channel = 0; channel < 3; channel++) hash = Math.imul(hash ^ data[i + channel], 16777619);
+            return hash >>> 0 === 0x8FDA0DDD;
+        }
+        const deadline = performance.now() + 165000;
+        while(!at_region_selection())
+        {
+            if(performance.now() >= deadline) throw new Error("Restored 5800 did not reach its region prompt");
+            await sleep();
+        }
+        await artifact("legacy-snapshot-region.png", await new Promise(resolve => canvas.toBlob(resolve)));
+        await artifact("legacy-snapshot-serial.txt", serial);
+        await artifact("legacy-snapshot.json", JSON.stringify({ bytes: state.byteLength, state_sha256,
+            restored_pc, running_pc: (await vm.get_diagnostics()).pc,
+            region_visible: true, cross_origin_isolated: crossOriginIsolated }, null, 2));
+    }
+    finally { await vm.destroy(); }
+}
+check_snapshot().then(() => { result.textContent = "PASS packaged 5800 restored and ran the real pre-S5 snapshot"; },
+    error => { result.textContent = "FAIL " + error.stack; });
+</script>

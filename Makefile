@@ -591,7 +591,7 @@ PAGES_BUILD=build/v86_app.js build/android-import-worker.js build/ios-import-wor
 	build/v86.wasm build/v86-fallback.wasm build/v86-parallel.wasm \
 	build/v86-arm64.wasm build/v86-arm64-fallback.wasm build/v86-arm64-parallel.wasm $(DEVICE_PLUGINS)
 .PHONY: pages
-pages: bios/symbian-syborg/syborg-5800-components.bin $(PAGES_BUILD) glbridge ios-install-assets ios-graphics-assets ios-graphics-assets-n94
+pages: symbian-assets $(PAGES_BUILD) glbridge ios-install-assets ios-graphics-assets ios-graphics-assets-n94
 	node tools/pages_dist.mjs
 
 update_version:
@@ -987,7 +987,7 @@ node_modules/.bin/esbuild node_modules/.bin/tsc: package.json package-lock.json
 	touch node_modules/.bin/esbuild node_modules/.bin/tsc
 
 .PHONY: app app-check
-app: build/v86_app.js build/android-import-worker.js build/ios-import-worker.js build/ios-install-worker.js build/symbian-import-worker.js build/libv86.mjs build/cpu-worker.js build/vcpu-worker.js build/v86-arm64-parallel.wasm ios-install-assets ios-graphics-assets ios-graphics-assets-n94
+app: symbian-assets build/v86_app.js build/android-import-worker.js build/ios-import-worker.js build/ios-install-worker.js build/symbian-import-worker.js build/libv86.mjs build/cpu-worker.js build/vcpu-worker.js build/v86-arm64-parallel.wasm ios-install-assets ios-graphics-assets ios-graphics-assets-n94
 
 build/v86_app.js: $(APP_FILES) node_modules/.bin/esbuild
 	mkdir -p build
@@ -1028,6 +1028,18 @@ build/symbian-archive.wasm: package-lock.json | node_modules/.bin/esbuild
 build/symbian-archive-LICENSE.txt: package-lock.json | node_modules/.bin/esbuild
 	mkdir -p build
 	cp node_modules/sevenzip-wasm/LICENSE $@
+
+SYBORG_RELEASE_FILES = syborg-5800-components.bin syborg-n8-belle-components.bin syborg-screenplay-runtime.mjs syborg-screenplay-runtime.wasm
+.PHONY: symbian-assets
+symbian-assets: $(addprefix build/,$(SYBORG_RELEASE_FILES)) build/syborg-screenplay.mjs
+
+$(addprefix build/,$(SYBORG_RELEASE_FILES)): build/%: bios/symbian-syborg/%
+	@mkdir -p build
+	cp $< $@
+
+build/syborg-screenplay.mjs: tools/symbian/screenplay/screenplay.mjs
+	@mkdir -p build
+	cp $< $@
 
 .PHONY: symbian-screenplay
 symbian-screenplay:
@@ -1254,7 +1266,7 @@ display-browser-tests: build/cpu-worker.js build/libv86.mjs build/libv86.js buil
 	node tests/glbridge/gl_multipass_browser_runner.js vx_transfer_browser_test.html
 
 # A browser/library rebuild must ship the matching wire-protocol implementation.
-build/libv86.js build/libv86.mjs build/libv86-debug.js build/libv86-debug.mjs: $(wildcard src/symbian/*.js) | build/cpu-worker.js
+build/libv86.js build/libv86.mjs build/libv86-debug.js build/libv86-debug.mjs: $(wildcard src/symbian/*.js) | build/cpu-worker.js symbian-assets
 build/cpu-worker.js: $(wildcard src/symbian/*.js) $(IOS_CORE_FILES)
 
 # Keep the terminal available even when building the page bundle directly.

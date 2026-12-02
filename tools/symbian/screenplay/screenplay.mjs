@@ -1,4 +1,10 @@
-import createScreenPlayModule from "./syborg-screenplay-runtime.mjs";
+// Keep the module, its generated glue and its WASM on the same Pages version.
+function asset_url(name)
+{
+    const asset = new URL(name, import.meta.url);
+    asset.search = new URL(import.meta.url).search;
+    return asset.href;
+}
 
 /** The renderer and guest-memory callbacks run on the CPU Worker. */
 export default async function createScreenPlay({ read, write, frame, lost })
@@ -7,7 +13,9 @@ export default async function createScreenPlay({ read, write, frame, lost })
     const canvas = new OffscreenCanvas(1, 1);
     let active = true;
     let rgba;
+    const { default: createScreenPlayModule } = await import(asset_url("./syborg-screenplay-runtime.mjs"));
     const module = await createScreenPlayModule({
+        locateFile: asset_url,
         canvas,
         screenplayRead: read,
         screenplayWrite: write,
