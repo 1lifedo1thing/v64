@@ -8,9 +8,13 @@
 namespace {
 _LIT(KNote, "note.txt");
 _LIT(KTemporary, "note.tmp");
-constexpr TInt KNoteLength = 96;
-// The S60v5 SDK exports the non-const Window Server method at ordinal 72.
+const TInt KNoteLength = 96;
+// Both SDKs export this Window Server method at ordinal 72.
+#ifdef V86_BELLE
+extern "C" void ReadEvent(RWsSession*, TWsEvent&) asm("_ZNK10RWsSession8GetEventER8TWsEvent");
+#else
 extern "C" void ReadEvent(RWsSession*, TWsEvent&) asm("_ZN10RWsSession8GetEventER8TWsEvent");
+#endif
 
 TInt Save(RFs& files, const TDesC& text) {
     TBuf8<KNoteLength> bytes;
@@ -29,7 +33,7 @@ TInt Save(RFs& files, const TDesC& text) {
 TInt Run(RWsSession& session, CWsScreenDevice& screen, CWindowGc& gc, RFs& files) {
     const TSize size = screen.SizeInPixels();
     if (size.iWidth < 176 || size.iHeight < 208) return KErrNotSupported;
-    CFont* font = nullptr;
+    CFont* font = 0;
     TInt error = screen.GetNearestFontToDesignHeightInTwips(font, TFontSpec(_L(""), 150));
     if (error != KErrNone) return error;
     RWindowGroup group(session);
@@ -47,7 +51,7 @@ TInt Run(RWsSession& session, CWsScreenDevice& screen, CWindowGc& gc, RFs& files
         const TInt footer = size.iHeight - 54;
         const TInt quarter = size.iWidth >> 2;
         const TInt width = size.iWidth >= 320 ? 26 : 16;
-        const TDesC* message = nullptr;
+        const TDesC* message = 0;
         group.SetOrdinalPosition(0);
         window.SetExtent(TPoint(0, 0), size);
         window.SetVisible(ETrue);
@@ -79,13 +83,13 @@ TInt Run(RWsSession& session, CWsScreenDevice& screen, CWindowGc& gc, RFs& files
                     message = Save(files, text) == KErrNone ? &KSaved() : &KFailed();
                 } else if (action == EKeyF3 && NOTES_VERSION == 2) {
                     text.Zero();
-                    message = nullptr;
+                    message = 0;
                 } else if (action == EKeyBackspace && text.Length()) {
                     text.SetLength(text.Length() - 1);
-                    message = nullptr;
+                    message = 0;
                 } else if (action >= 32 && action <= 126 && text.Length() < KNoteLength) {
                     text.Append(TChar(action));
-                    message = nullptr;
+                    message = 0;
                 }
                 if (running) {
                     session.EventReady(&key);
@@ -142,12 +146,14 @@ static TInt NotesMain() {
     RWsSession session;
     if (error == KErrNone) error = session.Connect();
     if (error == KErrNone) {
-        CWsScreenDevice screen(session);
-        error = screen.Construct();
-        if (error == KErrNone) {
-            CWindowGc gc(&screen);
-            error = gc.Construct();
-            if (error == KErrNone) error = Run(session, screen, gc, files);
+        {
+            CWsScreenDevice screen(session);
+            error = screen.Construct();
+            if (error == KErrNone) {
+                CWindowGc gc(&screen);
+                error = gc.Construct();
+                if (error == KErrNone) error = Run(session, screen, gc, files);
+            }
         }
         session.Close();
     }

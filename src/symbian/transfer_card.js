@@ -43,8 +43,8 @@ function card_layout(files)
     throw new Error("The selected files do not fit on a 2 GiB transfer card");
 }
 
-/** @param {File[]} files @param {AbortSignal} [signal] */
-export async function transfer_card_files(files, signal)
+/** @param {File[]} files @param {AbortSignal} [signal] @param {boolean} [existing_volume] */
+export async function transfer_card_files(files, signal, existing_volume = false)
 {
     signal?.throwIfAborted();
     if(!files.length) throw new Error("Choose at least one file");
@@ -60,7 +60,7 @@ export async function transfer_card_files(files, signal)
         names.add(key);
         return { file, folder, path };
     });
-    card_layout(entries);
+    if(!existing_volume) card_layout(entries);
     for(const { file, folder } of entries)
     {
         if(folder !== "INSTALL") continue;

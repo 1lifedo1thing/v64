@@ -8,6 +8,8 @@ S1 已验证 RM-596 原包组装和预构建归档导入。四件只读产物与
 
 S3 已在发布版 Chrome 的 CPU Worker 中完成原厂首次设置、主屏滑动、通知面板、菜单与设置，并观察到时钟更新。客体 EGL/OpenVG 和 GCE 在 Worker 的 WebGL2 上执行，DisplayHub 将合成帧交给页面的 WebGPU 呈现器。[S3 构建与验收记录](../symbian-n8-belle-reference.md#s3-screenplay-宿主与原厂窗口服务器)
 
+S4 已从原厂安装器取消并重新安装 Notes 1.0，在原生菜单中打开应用并保存笔记。客体关机、刷新浏览器后仍可读回，同 UID 的 2.0 升级保留笔记，卸载清除了 C 盘的应用和注册记录，E 盘的已有文件保留。[S4 构建与验收记录](../symbian-n8-belle-reference.md#s4-原厂安装器与-v86-notes)
+
 ## 固件与 QEMU 对照环境
 
 固定 qembian 提交 `a89bc13385d27e965b2e8e2e38224c916c258944`，其 `sources.lock` 的 SHA-256 为 `93849628aadbc3f974e50c8c5462f6d2283c8605b5cdc3ba19a0a5ba56770d25`。上游机型目录为 `models/nokia-n8-rm596/`，裸机型名默认选择首发固件。构建和创建实例时均指定 Belle 配置 `nokia-n8-rm596-v111`。[机型配置][model] · [Belle 固件配置][firmware] · [构建说明][upstream]
@@ -60,6 +62,7 @@ const vm = new V86({
         devicetree: { url: "./firmware/n8-belle/syborg.dtb" },
         nvmemory: { url: "opfs:v86/disks/n8-01-c.img", disk_option: "read_write" },
         nvmemory2: { url: "opfs:v86/disks/n8-01-e.img", disk_option: "read_write" },
+        install_bridge: true,
         webgpu: true,
         network: false,
     },
@@ -72,6 +75,7 @@ vm.add_listener("emulator-loaded", () => vm.run());
 - **持久盘。** 首次建机从已验证的种子初始化 `nvmemory`（`C:`），并为 `nvmemory2`（`E:`）准备 N8 数据盘。重开同一实例时传回原有的两个 URL，新建第二台 N8 时分配新的实例路径。只读固件可由多台 VM 共享。
 - **图形与网络。** `symbian.webgpu` 选择 Syborg 的图形通道，合成结果显示在 `screen.container`。S6 测试虚拟 SIM 时将 `symbian.network` 设为 `true`，并在构造参数顶层传入 `network_relay_url`；HTTPS 页面使用 `wisps://` 中继。
 - **就绪时机。** `emulator-loaded` 表示模拟器已完成初始化。示例在该事件中调用 `run()` 开始执行客体。S3 另以原厂主屏已出图且能响应菜单键作为 Belle 就绪条件。
+- **递送文件。** 在 Belle 已开机且 `install_bridge: true` 时，调用 `await vm.symbian_send_file(file, signal)`，返回值是客体文件路径。SIS/SISX 进入 `E:\INSTALL`，其他文件进入 `E:\Transfer`。对安装包再调用 `await vm.symbian_install_package(file.name)`，返回 0 表示原厂安装器已受理打开请求。用户在手机界面确认安装位置及权限。
 
 ### ScreenPlay 桌面合成
 

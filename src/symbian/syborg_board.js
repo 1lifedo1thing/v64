@@ -79,8 +79,12 @@ export async function syborg_boot_files(settings)
             throw new Error("Syborg NVMemory image size must be a positive multiple of 512 bytes, within 2 TiB");
     const network = settings.symbian["network"] === true;
     const s60v5 = validation && profile === SYBORG_PROFILE;
-    const install_rom = s60v5 && media["nvmemory2"] && settings.symbian["install_bridge"] === true ?
-        syborg_install_rom(rom, validation.xip, rom_window) : null;
+    const belle = validation && profile === SYBORG_N8_PROFILE;
+    const install_requested = settings.symbian["install_bridge"] === true;
+    const install_rom = install_requested && (belle || s60v5 && media["nvmemory2"]) ?
+        syborg_install_rom(rom, validation.xip, rom_window, profile) : null;
+    if(belle && install_requested && !install_rom)
+        throw new Error("The Belle installer bridge requires the pinned RM-596 EStart image and ROM directory");
     const boot_rom = install_rom || rom.slice();
     if(network && s60v5) enable_syborg_isc_data(boot_rom, validation.xip);
     return { profile, rom: boot_rom, rofs, devicetree: platform_dtb, boot_dtb, disks, identity, network, install_bridge: !!install_rom };
@@ -165,7 +169,7 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
     const timer = syborg_timer(cpu, irq.source(1));
     const audio = syborg_audio(cpu, bus);
     const modem = syborg_modem(cpu, irq, boot.network, bus, audio, boot.profile === SYBORG_N8_PROFILE);
-    const install = syborg_install_channel(bus, bytes => ports[1].queue_packet(bytes), boot.install_bridge);
+    const install = syborg_install_channel(bus, bytes => ports[1].queue_packet(bytes), boot.install_bridge, boot.profile === SYBORG_N8_PROFILE);
     const ports = [0, 1, 2, 3].map(port => syborg_uart(cpu, bus, port, irq.source(5 + port),
         port === 1 && boot.install_bridge ? install.receive : null));
     const [nvmemory, nvmemory2] = boot.disks;

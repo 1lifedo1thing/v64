@@ -1,6 +1,7 @@
 import { V86 } from "../../build/libv86.mjs";
 import { syborg_controls } from "../../src/app/ui/syborg_controls.js";
 import { SYBORG_N8_DEVICE } from "../../src/symbian/catalog.js";
+import { check_belle_delivery, check_installed_notes } from "./syborg_sis_checks.js";
 
 const screen = document.querySelector("#screen");
 const result = document.querySelector("#result");
@@ -9,6 +10,9 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const log = message => document.querySelector("#log").append(message + "\n");
 const media = name => ({ url: new URL("/build/n8-s1/assembled/" + name, location.href).href });
 const serial = [];
+const apps_key = "n8-belle-apps";
+const apps = args.has("apps") && !args.has("observe") ?
+    JSON.parse(sessionStorage.getItem(apps_key) || "null") || { id: crypto.randomUUID() } : null;
 let vm, failure;
 async function artifact(name, body)
 {
@@ -121,10 +125,10 @@ function pointer(type, x, y)
         isPrimary: true, buttons: type === "pointerup" ? 0 : 1, bubbles: true, cancelable: true,
         clientX: r.left + (x + 0.5) * r.width / 360, clientY: r.top + (y + 0.5) * r.height / 640 }));
 }
-async function tap(x, y)
+async function tap(x, y, hold = 110)
 {
     pointer("pointerdown", x, y);
-    await sleep(110);
+    await sleep(hold);
     pointer("pointerup", x, y);
 }
 async function drag(x1, y1, x2, y2)
@@ -137,16 +141,22 @@ async function drag(x1, y1, x2, y2)
     }
     pointer("pointerup", x2, y2);
 }
-async function interactive()
+const home = [23, 480, 315, 85];
+const menu = [10, 38, 340, 242];
+
+async function setup()
 {
-    const home = [23, 480, 315, 85];
-    const menu = [10, 38, 340, 242];
     await match("first-setup", [36, 130, 159, 356], 300000);
     await advance("first-setup", () => tap(85, 190), "first-welcome", [11, 225, 332, 108]);
     await advance("first-welcome", () => tap(90, 399), "first-home-or-region", [18, 177, 194, 229], 300000);
     await advance("first-home-or-region", () => tap(90, 190), "first-date-time", [15, 173, 51, 35]);
     await advance("first-date-time", () => tap(85, 385), "first-time-entry", [15, 173, 51, 35]);
     await advance("first-time-entry", () => tap(85, 385), "cold-home-return", home, 120000);
+}
+
+async function interactive()
+{
+    await setup();
     const original = read_pixels(await shot());
     await drag(306, 325, 55, 325);
     await wait_until("Swiped to another Belle home page", async () => {
@@ -189,11 +199,326 @@ async function interactive()
     await capture("home-clock-advanced");
     await artifact("serial.txt", serial.join("\n"));
 }
+
+function assert(condition, message)
+{
+    if(!condition) throw new Error(message);
+}
+
+function pixels(data, [x, y, width, height], predicate)
+{
+    let count = 0;
+    for(let row = y; row < y + height; row += 2)
+        for(let col = x; col < x + width; col += 2)
+        {
+            const i = (row * 360 + col) * 4;
+            if(predicate(data[i], data[i + 1], data[i + 2])) count++;
+        }
+    return count;
+}
+const blue = (r, g, b) => b - r > 50 && b - g > 22;
+const white = (r, g, b) => Math.min(r, g, b) > 210;
+const dark = (r, g, b) => Math.max(r, g, b) < 70;
+const red = (r, g, b) => r > 128 && r > 2 * g && r > 2 * b;
+const paper = (r, g, b) => r > 180 && g > 205 && b > 215 && b - r > 8;
+const gray = (r, g, b) => r === g && g === b && r >= 24 && r <= 33;
+const install_panel = data => pixels(data, [2, 278, 8, 69], gray) > 120;
+const install_dialog = data => install_panel(data) && pixels(data, [21, 199, 49, 23], blue) > 50 &&
+    pixels(data, [71, 410, 46, 29], white) > 25;
+const signing_dialog = data => install_panel(data) && pixels(data, [119, 240, 83, 23], blue) > 95 &&
+    pixels(data, [42, 371, 105, 30], white) > 70;
+const destination_dialog = data => install_panel(data) && pixels(data, [102, 214, 83, 25], blue) > 48 &&
+    pixels(data, [124, 394, 108, 29], white) > 50;
+const uninstall_dialog = data => pixels(data, [4, 248, 14, 107], gray) > 300 &&
+    pixels(data, [18, 235, 270, 112], white) > 500 && pixels(data, [76, 386, 37, 23], white) > 30 &&
+    pixels(data, [250, 386, 33, 23], white) > 30;
+const notes_window = data => pixels(data, [230, 210, 80, 80], paper) > 1400 &&
+    pixels(data, [10, 17, 170, 24], dark) > 25;
+const notes_v2_window = data => notes_window(data) && pixels(data, [142, 594, 67, 30], dark) > 25;
+const notes_icon = data => pixels(data, [154, 44, 47, 39], red) > 200;
+const notes_search = data => pixels(data, [60, 288, 260, 35], white) > 1500;
+const context_gray = (r, g, b) => r === g && g === b && r >= 38 && r <= 50;
+const notes_context_menu = data => pixels(data, [145, 2, 202, 119], white) > 180 &&
+    pixels(data, [300, 80, 44, 37], context_gray) > 350;
+const black = (r, g, b) => Math.max(r, g, b) < 24;
+const lock_clock = data => pixels(data, [20, 75, 220, 82], white) > 140 &&
+    pixels(data, [25, 181, 135, 29], white) > 15 && pixels(data, [8, 240, 340, 388], black) > 32950;
+const offline_label = data => pixels(data, [5, 3, 57, 20], white) > 30;
+const phone_button = data => pixels(data, [162, 589, 45, 44], white);
+const apps_home = data => offline_label(data) && phone_button(data) > 35 &&
+    pixels(data, [18, 590, 35, 39], white) > 55 && pixels(data, [310, 589, 39, 40], white) > 55;
+const locked_home = data => offline_label(data) && phone_button(data) < 5 &&
+    pixels(data, [181, 5, 21, 15], white) > 5;
+
+let last_wake = -Infinity;
+async function wake_apps_screen(data)
+{
+    if(!lock_clock(data) && !locked_home(data)) return false;
+    if(performance.now() - last_wake > 2500)
+    {
+        last_wake = performance.now();
+        await scan_key(0xB3, 320);
+    }
+    return true;
+}
+
+async function see(name, predicate, timeout = 45000)
+{
+    let data;
+    await wait_until(name, async () => {
+        data = read_pixels(await shot());
+        if(await wake_apps_screen(data)) return false;
+        return predicate(data);
+    }, timeout);
+    await capture(name);
+    return data;
+}
+
+function app_advance(name, source, target, action, timeout)
+{
+    let last_action = -Infinity;
+    return see(name, async data => {
+        if(target(data)) return true;
+        if(source(data) && performance.now() - last_action > 2500)
+        {
+            last_action = performance.now();
+            await action();
+        }
+        return false;
+    }, timeout);
+}
+
+async function scan_key(scan, ms = 120)
+{
+    vm.symbian_send_key(scan, true);
+    await sleep(ms);
+    vm.symbian_send_key(scan, false);
+    await sleep(95);
+}
+
+async function type_text(text)
+{
+    for(const char of text.toUpperCase()) await scan_key(char.charCodeAt(0));
+}
+
+function serial_since(start, pattern)
+{
+    return serial.slice(start).some(line => pattern.test(line));
+}
+
+const bridge_ready = /v86 SIS bridge ECOMM unit 1: 0/;
+const background_apps_ready = /DisplayDriver open .* by QtAppBooster\.exe::QtAppBooster/;
+const installed_uid = /installserver\.exe::.*101f75b6\/10272c8e = -528087803/;
+const completed_install = /installserver\.exe::.*101f75b6\/102047b7 = 257/;
+const cancelled_install = /installserver\.exe::.*101f75b6\/102047b7 = 513/;
+const finished_install = /installserver\.exe::.*101f75b6\/102047b7 = 0$/;
+const native_notes_fault = /Thread v86_notes\.exe::Main (Panic|Killed -)/i;
+const notes_v2_loaded = /^SYBCODE: C:\\sys\\bin\\v86_notes\.exe code=[\da-f]+\+1f3c /i;
+const note_text = "5961511";
+
+async function transfer_files(version)
+{
+    const name = "notes-belle-v" + version + ".sisx";
+    const response = await fetch(new URL("./fixtures/" + name, import.meta.url));
+    assert(response.ok, "Missing Notes package " + name);
+    return new File([await response.blob()], name);
+}
+
+const existing_file = new File(["Retain this independent file on E:.\n"], "already-on-E.txt");
+
+async function open_package(file, name, dialog)
+{
+    await wait_until("Belle file bridge ready", () => serial.some(line => bridge_ready.test(line)), 170000);
+    const start = serial.length;
+    let requested;
+    async function request()
+    {
+        requested = performance.now();
+        const status = await vm.symbian_install_package(file.name);
+        if(status === -18) return false;
+        assert(status === 0, "Opening " + file.name + " returned " + status);
+        return true;
+    }
+    await wait_until("Native installer request for " + file.name, request, 20000);
+    await see(name, async data => {
+        if(dialog(data)) return true;
+        // AppArc can acknowledge reopening while the previous installer is closing.
+        if(apps_home(data) && performance.now() - requested > 10000) await request();
+        return false;
+    }, 180000);
+    return start;
+}
+
+async function install(file, version)
+{
+    const start = await open_package(file, "apps-v" + version + "-install",
+        data => install_dialog(data) || signing_dialog(data) || destination_dialog(data));
+    let last_tap = -Infinity;
+    await wait_until("Native Notes " + version + ".0 installation committed", async () => {
+        if(serial_since(start, completed_install) && serial_since(start, installed_uid) && serial_since(start, finished_install)) return true;
+        const data = read_pixels(await shot());
+        if(await wake_apps_screen(data) || performance.now() - last_tap < 2000) return false;
+        if(signing_dialog(data))
+        {
+            await capture("apps-v" + version + "-signer");
+            await tap(87, 385);
+        }
+        else if(destination_dialog(data))
+        {
+            await capture("apps-v" + version + "-destination");
+            await tap(124, 275);
+        }
+        else if(install_dialog(data))
+        {
+            await tap(90, 425);
+        }
+        else return false;
+        last_tap = performance.now();
+        return false;
+    }, 90000);
+}
+
+async function find_notes()
+{
+    const data = read_pixels(await shot());
+    if(notes_icon(data)) return;
+    const sample = await reference("first-menu", menu);
+    const in_menu = data => distance(data, sample) < 32;
+    await app_advance("apps-native-menu", apps_home, in_menu, () => scan_key(0xB4), 120000);
+    await app_advance("apps-menu-search", in_menu, notes_search, () => tap(178, 610));
+    await type_text("Notes");
+    await see("apps-menu-notes", notes_icon);
+}
+
+async function open_notes()
+{
+    await find_notes();
+    return app_advance("apps-open-notes", notes_icon, notes_window, () => tap(180, 65));
+}
+
+function note_signature(data)
+{
+    let bits = "";
+    for(let y = 73; y < 98; y++)
+        for(let x = 8; x < 115; x++)
+        {
+            const i = (y * 360 + x) * 4;
+            bits += dark(data[i], data[i + 1], data[i + 2]) ? "1" : "0";
+        }
+    return bits;
+}
+
+async function close_notes()
+{
+    const start = serial.length;
+    const sample = await reference("first-menu", menu);
+    await app_advance("apps-notes-exited", notes_window, data => notes_icon(data) || distance(data, sample) < 32,
+        () => tap(290, 615), 20000);
+    await sleep(400);
+    const fault = serial.slice(start).find(line => native_notes_fault.test(line));
+    assert(!fault, fault);
+}
+
+async function app_disk_check(version, files)
+{
+    await vm.stop();
+    await check_installed_notes(await window.belle.volume("c"), version, { belle: true, marker: note_text });
+    await check_belle_delivery(await window.belle.volume("e"), files);
+}
+
+async function apps_power_off()
+{
+    const start = serial.length;
+    await scan_key(0xA6, 2400);
+    await wait_until("Guest reached power state S5", async () => await vm.power_state() === "S5", 45000);
+    assert(serial_since(start, /ch 35 deliver .* 66 00 00/), "Missing native modem power-off response");
+}
+
+async function prepare_apps_boot()
+{
+    await setup();
+    await wait_until("Belle file bridge ready", () => serial.some(line => bridge_ready.test(line)), 170000);
+    await apps_power_off();
+    await artifact("apps-setup-serial.txt", serial.join("\n"));
+    sessionStorage.setItem(apps_key, JSON.stringify({ ...apps, prepared: true }));
+}
+
+async function first_apps_boot()
+{
+    await see("apps-offline-home", apps_home, 190000);
+    await wait_until("Belle file bridge ready", () => serial.some(line => bridge_ready.test(line)), 170000);
+    // Start the first installation after the guest's background application startup.
+    await wait_until("Belle background application startup", () => serial.some(line => background_apps_ready.test(line)), 150000);
+    const file = await transfer_files(1);
+    await vm.symbian_send_file(existing_file);
+    await vm.symbian_send_file(file);
+    const start = await open_package(file, "apps-cancel-confirmation", install_dialog);
+    await app_advance("apps-after-cancel", install_dialog, apps_home, () => tap(260, 425));
+    await wait_until("Native install cancelled", () => serial_since(start, cancelled_install) &&
+        serial_since(start, finished_install), 30000);
+    await app_disk_check(0, [existing_file, file]);
+    await vm.run();
+
+    await vm.symbian_send_file(file);
+    let conflict = false;
+    try { await vm.symbian_send_file(new File(["different"], existing_file.name)); }
+    catch(error) { conflict = /already contains a different file/.test(error.message); }
+    assert(conflict, "A different file replaced the existing filename on E:");
+    await install(file, 1);
+    const empty = note_signature(await open_notes());
+    await type_text(note_text);
+    const data = await app_advance("apps-v1-saved", notes_window,
+        data => notes_window(data) && pixels(data, [10, 560, 164, 24], dark) > 75, () => tap(30, 615));
+    const saved = note_signature(data);
+    assert(saved !== empty, "The Notes edit was not rendered");
+    await close_notes();
+    await apps_power_off();
+    await app_disk_check(1, [existing_file, file]);
+    await artifact("apps-before-reload-serial.txt", serial.join("\n"));
+    sessionStorage.setItem(apps_key, JSON.stringify({ ...apps, saved }));
+}
+
+async function second_apps_boot()
+{
+    await see("apps-offline-home", apps_home, 190000);
+    await wait_until("Belle startup complete", () => serial.includes("System start ok"), 120000);
+    await wait_until("Belle background application startup", () => serial.some(line => background_apps_ready.test(line)), 150000);
+    await open_notes();
+    await see("apps-v1-cold-read", data => notes_window(data) && note_signature(data) === apps.saved);
+    await close_notes();
+    const first = await transfer_files(1), second = await transfer_files(2);
+    await wait_until("Belle file bridge ready", () => serial.some(line => bridge_ready.test(line)), 150000);
+    await vm.symbian_send_file(second);
+    await install(second, 2);
+    await app_disk_check(2, [existing_file, first, second]);
+    await vm.run();
+    await wait_until("Updated Notes 2.0 window", async () => {
+        if(notes_v2_window(await open_notes())) return true;
+        // Immediately after the commit AppArc may still start the previous code.
+        await close_notes();
+        return false;
+    }, 90000);
+    await wait_until("Native Notes 2.0 code loaded", () => serial.some(line => notes_v2_loaded.test(line)), 10000);
+    await see("apps-v2-read", data => notes_v2_window(data) && note_signature(data) === apps.saved);
+    await close_notes();
+    await find_notes();
+    const start = serial.length;
+    await app_advance("apps-delete-menu", notes_icon, notes_context_menu, () => tap(180, 65, 1200));
+    await app_advance("apps-uninstall-confirmation", notes_context_menu, uninstall_dialog, () => tap(182, 100));
+    const sample = await reference("first-menu", menu);
+    await app_advance("apps-after-uninstall", uninstall_dialog, data => distance(data, sample) < 32, () => tap(90, 397));
+    await wait_until("Native uninstall finished", () => serial_since(start, /installserver\.exe::.*101f75b6\/102047b7 = 258/) &&
+        serial_since(start, finished_install), 60000);
+    await app_disk_check(0, [existing_file, first, second]);
+    await artifact("apps-after-reload-serial.txt", serial.join("\n"));
+}
+
 async function boot()
 {
     let disks = await navigator.storage.getDirectory();
     for(const name of ["v86", "disks"]) disks = await disks.getDirectoryHandle(name, { create: true });
-    const id = args.has("reuse") ? "n8-screenplay-test" : args.has("loss") ? "n8-screenplay-loss" : crypto.randomUUID();
+    const id = apps?.id || (args.has("reuse") ? "n8-screenplay-test" :
+        args.has("loss") ? "n8-screenplay-loss" : crypto.randomUUID());
     const volumes = [];
     for(const [letter, mib] of [["c", 256], ["e", 8192]])
     {
@@ -213,7 +538,7 @@ async function boot()
         screen: { container: screen }, graphics_adapter: "none", net_device: { type: "none" },
         autostart: false, disable_keyboard: true, disable_mouse: true,
         symbian: { manifest: media("manifest.json"), rom: media("ROM.img"), rofs: media("ROM.rofs"),
-            devicetree: media("syborg.dtb"), nvmemory: volumes[0], nvmemory2: volumes[1], webgpu: !args.has("disabled"), network: false },
+            devicetree: media("syborg.dtb"), nvmemory: volumes[0], nvmemory2: volumes[1], install_bridge: args.has("apps"), webgpu: !args.has("disabled"), network: false },
     });
     const controls = syborg_controls(screen, (scan, down) => vm.symbian_send_key(scan, down),
         (x, y, down) => vm.symbian_set_touch(x, y, down), () => vm.is_running(), SYBORG_N8_DEVICE);
@@ -231,7 +556,8 @@ async function boot()
         vm.add_listener("emulator-error", reject);
     });
     await vm.run();
-    window.belle = { vm, capture, serial, screen };
+    const volume = async letter => (await disks.getFileHandle(id + "-" + letter + ".img")).getFile();
+    window.belle = { vm, capture, serial, screen, tap, drag, volume };
     return async keep => {
         controls.dispose();
         await vm.destroy();
@@ -258,6 +584,25 @@ try
                 log(n * 10 + "s " + JSON.stringify(diagnostic.syborg_graphics));
                 await capture("current");
                 await artifact("serial.txt", serial.join("\n"));
+            }
+        }
+        else if(apps)
+        {
+            if(apps.saved)
+            {
+                await second_apps_boot();
+                sessionStorage.removeItem(apps_key);
+                success = "PASS Belle cancelled, installed, saved, cold reopened, upgraded and uninstalled Notes";
+            }
+            else if(apps.prepared)
+            {
+                await first_apps_boot();
+                reload = true;
+            }
+            else
+            {
+                await prepare_apps_boot();
+                reload = true;
             }
         }
         else if(args.has("loss") && sessionStorage.getItem("n8-loss-reopen"))
@@ -302,6 +647,7 @@ try
     }
     catch(error)
     {
+        if(apps) sessionStorage.removeItem(apps_key);
         await artifact("serial.txt", serial.join("\n"));
         await capture("failed");
         throw error;

@@ -1,3 +1,4 @@
+import { send_belle_file } from "../symbian/syborg_file_transfer.js";
 import { syborg_key, syborg_touch } from "../symbian/syborg_input.js";
 import { syborg_orientation } from "../symbian/syborg_accelerometer.js";
 import { syborg_boot_files } from "../symbian/syborg_board.js";
@@ -2988,6 +2989,11 @@ V86.prototype.symbian_install_package = async function(name)
     const packet = new Uint8Array(512), view = new DataView(packet.buffer);
     view.setUint16(0, name.length, true);
     for(let i = 0; i < name.length; i++) view.setUint16(2 + i * 2, name.charCodeAt(i), true);
+    return this.symbian_command(packet);
+};
+
+V86.prototype.symbian_command = function(packet)
+{
     const id = this.symbian_install_id = (this.symbian_install_id || 0) + 1;
     return new Promise((resolve, reject) => {
         const on_result = response => {
@@ -3006,6 +3012,17 @@ V86.prototype.symbian_install_package = async function(name)
 };
 // eslint-disable-next-line no-self-assign -- Keep the public name through Closure compilation.
 V86.prototype["symbian_install_package"] = V86.prototype.symbian_install_package;
+
+/** Send one file through the N8 guest file server. @param {!File} file @param {AbortSignal=} signal */
+V86.prototype.symbian_send_file = async function(file, signal)
+{
+    if(this.machine_type !== SYBORG_MACHINE || !this.is_running()) throw new Error("Start the Nokia N8 before sending files");
+    if(this.symbian_delivery) throw new Error("A Symbian file transfer is already in progress");
+    this.symbian_delivery = true;
+    try { return await send_belle_file(file, bytes => this.symbian_command(bytes), signal); }
+    finally { this.symbian_delivery = false; }
+};
+V86.prototype["symbian_send_file"] = V86.prototype.symbian_send_file;
 
 /**
  * Rotate the simulated N90's gravity vector, in clockwise degrees from portrait.

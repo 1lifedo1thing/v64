@@ -23,10 +23,11 @@ export async function choose_install_package(names)
 }
 
 /**
- * @param {(files: Awaited<ReturnType<typeof transfer_card_files>>) => Promise<void>} attach
+ * @param {(files: Awaited<ReturnType<typeof transfer_card_files>>, signal: AbortSignal) => Promise<void>} attach
  * @param {string} device_name
+ * @param {boolean} [existing_volume]
  */
-export function show_file_transfer(attach, device_name)
+export function show_file_transfer(attach, device_name, existing_volume = false)
 {
     return new Promise(resolve => {
         const element = /** @type {HTMLDialogElement} */ (h("dialog.dialog.file-transfer", { "aria-labelledby": "file-transfer-title" }));
@@ -39,11 +40,12 @@ export function show_file_transfer(attach, device_name)
         const cancel = /** @type {HTMLButtonElement} */ (h("button", { type: "button", onclick: close }, "Cancel"));
         const use = /** @type {HTMLButtonElement} */ (h("button.primary", { type: "button", disabled: true, onclick: async () => {
             if(busy || !selected.length) return;
-            busy = input.disabled = cancel.disabled = use.disabled = true;
-            status.textContent = "Writing the transfer card…";
+            busy = input.disabled = use.disabled = true;
+            cancel.disabled = !existing_volume;
+            status.textContent = existing_volume ? "Sending files to E:…" : "Writing the transfer card…";
             try
             {
-                await attach(selected);
+                await attach(selected, controller.signal);
                 close();
             }
             catch(error)
@@ -52,7 +54,7 @@ export function show_file_transfer(attach, device_name)
                 busy = input.disabled = cancel.disabled = false;
                 use.disabled = false;
             }
-        } }, "Save card and power off"));
+        } }, existing_volume ? "Send files" : "Save card and power off"));
         input.onchange = async () => {
             controller.abort();
             const { signal } = controller = new AbortController();
@@ -64,10 +66,10 @@ export function show_file_transfer(attach, device_name)
             if(!files.length) return;
             try
             {
-                const result = await transfer_card_files(files, signal);
+                const result = await transfer_card_files(files, signal, existing_volume);
                 if(signal.aborted) return;
                 selected = result;
-                replace(paths, transfer_paths(selected), selected.some(file => file.folder === "INSTALL") && h("p.note", null, INSTALL_HELP));
+                replace(paths, transfer_paths(selected), !existing_volume && selected.some(file => file.folder === "INSTALL") && h("p.note", null, INSTALL_HELP));
                 status.textContent = "";
                 use.disabled = false;
             }
@@ -79,10 +81,10 @@ export function show_file_transfer(attach, device_name)
         element.append(h("form", { method: "dialog", onsubmit: event => event.preventDefault() },
             h("h2#file-transfer-title", null, "Send Files to " + device_name),
             h("div.dialog-body", null,
-                h("p", null, "Save any open work to C: first. Saving this card replaces the temporary E: drive and powers off the VM. Start it again to open the files."),
+                h("p", null, existing_volume ? "Files are saved to the phone’s mass memory. You can open a transferred package in the Symbian installer." : "Save any open work to C: first. Saving this card replaces the temporary E: drive and powers off the VM. Start it again to open the files."),
                 h("label.field", null, h("span", null, "Files"), input), paths, status),
             h("div.dialog-buttons", null, cancel, use)));
-        element.addEventListener("cancel", event => { event.preventDefault(); if(!busy) close(); });
+        element.addEventListener("cancel", event => { event.preventDefault(); if(!busy || existing_volume) close(); });
         document.body.append(element);
         element.showModal();
         input.focus();

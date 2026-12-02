@@ -790,6 +790,33 @@ function console_ui(layout, emulator, ctx)
     {
         const { config, store } = ctx;
         if(!config?.symbian || !store) return;
+        const while_available = action => {
+            if(symbian_operation || powered_off) throw new Error("The " + phone_device.name + " is busy. Wait for the current operation and try again.");
+            return symbian_exclusive(action)();
+        };
+        if(phone_device === SYBORG_N8_DEVICE)
+        {
+            let packages = [];
+            await show_file_transfer((files, signal) => while_available(async () => {
+                for(const { file } of files) await emulator.symbian_send_file(file, signal);
+                signal.throwIfAborted();
+                packages = files.filter(entry => entry.folder === "INSTALL").map(entry => entry.file.name);
+            }), phone_device.name, true);
+            if(packages.length && !powered_off)
+            {
+                const name = await choose_install_package(packages);
+                if(name)
+                {
+                    try
+                    {
+                        const status = await emulator.symbian_install_package(name);
+                        if(status) throw new Error("Symbian could not open " + name + " (error " + status + ")");
+                    }
+                    catch(error) { await inform("Could not open the installer", error.message); }
+                }
+            }
+            return;
+        }
         const sd = config.symbian.sd;
         if(sd?.kind === "browser")
         {
@@ -848,10 +875,7 @@ function console_ui(layout, emulator, ctx)
             await power_off(false);
             layout.notice.append(h("p", { role: "status" }, "Transfer card saved. Power on again to use it."), transfer_paths(files));
         };
-        await show_file_transfer(files => {
-            if(symbian_operation || powered_off) throw new Error("The " + phone_device.name + " is busy. Wait for the current operation and try again.");
-            return symbian_exclusive(() => attach_card(files))();
-        }, phone_device.name);
+        await show_file_transfer(files => while_available(() => attach_card(files)), phone_device.name);
     };
     let transfer_dialog = false;
     const open_transfer = async () => {

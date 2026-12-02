@@ -1792,6 +1792,8 @@ export class V86 {
     symbian_set_orientation(angle: 0 | 90): void;
     /** Open a package by filename in E:\INSTALL. Resolves with its Symbian launch status. */
     symbian_install_package(name: string): Promise<number>;
+    /** Deliver a file to the mounted Nokia N8 mass memory and return its guest path. */
+    symbian_send_file(file: File, signal?: AbortSignal): Promise<string>;
 
     /** Install an unencrypted ARMv7 IPA using the native iOS 6 helper. */
     ios_install_status(): Promise<IOSInstallStatus>;

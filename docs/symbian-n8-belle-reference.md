@@ -298,3 +298,49 @@ node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html missin
 BROWSER_FOCUS=1 TIMEOUT_MS=950000 node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html webgpu=1 loss=1
 BROWSER_FOCUS=1 TIMEOUT_MS=950000 node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html webgpu=1 loss=same
 ```
+## S4 原厂安装器与 v86 Notes
+
+S4 使用同一份 RM-596 闭源固件与开源安装桥。显式设置 `symbian.install_bridge: true` 后，v86 核对 EStart 的代码 SHA-256 和被调用的 `RHandleBase::Close` 导入字，在运行时 ROM 中加入 `v86_install.exe`。EStart 启动系统后，仅指定的返回地址会启动这个助手。Belle 助手用 Symbian 自带的 `ECOMM.LDD` 和 `EUART1.PDD` 打开串口 1，按驱动正常要求声明 `CommDD`。它接收文件时调用客体文件服务操作 `E:`，收到安装请求时通过 AppArc 把文件句柄交给原厂 `swinstsvrui.exe`。固定 ROFS1 中的安装器 UID3 为 `0x101F875A`，随附原厂注册资源。窗口中的安装确认、证书和权限校验、应用注册及卸载由原厂服务处理。
+
+在 Linux 上用 S0 的 Clang 19、ld.lld、Symbian^3 SDK 1.0 和固定 qembian 检出构建宿主仓库附带的开源助手。两次独立构建生成相同模块，SHA-256 为 `b95f07292cca36f9351d3205727c310a9d6b9e121a5dfe34f11d9b1098cb6d21`。生成模块只含助手与其启动代码。
+
+```sh
+bash tools/symbian/install-bridge/build-belle.sh /path/to/pinned/qembian /path/to/sdk/cpp_api/epoc32 build/n8-s4/bridge
+cmp build/n8-s4/bridge/syborg_install_belle_binary.js src/symbian/syborg_install_belle_binary.js
+SYBORG_BELLE_ROM=build/n8-s1/assembled/ROM.img node --test tests/symbian/sis.mjs
+```
+
+Belle 使用 `tests/symbian/fixtures/notes-belle-v1.sisx` 和 `notes-belle-v2.sisx`。两包 UID 与可执行文件 SID 均为 `0xE0860505`，应用权限为空。Belle 从同一应用源码以 Symbian^3 SDK 构建，退出时先释放窗口设备，再关闭窗口服务器会话。注册资源与 5800 包一致。固定 ROFS1 中的 `system/install/Series60v5.0.sis` 声明了两包依赖的 `Series60ProductID` `0x1028315F`。两版本分别验证了 Belle XIP 中的 `efsrv.dll` 11 项、`euser.dll` 18 或 19 项、`gdi.dll` 2 项、`ws32.dll` 28 项导入序号，其中 `RWsSession::GetEvent` 仍为 72。同一个测试证书从 2012-01-01 到 2038-01-18 UTC 有效，覆盖原厂默认时间。签名覆盖含新可执行文件摘要的控制器。测试核对 RSA 签名、包版本、可执行文件摘要和注册资源。证书用 OpenSSL 3.6.1 生成，两版用同一证书和密钥签名，私钥保存在本地构建目录。
+
+```sh
+bash tools/symbian/notes/build-belle.sh /path/to/pinned/qembian /path/to/sdk/cpp_api/epoc32 build/n8-s4/notes
+mkdir -p build/n8-s4/signing
+umask 077
+openssl req -x509 -newkey rsa:2048 -sha1 -nodes -set_serial 1 \
+  -config tools/symbian/notes/test-signer.cnf \
+  -not_before 20120101000000Z -not_after 20380118000000Z \
+  -keyout build/n8-s4/signing/notes-key.pem -out build/n8-s4/signing/notes-cert.pem
+for version in 1 2; do
+  node tools/symbian/notes/sign-belle.mjs "tests/symbian/fixtures/notes-v$version.sisx" "build/n8-s4/notes/notes-belle-v$version.exe" \
+    build/n8-s4/signing/notes-cert.pem build/n8-s4/signing/notes-key.pem "build/n8-s4/notes-belle-v$version.sisx"
+done
+```
+
+原厂文件管理器可直接打开 `E:\INSTALL` 中的 SISX。自签测试包会显示原厂 **Security warning** 确认窗口。确认后选择 **C: Phone memory**，在应用菜单打开 **v86 Notes**，用键盘输入文字并点 **Save**。Notes 存在 `C:\private\e0860505\note.txt`，冷启动或安装同 UID 的 2.0 后从该位置再读。可从原厂应用管理器删除应用。
+
+发布版 Chrome 中实测时，在原厂安装确认页点取消，C 盘中没有应用和注册目录。再次递送同一包并确认安装后，菜单搜索 `Notes` 显示两个程序，黄色图标是系统笔记，灰红色图标是测试应用。在 1.0 写入 `5961511` 并保存，退出应用，长按电源键，串口记录关机应答，VM 进入 S5。刷新页面，从同一对 OPFS 卷重新开机，菜单打开的 1.0 显示原文；再经原厂安装器升级到 2.0，界面出现 **Clear**，仍显示原文。只读检查 C 盘确认可执行文件从 8,384 字节变为 8,592 字节，两版的启动日志分别为 `code=00400000+1e70` 和 `code=00400000+1f3c`，退出均返回原厂菜单。
+
+长按应用图标并选择 **Delete → Yes** 后，C 盘可执行文件、私有笔记及该 UID 的安装记录均已删除。E 盘两个版本的安装包及独立文件 `s4-existing.txt` 仍在；重复递送同一文件可成功，递送同名但内容不同的文件被拒绝，读回内容仍为 `persist-596`。本地截图在 `build/n8-s4/fixed-v1-cold.png`、`fixed-v2-read.png` 和 `fixed-v2-uninstall.png`，串口在 `build/n8-s4/fixed-v1-first-serial.log` 和 `fixed-v2-serial.log`。
+
+在本地 ARM64 QEMU 中独立运行安装助手，核对 EStart 创建进程的返回值为 0，并通过串口 1 等到客体的 `V8I+`。将 1.0 包递送到空的目标路径并重复递送同一文件，核对两次操作均由客体文件服务完成。不存在的包返回 `KErrNotFound`，有效包返回 0，串口随后记录 `swinstsvrui.exe::Installer` 启动。该返回值表示打开了原厂安装器，安装结果由客体确认窗口和安装记录决定。本地证据在 `build/n8-s4/qemu-bridge-serial.log`。
+
+沿用 S3 的固件、截图基准和浏览器构建产物，运行完整的 Notes 生命周期测试。用例在新建的 256 MiB C: 和 8 GiB E: 上完成原厂首次设置，再冷启动运行取消安装、正式安装、保存、冷启动读回、升级与卸载。测试同时检查原厂窗口、安装服务事件和两个卷中的文件与注册记录。重复传输原包后核对其字节，同名冲突后核对原文件仍保留。
+
+```sh
+TEST_ARTIFACT_DIR=build/n8-s4/browser-apps TIMEOUT_MS=1500000 BROWSER_FOCUS=1 \
+  node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html webgpu=1 capture=1 apps=1
+```
+
+2026-12-02 在发布版 Chrome 从两块空白盘无人值守运行通过。完整输出在 `build/n8-s4/browser-apps.log`。产物目录内的 `apps-v1-cold-read.png` 与 `apps-v2-read.png` 记录跨冷启动及升级的读回；`apps-after-reload-serial.txt` 依次记录两版原生代码的装载及卸载状态 258。
+
+空白双盘的自动运行返回 `PASS Belle cancelled, installed, saved, cold reopened, upgraded and uninstalled Notes`。保存后的原厂关机和冷启动串口分别写入 `apps-before-reload-serial.txt` 与 `apps-after-reload-serial.txt`。`apps-v1-cold-read.png`、`apps-v2-read.png` 和 `apps-uninstall-confirmation.png` 记录了各原厂界面。
