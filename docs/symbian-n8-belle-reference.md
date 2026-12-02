@@ -1,0 +1,188 @@
+# Nokia N8 Belle Refresh 的 QEMU 对照
+
+S0 使用 Nokia N8（RM-596）原厂 Belle Refresh `111.040.1511`，产品码 `0598998`。对照环境固定为 qembian `a89bc13385d27e965b2e8e2e38224c916c258944`，实测 `sources.lock` 的 SHA-256 为 `93849628aadbc3f974e50c8c5462f6d2283c8605b5cdc3ba19a0a5ba56770d25`。锁定文件中的六个 Git 提交和十二个下载文件均通过校验。[实施计划](plan/n8-belle-plan.md) · [上游源码锁定文件](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/sources.lock)
+
+## 固件输入
+
+在 qembian 检出目录中运行以下命令，让 inventory 直接读取产品包目录。固定的设备 ID 选择俄语 `04.01` 语言层和通用 `C00.01` 客户层。`Resource/versions/sw.txt` 报告 `111.040.1511`、`2012-07-28` 和 `RM-596`。
+
+```sh
+device=nokia-n8-rm596-v111
+python3 -I tools/fw/store.py import "$N8_FW_DIR"
+python3 -I tools/fw/inventory.py --device "$device" --fw-dir "$N8_FW_DIR"
+python3 -I tools/device.py check "$device"
+```
+
+| 原厂 FPSX 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `RM-596_111.040.1511_79u_prd.core.fpsx` | 131593310 | `beb56bfd9ce71f58eccd21377789061fd6b78a14404fe02ac2a78c94f0b9700f` |
+| `RM-596_111.040.1511_04.01_Russian_79u_prd.rofs2.fpsx` | 59999064 | `e55320d461c17aaa48d443d019bcc644a8df68114cf74435b72f2ba55ec8491e` |
+| `RM-596_111.040.1511_C00.01_79u_prd.rofs3.fpsx` | 25573 | `0592dad6e39fcf58a627fdb26f9db964bbfa6f5cf7159265a15c0bdedf20bf0a` |
+| `RM-596_111.040.1511_U01.01_79u.uda.fpsx` | 124131369 | `c0fef4866808eb276dd8e47c2445bfcb1bd0a78bb567f9cf994b119255228157` |
+
+| 解包产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `core-flat.img` | 31686656 | `438c6d04e44dcda74d2f2ab56248ec4e9a69764f1188467c0257e81e8dccd99c` |
+| `rofs1.img` | 99407776 | `b2ed22860c12f00c1100bc2a8edb6205f2f44e30fac82c17f7c9c8e2fd1f735f` |
+| `rofs2.img` | 59983764 | `50559817d4398c7e0892659e40a55bf5f0d320861aff46a962b4762d5e731b2f` |
+| `rofs3.img` | 464 | `4c29e8ac7310dd3b2132962c95815043f3c014cd2f6f984f746a296bf8515503` |
+| `uda-c.img` | 267845632 | `183fac69e52d850145801dbc2425d53af38936e1cda236331e04e49b961be9f8` |
+
+解包后的 CORE 链接地址为 `0x80000000`，`EDISP.DLL` 的镜像头位于原厂用户模块窗口起点 `0x8044FBD0`。盘种子用 `drive-image --no-uda` 创建，`C:` 与 `E:` 由客体在首次启动时初始化。[机型配置](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/models/nokia-n8-rm596/model.toml) · [Belle 固件配置](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/models/nokia-n8-rm596/firmware/111.040.1511/firmware.toml)
+
+## 构建环境
+
+Apple Silicon 宿主的 QEMU 10.2.0 以 TCG 运行 Debian 13.7 x86-64 构建机，以 HVF 运行 Debian 13.7 ARM64 图形验证机。x86-64 VM 分配 6 vCPU 和 6 GiB RAM，使用 Podman 5.4.2。ARM64 VM 分配 6 vCPU 和 5 GiB RAM，另有 4 GiB swap 用于编译。两个虚拟机的 [Debian 云镜像](https://cloud.debian.org/images/cloud/trixie/20261001-2618/) 均核验 SHA-512。
+
+| 输入 | 版本或摘要 |
+| --- | --- |
+| Debian x86-64 云镜像 | `debian-13-genericcloud-amd64-20261001-2618.qcow2` |
+| Debian x86-64 云镜像 SHA-512 | `f46f0671a6e5bdec5291ab8972bae2f10e5408c2f64a74078f11efc2f06a436a9d0313ed50e0472542eeabf780e9f7c792ac0a314c6c20507fcd9fd81b468c3d` |
+| Debian ARM64 云镜像 | `debian-13-genericcloud-arm64-20261001-2618.qcow2` |
+| Debian ARM64 云镜像 SHA-512 | `d8470b8c6c38fead046c794b5800a5a7b96672d5bcf543cc230ceb0c4b8ace05ed341a0c8928045422243fde26b2f1f2f58e99244c65709ffda2e3d4b674dd5a` |
+| 旧构建容器基础镜像 | `docker.io/debian/eol@sha256:4a306675b658d01a453bb89404daa87367f894b6ee62ea8f8980484099ca9bea`，i386 |
+| Nokia Symbian^3 SDK 1.0 | `symbian_3_sdk_v1_0_en.zip`，SHA-256 `8838d687f0f80146338ca851185bb94700200be3bd32127b074201c76824b1d3` |
+| qembian QEMU 源码 | `qemu-11.1.3.tar.xz`，SHA-256 `5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22` |
+
+N8 的 EGL、OpenVG 和 OpenGL ES 客体转发库需要 Symbian^3 SDK 的 `epoc32`，通过 `S3SDK` 指定。用 `unzip` 解出 `data1.cab`、`data1.hdr` 和 `data2.cab`，从第一卷用 `unshield -L -d sdk -g CPP_API x data1.cab` 提取头文件和 ARMV5 导入库。`S3SDK` 指向 `sdk/cpp_api/epoc32`。`src/gcebe` 提供替代合成后端，重建其符号索引时将 `S60_SDK_LIB` 指向 `$S3SDK/release/armv5/lib`。[上游构建说明](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/README.md#building) · [客体图形组件构建脚本](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/src/khr/build.sh)
+
+### 图形组件
+
+使用 Debian Clang/LLVM 19.1.7（`1:19.1.7-3+b1`）、Debian GNU Binutils 2.44 和 qembian 的 Clang 构建入口。`tools/clang/build-elf2e32.sh` 构建 `elf2e32_next` `6a1d311f54098d2e41e43c2117bfbfe08ba00f11`，并应用 qembian 对它的补丁。先在图形编译所在的 qembian 检出目录完成固件 inventory，以便 GCE 后端解析原厂 XIP 导入。用下面的包装程序把写入 E32 DLL 的时间戳固定为 `2012-07-28 00:00:00`。[Clang 构建说明](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/docs/research/clang-apps.md)
+
+```sh
+export S3SDK=/path/to/sdk/cpp_api/epoc32
+export S60_SDK_LIB="$S3SDK/release/armv5/lib"
+export GCC14="$PWD/build/n8-binutils"
+mkdir -p "$GCC14/bin"
+ln -s "$(command -v arm-linux-gnueabi-nm)" "$GCC14/bin/arm-none-symbianelf-nm"
+tools/clang/build-elf2e32.sh
+export SC_ELF2E32="$PWD/build/tools/elf2e32/elf2e32-fixed-time"
+cat > "$SC_ELF2E32" <<'SH'
+#!/bin/sh
+for arg do
+    case "$arg" in
+        --elfinput=*) exec "$(dirname "$0")/elf2e32_next" --time=0xe1a38b,0x91b16000 "$@" ;;
+    esac
+done
+exec "$(dirname "$0")/elf2e32_next" "$@"
+SH
+chmod +x "$SC_ELF2E32"
+src/gcebe/build-clang.sh --device "$device"
+src/khr/build-clang.sh --device "$device"
+```
+
+两次编译的 `gcebe/gcebe.bin` 和全部六份 `khr/*.dll` 产生相同摘要。`gcebe.bin` 为 12158 字节，SHA-256 为 `e4c99b51f526a37c6a548aac8da3460d516d782f0b14ce0617478382a005a376`。复制上述文件、`gcebe/gcebe.addr` 和设备配方目录中重新生成的 `composition/gcebe-patches.txt` 到 x86-64 qembian 检出的对应路径。
+
+### 内核与镜像组装
+
+按上游构建说明准备 `sources.lock` 的依赖。在 x86-64 VM 中，用 qembian 的 `container/Containerfile` 构建 i386 容器，把 `FROM` 固定到上表的摘要。安装容器依赖时可给 Podman 传入 `--network slirp4netns`。容器建好后使用断网的编译环境。[容器构建配方](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/container/Containerfile)
+
+```sh
+export CONTAINER_ARGS='--network none -e MAKEFLAGS=-j4'
+export TZ=UTC
+scripts/setup-epocroot.sh
+scripts/build-hosttools.sh
+
+kernel=build/epocroot/sf/os/kernelhwsrv/kernel/eka/kernel
+maps=()
+for mapping in personalities/*/exec.map; do
+    personality=${mapping%/exec.map}
+    maps+=("${personality#personalities/}=$mapping")
+done
+python3 -I tools/personality/gen_exec_map.py "$kernel/execs.txt" "$kernel/execpers_map.h" "${maps[@]}"
+scripts/build-kernel.sh
+```
+
+干净的 EPOCROOT 中，生成的 `sf/adapt/qemu/baseport/syborgfx/rom/kernel.iby` 仍从 `\epoc32\rom\syborg\ESTART.TXT` 读取启动配置。把该来源路径改为 `\epoc32\rom\syborgfx\ESTART.TXT`，使其指向该板级变体自身导出的配置。若已尝试构建过，也同步更新导出的 `epoc32/rom/syborgfx/kernel.iby`。
+
+在本地 qembian 的 `scripts/build-standins.sh` 中，让构建 ROM 的 AWK 跳过现有 `time=` 行，并在写 `romname=` 后写入 `time=28/07/2012 00:00:00.0`，使 XIP 时间戳和图形 DLL 使用同一日期。确认固件 inventory 和图形组件已可用后构建 `syborgfx`，然后组装两次并比较相同的四个只读产物。
+
+```sh
+device=nokia-n8-rm596-v111
+romdir=$(python3 -I tools/device.py paths "$device" dir)
+first="$PWD/build/n8-s0-assembly-1"
+second="$PWD/build/n8-s0-assembly-2"
+mkdir -p "$first" "$second"
+
+python3 -I tools/device.py build "$device" --kernel --out "$first/ROM.img"
+mv "$first/ROM.img.rofs" "$first/ROM.rofs"
+cp "$romdir/syborg-device.dtb" "$first/syborg.dtb"
+cp "$romdir/hybrid-manifest.txt" "$first/hybrid-manifest.txt"
+
+python3 -I tools/device.py build "$device" --no-standins --out "$second/ROM.img"
+mv "$second/ROM.img.rofs" "$second/ROM.rofs"
+cp "$romdir/syborg-device.dtb" "$second/syborg.dtb"
+cp "$romdir/hybrid-manifest.txt" "$second/hybrid-manifest.txt"
+
+for file in ROM.img ROM.rofs syborg.dtb hybrid-manifest.txt; do
+    cmp "$first/$file" "$second/$file"
+done
+python3 -I tools/device.py drive-image "$device" --kind nvmem --no-uda --out "$first/C-blank-seed.img"
+python3 -I tools/device.py drive-image "$device" --kind nvmem2 --no-uda --out "$first/E-blank-seed.img"
+```
+
+两次组装的 `ROM.img`、`ROM.rofs`、`syborg.dtb` 和 `hybrid-manifest.txt` 逐字节相同。XIP 的原厂用户地址从 `0x8044FBD0` 起，组合清单保留了 1692 个原厂用户文件，并在用户区之后放置 39 个开放内核侧文件。`gcebe` 位于该区之前的 `0x80300000`。组合 ROM 根目录位于 `0x82377754`，`efile.exe` 的目录项位于 `0x823692D4`。
+
+| 组合产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `ROM.img` | 37199872 | `91cfcdb65838acbd6725005f102031132299f0b7b7e785a04d4302e3b1c2cd27` |
+| `ROM.rofs` | 159612928 | `89ec579140c0aa7cc7102e65fd289cbc6cbd2d7e17590413e1ed0de5d22162cb` |
+| `syborg.dtb` | 2533 | `cbb986294b68586d85d3d2c6dca82e3d3f4f6001a143bd9f8cb4b22618ba8714` |
+| `hybrid-manifest.txt` | 93344 | `63617882e19dd2c657e000724a0a18396ef57581cd1cd7beef7e07f74e32b1e0` |
+
+## 虚拟板预检
+
+ARM64 上的 QEMU 11.1.3 使用固定 Syborg 源码并启用 LTO。ARM64 Linux 来宾的无窗口 EGL 后端在 `LIBGL_ALWAYS_SOFTWARE=1` 时报告 Mesa 25.0.7（`25.0.7-2+deb13u1`）和 llvmpipe（LLVM 19.1.7）。先用一条 ARM 自循环指令验证 `-M syborg -cpu arm1176 -m 300M` 的引导桩。复位 PC 为 `0x00000000`，在 `0x00010000` 交接时，`R0/R1/R3/SP/LR=0`，`R2=0x08000000`，`CPSR=0x400001D3`。`R2` 指向有 FDT 魔数的启动设备树。GDB 读得 `MIDR=0x410FB767`、`CTR=0x1D992992`、`FPSID=0x410120B5`、`SCTLR=0x00050078`、`VBAR=0`。
+
+| QEMU 实测映射 | 物理地址 |
+| --- | --- |
+| 300 MiB RAM | `0x00000000–0x12BFFFFF` |
+| 256 MiB ROFS 窗口 | `0x60000000–0x6FFFFFFF` |
+| 显示与图形传输 | `0xC0005000`、`0xC000F000` |
+| `C:` NVMemory（MTD 0） | `0xC0010000` |
+| `E:` NVMemory（MTD 1） | `0xC000D000` |
+| 平台寄存器及设备树窗口 | `0xC0011000–0xC0018FFF` |
+
+空白 `C:` 与 `E:` 文件为稀疏镜像，逻辑大小分别为 256 MiB 和 8 GiB。在 APFS 上生成文件后，两者都占 0 个数据块。设备树由固定版本的 Syborg BSP 原始 DTB 调整 framebuffer 到 360×640 后得到。
+
+| 本地预检产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `C-blank-seed.img` | 268435456 | `a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484` |
+| `E-blank-seed.img` | 8589934592 | `ebfb4ef19ae410f190327b5ebd312711263bc7579970e87d9c1e2d84e06b3c25` |
+
+## 原厂固件交接
+
+用 `sydb start --paused` 启动上述 ROM 后在 `0x00010000` 设硬件断点。实际 ROM 复核了预检中的 `R2`、`CPSR` 和 CPU ID，并在交接处以 `0xEA00007E` 分支至 `0x00010200`。`0x08000000` 是 QEMU 修改后的启动 DTB，`0xC0012000` 可读到独立提供的原始 DTB。串口记录内核选择 `Symbian 10.1`，使用 44 个 fast、277 个 slow 调用槽和 `472+48` 字节的装载器结构。启动后依次出现 `SYBROFS` 三层本地盘、EStart 和原厂 `startup.exe`。
+
+从生成的 XIP 读出 `ESTARTCOMP.TXT`，核对 `D:` 为本地驱动 0 的 RAM 盘，`C:`/`E:` 分别为本地驱动 1/2 的 NVMemory FAT 卷，`Z:` 为本地驱动 9、10、11 的三层复合只读卷。
+
+## 原厂界面验收
+
+在 ARM64 VM 完成相同产品包的 inventory，复制并核对四件组装产物。将 `ROM.rofs` 链接为 `ROM.img.rofs`，将 DTB 放到 `tools/device.py paths "$device" dtb` 指定的位置。验收使用 qembian 的默认无 SIM 配置，将实例的以太网限制在本地虚拟网络，并用新建的空白 `C:` 和 `E:` 运行。QEMU 使用 Mesa 的软件 EGL 后端。
+
+```sh
+device=nokia-n8-rm596-v111
+export SYBORG_QEMU="$PWD/build/qemu-modern/install/bin/qemu-system-arm"
+export LIBGL_ALWAYS_SOFTWARE=1
+rom="$PWD/build/reference/ROM.img"
+ln -sfn ROM.rofs "$rom.rofs"
+cp "$PWD/build/reference/syborg.dtb" "$(python3 -I tools/device.py paths "$device" dtb)"
+python3 -I tools/instance.py create n8-belle-ref "$device" --ephemeral
+printf '\n[overrides.board.network]\nethernet = "user,restrict=on"\n' >> build/instances/n8-belle-ref/instance.toml
+sydb=(python3 -I tools/sydb/sydb.py --instance n8-belle-ref)
+"${sydb[@]}" start --fresh --no-uda --rom "$rom" --audio none --no-wait
+```
+
+首次空白盘启动时 `E:` 格式化写入整个 8 GiB 卷。该阶段画面为黑色，约 141 秒后串口开始记录后续服务。首轮日志在 146.2 秒载入 `EwSrv.exe`、166.2 秒载入 `startup.exe`、166.3 秒载入 `homescreen.exe`。约 220 秒采集的画面显示俄语语言选择向导。选择 **English** 并确认语言重启，然后为测试选 **Afghanistan**，接受日期 `29/07/2012` 和时间 `09:00`，到达显示 **Offline** 的原厂主屏。
+
+1. 按菜单键打开应用菜单，触摸启动 **Settings**，确认设置分类加载，再返回菜单。
+2. 向上拖动应用菜单，触摸打开原厂 **Notes → Create note**。用触屏数字键盘输入 `861511`，收起键盘后按编辑页的勾，核对 Notes 列表显示 `861511`。
+3. 原厂 **Files** 显示 **C: Phone memory**（232.3 MB 空闲）和 **E: Mass memory**（8.0 GB 空闲）。返回主屏后将 N8 电源键 F4 按住 2.2 秒。QEMU 报告 `shutdown`，sydb 报告 `power: off`，再用 `sydb stop` 结束第一轮 QEMU 进程。
+4. 运行同一条 `sydb start` 命令并省略 `--fresh`。冷启动前后两块盘的路径和 inode 相同，QEMU 进程已替换。关机后冷启动前，`C:` SHA-256 为 `710e04271ba745468e68fa83a9cf9198816efdc3c84c9ea494a1c4d85acf8e84`。
+5. 冷启动日志在 69.7 秒记录 `System start ok`。从主屏打开菜单并滚动到 **Notes**，等菜单停止滚动后打开，列表显示上一轮保存的 `29/07/12 861511`。由 **Notes** 返回菜单，再按菜单键回到主屏。
+6. 从状态栏向下拖动，通知面板显示 **Mobile network · Offline**。沿底部手柄向上拖动收回面板，主屏的时钟和菜单栏恢复显示。实际触摸坐标分别是 `(185,7) → (185,470)` 和 `(179,618) → (179,94)`。两次拖动的客体触屏驱动各记录 18 个事件，队列均未溢出。
+
+首启和冷启动的主屏都有两个显示问号的默认快捷方式。串口记录了原厂 `sospmmhandler.exe` 的 `SosPmmHandler -5`，以及 `radioadaptationserver.exe` 的 `KERN-EXEC 3`。本次离线验收完成了设置、Notes、文件管理和通知面板操作。
+
+本地 `build/n8-s0/reference/` 保留给后续 v86 阶段使用的镜像和空白种子。`build/n8-s0/evidence/` 保存 `boot-registers.txt`、`address-space.txt`、`first-serial.log`、`cold-serial.log`、首次和冷启动盘身份、构建日志，以及验收截图。`first-settings.png`、`first-files-drives.png`、`note-saved.png` 分别记录原厂设置、可写盘与保存结果。`cold-note-readback.png` 是冷启动后原厂 Notes 读回 `861511` 的证据。`cold-notifications.png` 与 `cold-home-return.png` 记录通知面板和返回主屏。
