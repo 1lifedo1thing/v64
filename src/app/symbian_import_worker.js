@@ -1,12 +1,12 @@
 // Verify build artifacts and write them to OPFS without blocking the page.
 import { SHA256, sha256_hex } from "../image/sha256.js";
 import { open_symbian_archive, symbian_worker_asset } from "./symbian_archive.js";
-import { compose_syborg_artifacts, SYBORG_COMPONENTS_FILE, SYBORG_COMPONENTS_LIMIT } from "../symbian/syborg_compose.js";
-import { verify_syborg_firmware } from "../symbian/syborg_firmware.js";
+import { compose_syborg_artifacts, syborg_components_limit, syborg_components_name } from "../symbian/syborg_compose.js";
+import { identify_syborg_firmware, verify_syborg_firmware } from "../symbian/syborg_firmware.js";
 import {
     parse_syborg_manifest, validate_syborg_artifacts, SYBORG_MANIFEST_MAX_BYTES, SYBORG_MANIFEST_NAME,
 } from "../symbian/syborg_import.js";
-import { SYBORG_FIRMWARE_FILES } from "../symbian/syborg_profile.js";
+import { find_syborg_profile, SYBORG_N8_PROFILE, SYBORG_PROFILE } from "../symbian/syborg_profile.js";
 
 const CHUNK = 1024 * 1024;
 
@@ -23,14 +23,16 @@ function find_entry(entries, name, optional = false)
     return matches[0];
 }
 
-async function read_build(archive, manifest_entry)
+async function read_build(archive, manifest_entry, expected)
 {
     if(manifest_entry.size > SYBORG_MANIFEST_MAX_BYTES) throw new Error("manifest.json exceeds the size limit");
     const [manifest] = archive.extract([manifest_entry]);
-    const info = parse_syborg_manifest(manifest);
+    const info = parse_syborg_manifest(manifest, expected);
+    const profile = find_syborg_profile(info.profile);
     const siblings = archive.entries.filter(entry => entry.directory === manifest_entry.directory);
     const records = { ...info.files, composition: info.build.composition };
-    const roles = ["rom", "rofs", "devicetree", "c_seed", "composition"];
+    const roles = ["rom", "rofs", "devicetree", "composition"];
+    if(profile !== SYBORG_N8_PROFILE) roles.push("c_seed");
     const entries = roles.map(role => {
         const record = records[role];
         const entry = find_entry(siblings, record.name);
@@ -39,16 +41,26 @@ async function read_build(archive, manifest_entry)
     });
     const files = archive.extract(entries);
     const inputs = Object.fromEntries(roles.map((role, index) => [role, files[index]]));
+    const c_seed = profile === SYBORG_N8_PROFILE && find_entry(siblings, records.c_seed.name, true);
+    if(c_seed)
+    {
+        if(c_seed.size !== records.c_seed.bytes) throw new Error("Wrong size for " + c_seed.name);
+        // Belle's optional 256 MiB blank seed uses the entire extraction budget by itself.
+        [inputs.c_seed] = archive.extract([c_seed]);
+    }
     progress("Verifying the firmware build…");
-    await validate_syborg_artifacts(manifest, inputs);
+    await validate_syborg_artifacts(manifest, inputs, expected);
+    // Represent the verified Belle blank image sparsely when writing it to OPFS.
+    if(profile === SYBORG_N8_PROFILE) delete inputs.c_seed;
     return { ...inputs, manifest };
 }
 
-async function read_original_firmware(archive)
+async function read_original_firmware(archive, expected)
 {
+    const profile = identify_syborg_firmware(archive.entries.map(entry => entry.name), expected);
     const roles = [];
     const entries = [];
-    for(const [role, file] of Object.entries(SYBORG_FIRMWARE_FILES))
+    for(const [role, file] of Object.entries(profile.firmware_files))
     {
         const entry = find_entry(archive.entries, file.name, role === "uda");
         if(!entry) continue;
@@ -56,27 +68,27 @@ async function read_original_firmware(archive)
         entries.push(entry);
         roles.push(role);
     }
-    progress("Extracting Nokia 5800 firmware…");
+    progress(`Extracting ${profile.name} firmware…`);
     const files = archive.extract(entries);
     const inputs = Object.fromEntries(roles.map((role, index) => [role, { name: entries[index].name, bytes: files[index] }]));
     progress("Verifying the original firmware…");
-    const firmware = verify_syborg_firmware(inputs);
-    progress("Preparing the Nokia 5800 system images…");
-    const response = await fetch(symbian_worker_asset(SYBORG_COMPONENTS_FILE));
-    if(!response.ok) throw new Error("This v86 installation is missing the Nokia 5800 assembly components");
-    if(Number(response.headers.get("Content-Length")) > SYBORG_COMPONENTS_LIMIT)
-        throw new Error("The Nokia 5800 assembly components are too large");
+    const firmware = verify_syborg_firmware(inputs, profile);
+    progress(`Preparing the ${profile.name} system images…`);
+    const response = await fetch(symbian_worker_asset(syborg_components_name(profile)));
+    if(!response.ok) throw new Error(`This v86 installation is missing the ${profile.name} assembly components`);
+    if(Number(response.headers.get("Content-Length")) > syborg_components_limit(profile))
+        throw new Error(`The ${profile.name} assembly components are too large`);
     return compose_syborg_artifacts(new Uint8Array(await response.arrayBuffer()), firmware);
 }
 
-async function read_syborg_package(file)
+async function read_syborg_package(file, expected)
 {
     progress("Opening the firmware archive…");
     const archive = await open_symbian_archive(file);
     const manifest_entry = find_entry(archive.entries, SYBORG_MANIFEST_NAME, true);
     const { manifest, rom, rofs, devicetree, c_seed } = manifest_entry ?
-        await read_build(archive, manifest_entry) : await read_original_firmware(archive);
-    const info = parse_syborg_manifest(manifest);
+        await read_build(archive, manifest_entry, expected) : await read_original_firmware(archive, expected);
+    const info = parse_syborg_manifest(manifest, expected);
     const images = { manifest: { name: SYBORG_MANIFEST_NAME, size: manifest.length, sha256: sha256_hex(manifest), bytes: manifest } };
     for(const [role, bytes] of Object.entries({ rom, rofs, devicetree, phone: c_seed }))
     {
@@ -84,7 +96,7 @@ async function read_syborg_package(file)
         images[role] = { name: record.name, size: record.bytes, sha256: record.sha256, bytes };
     }
     const media = Object.fromEntries(Object.entries(images).map(([role, { size, sha256 }]) => [role, { size, sha256 }]));
-    return { images, result: { media, manifest: file.name, firmware_version: info.firmware_version, seed: info.c_seed } };
+    return { images, result: { media, manifest: file.name, profile: info.profile, firmware_version: info.firmware_version, seed: info.c_seed } };
 }
 
 async function write_images(images, ids)
@@ -106,7 +118,7 @@ async function write_images(images, ids)
         {
             progress("Writing " + image.name + "…");
             store.truncate(0);
-            for(let at = 0; at < image.bytes.length; at += CHUNK)
+            for(let at = 0; at < (image.bytes?.length || 0); at += CHUNK)
             {
                 const bytes = image.bytes.subarray(at, at + CHUNK);
                 if(store.write(bytes, { at }) !== bytes.length) throw new Error("Short write to " + image.name);
@@ -136,9 +148,13 @@ globalThis.onmessage = async ({ data }) =>
     try
     {
         if(data.op !== "check-syborg" && data.op !== "import-syborg") throw new Error("Unknown firmware import operation");
-        const { images, result } = await read_syborg_package(data.file);
+        const profile = data.profile === undefined ? SYBORG_PROFILE : find_syborg_profile(data.profile);
+        if(!profile) throw new Error("Unknown Symbian firmware profile");
+        const { images, result } = await read_syborg_package(data.file, profile);
         if(data.op === "import-syborg")
         {
+            if((data.expected.profile ?? SYBORG_PROFILE.id) !== result.profile)
+                throw new Error("The firmware profile changed since preflight");
             for(const [role, { size, sha256 }] of Object.entries(result.media))
                 if(data.expected.media[role]?.sha256 !== sha256 || data.expected.media[role]?.size !== size)
                     throw new Error("The " + images[role].name + " image changed since preflight");

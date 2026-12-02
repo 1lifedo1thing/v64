@@ -42,6 +42,53 @@ export function read_sos_rofs(data, label, prefix_size = SOS_PREFIX_SIZE)
     };
 }
 
+/** Find a file's TRofsEntry in an already validated ROFS partition. */
+export function find_rofs_file(bytes, path)
+{
+    const tree = u32(bytes, 8);
+    const tree_end = tree + u32(bytes, 12);
+    const file_block = u32(bytes, 16);
+    const file_end = file_block + u32(bytes, 20);
+    const decoder = new TextDecoder("utf-16le", { fatal: true });
+    const invalid = () => { throw new Error("Invalid ROFS directory extent for " + path); };
+    const parts = path.toLowerCase().split("/");
+    let dir = tree;
+    for(const [index, part] of parts.entries())
+    {
+        if(dir < tree || dir + 12 > tree_end) invalid();
+        const leaf = index === parts.length - 1;
+        const first = bytes[dir + 3];
+        const start = leaf ? u32(bytes, dir + 4) : dir + first;
+        const end = leaf ? start + u32(bytes, dir + 8) : dir + u16(bytes, dir);
+        if(leaf ? start < file_block || end > file_end : first < 12 || end > tree_end || start > end) invalid();
+        let match;
+        for(let entry = start; entry < end;)
+        {
+            const size = u16(bytes, entry);
+            const name_at = bytes[entry + 18];
+            const name_end = name_at + bytes[entry + 29] * 2;
+            // Directory sizes omit up to three bytes of the final entry's alignment.
+            if(size < 30 || size % 4 || entry + size > end + 3 || name_at < 30 ||
+                name_end > size || entry + name_end > end) invalid();
+            const name = decoder.decode(bytes.subarray(entry + name_at, entry + name_end));
+            if(name.toLowerCase() === part)
+            {
+                if(match || !!(bytes[entry + 19] & 0x10) === leaf) invalid();
+                match = { entry, offset: u32(bytes, entry + 24), size: u32(bytes, entry + 20) };
+            }
+            entry += size;
+        }
+        if(!match) return null;
+        if(leaf)
+        {
+            if(match.offset < file_end || match.offset + match.size > bytes.length) invalid();
+            return match;
+        }
+        dir = match.offset;
+    }
+    return null;
+}
+
 /** @param {!Uint8Array} data @param {string} label */
 export function inspect_fat16_uda(data, label)
 {

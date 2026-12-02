@@ -186,3 +186,55 @@ sydb=(python3 -I tools/sydb/sydb.py --instance n8-belle-ref)
 首启和冷启动的主屏都有两个显示问号的默认快捷方式。串口记录了原厂 `sospmmhandler.exe` 的 `SosPmmHandler -5`，以及 `radioadaptationserver.exe` 的 `KERN-EXEC 3`。本次离线验收完成了设置、Notes、文件管理和通知面板操作。
 
 本地 `build/n8-s0/reference/` 保留给后续 v86 阶段使用的镜像和空白种子。`build/n8-s0/evidence/` 保存 `boot-registers.txt`、`address-space.txt`、`first-serial.log`、`cold-serial.log`、首次和冷启动盘身份、构建日志，以及验收截图。`first-settings.png`、`first-files-drives.png`、`note-saved.png` 分别记录原厂设置、可写盘与保存结果。`cold-note-readback.png` 是冷启动后原厂 Notes 读回 `861511` 的证据。`cold-notifications.png` 与 `cold-home-return.png` 记录通知面板和返回主屏。
+
+## S1 固件导入与镜像复现
+
+在 v86 仓库根目录执行以下命令。`N8_FW_DIR` 指向上述原包解压目录，`S0_REFERENCE` 指向四个只读产物与空白种子的目录。`components` 从固定 S0 产物生成本地 `build/syborg-n8-belle-components.bin`。随后 `assemble` 使用这份组件与用户的原厂 FPSX 重建一组可预检的产物。
+
+```sh
+N8_FW_DIR=build/n8-s0/stock-0598998
+S0_REFERENCE=build/n8-s0/reference
+mkdir -p build/n8-s1
+node tools/symbian/syborg.mjs firmware "$N8_FW_DIR"
+node tools/symbian/syborg.mjs components "$N8_FW_DIR" "$S0_REFERENCE"
+node tools/symbian/syborg.mjs assemble "$N8_FW_DIR" build/syborg-n8-belle-components.bin build/n8-s1/assembled
+node tools/symbian/syborg.mjs verify build/n8-s1/assembled "$N8_FW_DIR"
+node tests/symbian/syborg_belle.mjs "$N8_FW_DIR" "$S0_REFERENCE"
+```
+
+组件文件为 10337417 字节，SHA-256 为 `82787f1244e4639d180db246ef489b48a065d67c972ce23e067d2450a0c52a0e`。它保留固定 qembian 构建的内核、布局、设备树、组成清单及六个图形库。原厂 XIP 用户区由本地 CORE 补入。原厂蓝牙配置也从本地 CORE 读取，再按上游配方补入 `OnDemand=1`。`libEGL.dll`、`libOpenVG.dll`、`libOpenVGU.dll`、`libGLES_CM.dll`、`libGLESv1_CM.dll` 和 `libGLESv2.dll` 来自上述 SDK 环境中的 qembian Clang 构建。组件包、固件和混合镜像保存在本地 `build/`。[qembian 许可](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/LICENSE) · [原厂 Belle 覆盖配方](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/models/nokia-n8-rm596/model.toml)
+
+原包路径验证三个 FPSX 容器的摘要、记录校验和、闪存地址范围和 `Resource/versions/sw.txt` 中的版本、日期与机型。工厂 UDA 保留在原包中，S1 从空白 `C:` 开始。组装验证 1689 个保留的原厂 XIP 条目的原地址，并对比六处指令或指针补丁和 41 个替代条目。三层 ROFS 按驱动号 9、10、11 组合。ROFS1 添加六个图形转发库后的 SHA-256 为 `8d09f0d24713f7eb5c3be64a137654e05e7c54f8eb751f1229d5c2d6c76d48dc`。重组的 `ROM.img`、`ROM.rofs`、`syborg.dtb` 和 `hybrid-manifest.txt` 均与 S0 逐字节一致。
+
+预构建路径用 `node tools/symbian/syborg.mjs manifest "$N8_FW_DIR" ARTIFACT_DIR` 为 S0 产物生成 `manifest.json`。把它和四个只读文件放在同一归档目录中。可同时归档 S0 的 `C-blank-seed.img` 供摘要校验。省略该文件时，Worker 按清单创建 256 MiB 空白 `C:`，并回读校验。`E:` 的运行时分配和 N8 新建向导分别在后续阶段验证。S1 的浏览器预检显式选择 `nokia-n8-rm596-v111`，入口为 `check_syborg_package(file, { profile: "nokia-n8-rm596-v111" })`。库中的可启动 Symbian 机型是 Nokia 5800。
+
+浏览器回归使用独立的 Chrome 配置。将完整的 N8 ZIP 放在 `build/n8-s0/Nokia-N8-RM-596_111.040.1511_0598998.zip`。将固定 RM-356 输入存入 `build/n8-s1/stock-5800`。从 `S0_REFERENCE` 复制四个只读文件及 `C-blank-seed.img` 到 `build/n8-s1/prebuilt` 并生成清单。按以下步骤准备测试归档。[Nokia 5800 固件说明](symbian-syborg-reference.md)
+
+```sh
+cp bios/symbian-syborg/syborg-5800-components.bin build/
+node tools/symbian/syborg.mjs assemble build/n8-s1/stock-5800 build/syborg-5800-components.bin build/n8-s1/reference-5800
+zip -j build/n8-s1/stock-5800.zip build/n8-s1/stock-5800/*
+zip -j build/n8-s1/prebuilt-5800.zip build/n8-s1/reference-5800/*
+zip -j build/n8-s1/prebuilt.zip build/n8-s1/prebuilt/*
+zip -j build/n8-s1/prebuilt-sparse.zip build/n8-s1/prebuilt/* -x C-blank-seed.img
+python3 - <<'PY'
+from pathlib import Path
+from zipfile import ZipFile
+
+stock = Path("build/n8-s0/stock-0598998")
+parts = [next(stock.glob(f"*.{role}.fpsx")).name for role in ("core", "rofs2", "rofs3")]
+fixtures = {
+    "missing": parts[:2],
+    "language": [part.replace("04.01_Russian", "01.01_Euro") for part in parts],
+    "mixed": parts + ["RM-356_31.0.101_prd.core.C00"],
+}
+for name, entries in fixtures.items():
+    with ZipFile(Path("build/n8-s1") / f"{name}.zip", "w") as archive:
+        for entry in entries:
+            archive.writestr(entry, b"x")
+PY
+make build/libv86.mjs build/symbian-import-worker.js
+node tests/app/browser_runner.mjs tests/app/syborg_belle_import.html
+```
+
+回归覆盖缺 ROFS3、错误 ROFS2 语言变体、混入 RM-356、XIP 地址重叠、预检取消及重新预检。浏览器检查两种 N8 来源得到相同介质摘要，并校验写入 OPFS 的空白 `C:`。导入失败和写入期间取消后，检查旧 5800 的配置、磁盘数据及事务记录，再验证 5800 可以重新导入。

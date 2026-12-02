@@ -4,6 +4,8 @@
 
 **状态（2026-12-02）**　S0 的 QEMU 对照通过。两次组装的 ROM、ROFS、DTB 和清单逐字节一致，原厂系统已完成向导、打开设置、保存笔记并在冷启动后读回。N8 首发 Symbian^3 `011.012` 可在定位两代系统的差异时用作对照。[本地 S0 验收记录](../symbian-n8-belle-reference.md) · [上游设备实测矩阵][matrix]
 
+S1 已验证 RM-596 原包组装和预构建归档导入。四件只读产物与 S0 参考文件逐字节相同，浏览器 Worker 可预检并写入 OPFS，5800 的旧清单及磁盘通过回归。下一个验收点是 S2 的 ARM1176 双后端引导。[S1 复现记录](../symbian-n8-belle-reference.md)
+
 ## 固件与 QEMU 对照环境
 
 固定 qembian 提交 `a89bc13385d27e965b2e8e2e38224c916c258944`，其 `sources.lock` 的 SHA-256 为 `93849628aadbc3f974e50c8c5462f6d2283c8605b5cdc3ba19a0a5ba56770d25`。上游机型目录为 `models/nokia-n8-rm596/`，裸机型名默认选择首发固件。构建和创建实例时均指定 Belle 配置 `nokia-n8-rm596-v111`。[机型配置][model] · [Belle 固件配置][firmware] · [构建说明][upstream]

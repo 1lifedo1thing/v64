@@ -2,6 +2,7 @@ import { delete_disk, disk_path, finish_disk, make_room } from "./browser_disks.
 import { new_symbian_config } from "./vm_config.js";
 import { query_append } from "./emulator_bridge.js";
 import { SYBORG_DEVICE, SYBORG_MEDIA } from "../symbian/catalog.js";
+import { SYBORG_PROFILE } from "../symbian/syborg_profile.js";
 
 const IMPORT_LOCK = "v86-symbian-firmware-import";
 const IMPORT_DIR = "symbian-imports";
@@ -40,7 +41,7 @@ function worker_request(message, options)
 
 export function check_syborg_package(file, options = {})
 {
-    return worker_request({ op: "check-syborg", file }, options);
+    return worker_request({ op: "check-syborg", file, profile: options.profile }, options);
 }
 
 async function import_directory(create)
@@ -103,6 +104,8 @@ export async function recover_symbian_imports(store)
 
 export async function import_syborg_package(file, expected, name, notes, options)
 {
+    if((expected.profile ?? SYBORG_PROFILE.id) !== SYBORG_PROFILE.id)
+        throw new Error("The library can currently create Nokia 5800 Symbian machines");
     if(!navigator.storage?.getDirectory || !navigator.locks)
     {
         throw new Error("Importing Symbian firmware needs browser private storage and Web Locks");
