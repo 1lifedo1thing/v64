@@ -516,8 +516,21 @@
         }
     }
 
+    const packUnorm5 = Uint8Array.from({ length: 256 }, (_, v) => Math.round(v * 31 / 255));
+    const packUnorm6 = Uint8Array.from({ length: 256 }, (_, v) => Math.round(v * 63 / 255));
+
     function packGPUReadbackRow(format, gpuFormat, source, sourceOffset,
             width, destination, destinationOffset, preserveXrgbBits = false) {
+        if (format === D3DFMT_R5G6B5 && gpuFormat === "rgba8unorm") {
+            const words = new DataView(destination.buffer, destination.byteOffset, destination.byteLength);
+            for (let x = 0; x < width; ++x) {
+                const at = sourceOffset + x * 4;
+                const word = packUnorm5[source[at]] << 11 | packUnorm6[source[at + 1]] << 5 |
+                    packUnorm5[source[at + 2]];
+                words.setUint16(destinationOffset + x * 2, word, true);
+            }
+            return;
+        }
         if ((format === D3DFMT_R16F || format === D3DFMT_G16R16F || format === D3DFMT_A16B16G16R16F)
                 && gpuFormat === formatToGPU(format)) {
             const bytes = width * d3dBytesPerTexel(format);
@@ -753,6 +766,17 @@
             dest.set(source.subarray(sourceOffset, sourceOffset + bytes), destOffset);
             return;
         }
+        if (format === D3DFMT_R5G6B5) {
+            const words = new DataView(dest.buffer, dest.byteOffset, dest.byteLength);
+            for (let i = 0; i < count; ++i) {
+                const at = sourceOffset + i * 2;
+                const pixel = source[at] | source[at + 1] << 8;
+                const rgba = UNORM5[pixel >>> 11] | UNORM6[(pixel >>> 5) & 63] << 8 |
+                    UNORM5[pixel & 31] << 16 | 0xff000000;
+                words.setUint32(destOffset + i * 4, rgba, true);
+            }
+            return;
+        }
         if (isPackedPairFormat(format)) {
             expandPairedRowToGPU(format, source, sourceOffset, count, dest,
                 destOffset);
@@ -897,15 +921,6 @@
                 r = (value >>> 16) & 0xff;
                 a = format === D3DFMT_A8R8G8B8 || preserveXrgbBits
                     ? (value >>> 24) & 0xff : 0xff;
-                break;
-            }
-            case D3DFMT_R5G6B5: {
-                const value = source[sourceOffset + i * 2] |
-                    (source[sourceOffset + i * 2 + 1] << 8);
-                r = UNORM5[(value >>> 11) & 0x1f];
-                g = UNORM6[(value >>> 5) & 0x3f];
-                b = UNORM5[value & 0x1f];
-                a = 0xff;
                 break;
             }
             case D3DFMT_X1R5G5B5:
