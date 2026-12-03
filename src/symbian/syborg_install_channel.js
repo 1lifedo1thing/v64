@@ -1,11 +1,11 @@
 const SIGNATURE = [86, 56, 73]; // V8I
 
-export function syborg_install_channel(bus, queue_packet, available)
+export function syborg_install_channel(bus, queue_packet, available, belle = false)
 {
     let ready = false, request = null, reply = [];
     const complete = (id, status) => bus.send("symbian-install-result", [id, status]);
     bus.register("symbian-install-package", ([id, bytes]) => {
-        if(!available) return complete(id, -5);
+        if(!available || bytes?.[0] === 255 && bytes?.[1] === 255 && !belle) return complete(id, -5);
         if(!ready || request !== null) return complete(id, -18);
         if(!(bytes instanceof Uint8Array) || bytes.length !== 512 || !queue_packet(bytes)) return complete(id, -6);
         request = id;

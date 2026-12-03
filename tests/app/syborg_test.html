@@ -83,7 +83,8 @@ async function create(name, archive, exercise_retry = false)
     const dialog = doc().querySelector(".wizard-dialog");
     dialog.querySelector('input[value="symbian"]').click();
     const selector = dialog.querySelector('select[aria-label="Symbian device"]');
-    check(selector.options.length === 2 && selector.options[1].textContent === "S60v5 → Nokia 5800 (RM-356)", "5800 is the only new Symbian machine");
+    check([...selector.options].some(option => option.value === "symbian-syborg" &&
+        option.textContent === "S60v5 → Nokia 5800 (RM-356)"), "5800 remains available under its existing identifier");
     selector.value = "symbian-syborg";
     emit(selector, "change");
     const pick = () => dialog.querySelector('input[type="file"]');
@@ -455,10 +456,93 @@ async function profile_boot(input)
     result.textContent = "PASS Nokia 5800 cold boot profile";
 }
 
+async function check_legacy_library()
+{
+    const response = await fetch(args.get("legacy"));
+    check(response.ok, "Missing the record captured from the pre-N8 library");
+    const original = await response.json();
+    const config = await store.get(original.id);
+    check(config?.machine.type === "symbian-syborg" && config.name === original.name &&
+        config.symbian.sw_version === "31.0.101" && config.symbian.media.phone.path === original.symbian.media.phone.path,
+        "The release found the archived 5800 VM and its original phone disk");
+    await open_machine(config);
+    await wait_screen("home", 165000);
+    await menu();
+    await tap(295, 505);
+    await wait_screen("applications");
+    await power_off();
+    const saved = await fetch("/__artifact?name=legacy-vm-after.json", {
+        method: "POST", body: JSON.stringify(await store.get(config.id), null, 2),
+    });
+    check(saved.ok, "Save the reopened library record");
+    result.textContent = "PASS final release reopened the pre-N8 Nokia 5800 library VM and its configured disk";
+}
+
+async function check_notes_persistence(first, second)
+{
+    await wait_screen("saved_note", 600000);
+    await power_off();
+    const phone_disk = await image_for(first.symbian.media.phone);
+    await check_installed_notes(phone_disk, 1);
+    check(!await read_fat16_file(phone_disk, "data/notes-v1.sisx"), "the native installer did not require a C: copy of the package");
+    check(!(await store.get(second.id)).symbian.sd, "second VM never inherited the transfer card");
+    const untouched = new Uint8Array(await (await image_for(second.symbian.media.phone)).arrayBuffer());
+    check(untouched.every(byte => byte === 0), "second VM's C: seed remained untouched");
+    await load("/index.html");
+    await until("reloaded library", () => doc().querySelector('[data-id="' + first.id + '"]'));
+    await open_machine(first);
+    await wait_screen("home", 165000);
+    await menu();
+    await tap(295, 505);
+    await wait_screen("applications");
+    log("Native registry, signed controller and saved note verified on C:. Start Notes again to verify the cold readback.");
+    window.s5.reopened = true;
+    await wait_screen("note", 180000);
+    await artifact("note-cold");
+    const signature = crop([10, 14, 175, 85]);
+    button(doc(), "Power").click();
+    doc().querySelector("#menu_suspend").click();
+    await until("suspended state", () => status("Suspended"), 75000);
+    check((await store.get(first.id)).suspended?.size > 0, "suspend wrote a library snapshot");
+    await load("/index.html");
+    await until("suspended VM in library", () => doc().querySelector('[data-id="' + first.id + '"]')?.textContent.includes("Suspended"));
+    await open_machine(first);
+    await until("same Notes screen resumed", () => status("Running") && canvas().width === 360 && crop([10, 14, 175, 85]) === signature, 90000);
+    await artifact("note-resumed");
+    await power_off();
+    await check_installed_notes(await image_for(first.symbian.media.phone), 1);
+    if(args.has("export-phone"))
+    {
+        const exported = await fetch("/__test_file?name=syborg-5800-release-notes-C.img", {
+            method: "POST", body: await image_for(first.symbian.media.phone),
+        });
+        check(exported.ok, "Export the verified Notes phone image");
+    }
+    log("Cold readback, snapshot resume and two-VM isolation verified.");
+    result.textContent = "PASS Nokia 5800 production app import, native Notes persistence and resume";
+}
+
 async function run()
 {
     await load("/index.html");
     await until("library", () => doc().querySelector("#new_vm"));
+    if(part === "legacy-library") return check_legacy_library();
+    if(part === "notes" && args.has("resume-notes"))
+    {
+        const configs = await store.list();
+        const first = configs.find(config => config.name === "S5 first Nokia");
+        const second = configs.find(config => config.name === "S5 second Nokia");
+        check(first?.symbian?.sd && second?.symbian?.media.phone && !second.symbian.sd,
+            "Resume the release Notes test in the profile that already installed it");
+        await open_machine(first);
+        await wait_screen("home", 165000);
+        await menu();
+        await tap(295, 505);
+        await wait_screen("applications");
+        window.s5.card_ready = true;
+        log("Open the installed puzzle-piece Notes in Applications, type 580086, and tap Save.");
+        return check_notes_persistence(first, second);
+    }
     const input = await fetch_file(firmware_url, firmware_url.split("/").at(-1));
     if(part === "boot-profile") return profile_boot(input);
     if(part === "rotation") return check_rotation(input);
@@ -602,39 +686,7 @@ async function run()
     button(doc().querySelector("dialog[open]"), "Open Installer").click();
     log("Opened notes-v1.sisx directly from E:. Confirm the native installer and choose C: for the app. Open the puzzle-piece Notes in Applications, type 580086, and tap Save.");
     window.s5.card_ready = true;
-    await wait_screen("saved_note", 600000);
-    await power_off();
-    const phone_disk = await image_for(saved.symbian.media.phone);
-    await check_installed_notes(phone_disk, 1);
-    check(!await read_fat16_file(phone_disk, "data/notes-v1.sisx"), "the native installer did not require a C: copy of the package");
-    check(!(await store.get(second.id)).symbian.sd, "second VM never inherited the transfer card");
-    const untouched = new Uint8Array(await (await image_for(second.symbian.media.phone)).arrayBuffer());
-    check(untouched.every(byte => byte === 0), "second VM's C: seed remained untouched");
-    await load("/index.html");
-    await until("reloaded library", () => doc().querySelector('[data-id="' + first.id + '"]'));
-    await open_machine(first);
-    await wait_screen("home", 165000);
-    await menu();
-    await tap(295, 505);
-    await wait_screen("applications");
-    log("Native registry, signed controller and saved note verified on C:. Start Notes again to verify the cold readback.");
-    window.s5.reopened = true;
-    await wait_screen("note", 180000);
-    await artifact("note-cold");
-    const signature = crop([10, 14, 175, 85]);
-    button(doc(), "Power").click();
-    doc().querySelector("#menu_suspend").click();
-    await until("suspended state", () => status("Suspended"), 75000);
-    check((await store.get(first.id)).suspended?.size > 0, "suspend wrote a library snapshot");
-    await load("/index.html");
-    await until("suspended VM in library", () => doc().querySelector('[data-id="' + first.id + '"]')?.textContent.includes("Suspended"));
-    await open_machine(first);
-    await until("same Notes screen resumed", () => status("Running") && canvas().width === 360 && crop([10, 14, 175, 85]) === signature, 90000);
-    await artifact("note-resumed");
-    await power_off();
-    await check_installed_notes(await image_for(saved.symbian.media.phone), 1);
-    log("Cold readback, snapshot resume and two-VM isolation verified.");
-    result.textContent = "PASS Nokia 5800 production app import, native Notes persistence and resume";
+    await check_notes_persistence(first, second);
 }
 try { await run(); }
 catch(error)

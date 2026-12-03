@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// The RM-356 31.0.101 EStart import for RHandleBase::Close branches here.
-// Only the call immediately after SYSSTART.EXE starts the companion process.
+// EStart's RHandleBase::Close veneer branches here. Start the companion
+// after EStart released its SYSSTART/SYSSTATEMGR process handle.
+#ifdef V86_BELLE
+#define AFTER_START 0x80a91203
+#define CLOSE 0x8046a039
+#define CREATE 0x80a8f1c8
+#define RESUME 0x80a8f0e0
+#else
+#define AFTER_START 0x8078e68f
+#define CLOSE 0x80299829
+#define CREATE 0x8078ee4c
+#define RESUME 0x8078ee5c
+#endif
 .syntax unified
 .arm
 .text
 .global _start
 _start:
-    ldr     ip, =0x8078e68f
+    ldr     ip, =AFTER_START
     cmp     lr, ip
-    ldrne   pc, =0x80299829
+    ldrne   pc, =CLOSE
     push    {r4, lr}
-    ldr     ip, =0x80299829  // Original RHandleBase::Close
+    ldr     ip, =CLOSE
     blx     ip
     sub     sp, sp, #8
     mov     r0, #0
@@ -19,15 +30,15 @@ _start:
     adr     r1, name
     adr     r2, args
     mov     r3, #0
-    ldr     ip, =0x8078ee4c  // RProcess::Create through EStart's import
+    ldr     ip, =CREATE
     blx     ip
     cmp     r0, #0
     bne     done
     mov     r0, sp
-    ldr     ip, =0x8078ee5c  // RProcess::Resume through EStart's import
+    ldr     ip, =RESUME
     blx     ip
     mov     r0, sp
-    ldr     ip, =0x80299829
+    ldr     ip, =CLOSE
     blx     ip
 done:
     add     sp, sp, #8

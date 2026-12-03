@@ -1,0 +1,162 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Syborg firmware import regression</title>
+<base href="/">
+<pre id="result">Starting</pre>
+<pre id="log"></pre>
+<script type="importmap">{"imports":{"v86":"/build/libv86.mjs"}}</script>
+<script type="module">
+import { delete_disk, disk_file, list_disks } from "/src/app/browser_disks.js";
+import { check_syborg_package, import_syborg_package } from "/src/app/symbian_import.js";
+import { VMStore } from "/src/app/vm_store.js";
+import { equals } from "/src/android/bytes.js";
+import { SYBORG_N8_PROFILE, SYBORG_N8_REFERENCE } from "/src/symbian/syborg_profile.js";
+
+const result = document.querySelector("#result");
+const log = text => document.querySelector("#log").append(text + "\n");
+const directory = "/build/n8-s1/";
+const profile = SYBORG_N8_PROFILE.id;
+
+function check(condition, message)
+{
+    if(!condition) throw new Error(message);
+}
+
+async function rejects(operation, pattern)
+{
+    try { await operation(); }
+    catch(error) { if(pattern.test(error.message)) return; else throw error; }
+    throw new Error("Expected rejection " + pattern);
+}
+
+async function load(url)
+{
+    const response = await fetch(url);
+    check(response.ok, "Missing test archive " + url);
+    return new File([await response.blob()], url.split("/").at(-1));
+}
+
+async function write_belle_media(file, expected, ids)
+{
+    const worker = new Worker("/build/symbian-import-worker.js", { type: "module" });
+    try
+    {
+        return await new Promise((resolve, reject) => {
+            worker.onmessage = ({ data }) => {
+                if(data.progress) log(data.progress);
+                else if(data.error) reject(new Error(data.error));
+                else resolve(data.result);
+            };
+            worker.onerror = event => reject(new Error(event.message));
+            worker.postMessage({ op: "import-syborg", profile, file, expected, ids });
+        });
+    }
+    finally { worker.terminate(); }
+}
+
+try
+{
+    const store = await VMStore.open();
+    const classic = await load(directory + "stock-5800.zip");
+    const preflight = await check_syborg_package(classic, { progress: log });
+    const classic_prebuilt = await check_syborg_package(await load(directory + "prebuilt-5800.zip"));
+    check(JSON.stringify(classic_prebuilt.media) === JSON.stringify(preflight.media), "5800 stock and prebuilt media differ");
+    const config = await import_syborg_package(classic, preflight, "Existing 5800", "", { store, progress: log });
+    const existing_disks = await list_disks();
+    const existing_phone = existing_disks.find(disk => disk.symbian.role === "phone");
+    const root = await navigator.storage.getDirectory();
+    const v86 = await root.getDirectoryHandle("v86");
+    const disks = await v86.getDirectoryHandle("disks");
+    const phone_handle = await disks.getFileHandle(existing_phone.id + ".img");
+    const original = new TextEncoder().encode("Existing 5800 C: data");
+    const phone_edit = await phone_handle.createWritable({ keepExistingData: true });
+    await phone_edit.write(original);
+    await phone_edit.close();
+    async function check_existing()
+    {
+        check((await store.list()).length === 1 && (await store.get(config.id)).name === config.name, "Existing VM changed");
+        check(JSON.stringify(await list_disks()) === JSON.stringify(existing_disks), "Disk catalog changed");
+        const phone = await disk_file(existing_phone.id);
+        check(equals(new Uint8Array(await phone.slice(0, original.length).arrayBuffer()), original), "Existing phone disk changed");
+        let image_count = 0;
+        for await (const [name] of disks.entries()) if(name.endsWith(".img")) image_count++;
+        check(image_count === existing_disks.length, "An interrupted import left an image behind");
+        const journal = await v86.getDirectoryHandle("symbian-imports");
+        check((await journal.keys().next()).done, "The import journal still contains a pending transaction");
+    }
+
+    const controller = new AbortController();
+    await rejects(() => import_syborg_package(classic, preflight, "Cancelled 5800", "", {
+        store, signal: controller.signal, progress: message => {
+            if(message === "Verifying the stored ROM.img…") controller.abort(new Error("Cancelled after writing ROM.img"));
+        },
+    }), /Cancelled after writing ROM.img/);
+    await check_existing();
+    const incorrect = { ...preflight, media: { ...preflight.media, rom: { ...preflight.media.rom, sha256: "0".repeat(64) } } };
+    await rejects(() => import_syborg_package(classic, incorrect, "Failed 5800", "", { store }), /image changed since preflight/);
+    await check_existing();
+    const retry = await import_syborg_package(classic, preflight, "Retried 5800", "", { store });
+    check(retry.id !== config.id && (await store.list()).length === 2, "Retry did not create a separate 5800");
+    await store.delete(retry.id);
+    for(const disk of (await list_disks()).filter(disk => disk.symbian.owner === retry.id))
+        await delete_disk(disk.id);
+
+    const stock = await load("/build/n8-s0/Nokia-N8-RM-596_111.040.1511_0598998.zip");
+    const prebuilt = await load(directory + "prebuilt.zip");
+    const prebuilt_sparse = await load(directory + "prebuilt-sparse.zip");
+    await rejects(() => check_syborg_package(stock), /expects RM-356 firmware/);
+    for(const [file, pattern] of [
+        ["missing.zip", /Missing RM-596 rofs3/], ["language.zip", /Wrong RM-596 ROFS2 language pack/],
+        ["mixed.zip", /mixes RM-356 and RM-596/],
+    ])
+    {
+        const archive = await load(directory + file);
+        await rejects(() => check_syborg_package(archive, { profile }), pattern);
+    }
+    const abort_check = new AbortController();
+    await rejects(() => check_syborg_package(stock, { profile, signal: abort_check.signal, progress: message => {
+        if(message.startsWith("Extracting Nokia N8")) abort_check.abort(new Error("Cancelled Belle preflight"));
+    } }), /Cancelled Belle preflight/);
+    const original_report = await check_syborg_package(stock, { profile, progress: log });
+    const prebuilt_report = await check_syborg_package(prebuilt, { profile, progress: log });
+    check(original_report.profile === profile && prebuilt_report.profile === profile, "Both routes must detect Belle");
+    check(original_report.seed === "factory" && original_report.media.phone.sha256 === SYBORG_N8_PROFILE.c_seeds.factory.sha256,
+        "Original firmware lost its factory C: contents");
+    check(prebuilt_report.seed === "blank" && prebuilt_report.media.phone.sha256 === SYBORG_N8_PROFILE.c_seeds.blank.sha256,
+        "The earlier prebuilt archive must keep its blank C: seed");
+    for(const [role, pin] of Object.entries(SYBORG_N8_REFERENCE))
+        if(role !== "composition") check([original_report, prebuilt_report].every(report => report.media[role].sha256 === pin.sha256),
+            role + " differs from S0");
+    const stop = new AbortController();
+    await rejects(() => import_syborg_package(prebuilt_sparse, prebuilt_report, "Interrupted Nokia N8", "", {
+        store, signal: stop.signal, progress: message => {
+            if(message.includes("Writing Mass memory")) stop.abort(new Error("Interrupted E: creation"));
+        },
+    }), /Interrupted E: creation/);
+
+    await check_existing();
+    const ids = Object.fromEntries(Object.keys(prebuilt_report.media).map(role => [role, crypto.randomUUID() + "-symbian-" + role]));
+    try
+    {
+        const written = await write_belle_media(prebuilt_sparse, prebuilt_report, ids);
+        check(JSON.stringify(written.media) === JSON.stringify(prebuilt_report.media), "Staged media differs from preflight");
+        const seed = await (await disks.getFileHandle(ids.phone + ".img")).getFile();
+        check(seed.size === SYBORG_N8_PROFILE.c_seeds.blank.bytes, "Wrong staged C: size");
+        check(new Uint8Array(await seed.slice(-512).arrayBuffer()).every(byte => byte === 0), "Staged blank C: is not zero-filled");
+        const mass = await (await disks.getFileHandle(ids.mass + ".img")).getFile();
+        check(mass.size === 8 * 1024 ** 3 && new Uint8Array(await mass.slice(-512).arrayBuffer()).every(byte => !byte),
+            "Wrong staged E: size or contents above 4 GiB");
+    }
+    finally
+    {
+        for(const id of Object.values(ids))
+            await disks.removeEntry(id + ".img").catch(error => { if(error.name !== "NotFoundError") throw error; });
+    }
+    await check_existing();
+    result.textContent = "PASS Belle stock and prebuilt import, C: staging, rejection and retry with an existing 5800 VM";
+}
+catch(error)
+{
+    result.textContent = "FAIL " + error.stack;
+}
+</script>

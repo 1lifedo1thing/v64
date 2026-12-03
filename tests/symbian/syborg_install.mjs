@@ -32,6 +32,10 @@ test("the installer packet uses the Syborg UART FIFO, and a restored agent can r
     assert.deepEqual(cpu_reads(472), Array.from(command.subarray(40)));
     emit(86, 56, 73, 61, 0, 0, 0, 0, 86, 56, 73, 43);
     assert.deepEqual(replies, [[0, -18], [1, 0]]);
+    const belle_transfer = new Uint8Array(512);
+    belle_transfer.set([255, 255, 1]);
+    open([3, belle_transfer]);
+    assert.deepEqual(replies.at(-1), [3, -5]);
     open([2, command]);
     assert.equal(io.read(8, 4), 16);
 });

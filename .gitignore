@@ -12,6 +12,8 @@ images/
 *.wasm
 *.o
 *.bin
+!bios/symbian-syborg/syborg-n8-belle-components.bin
+!bios/symbian-syborg/syborg-screenplay-runtime.wasm
 *.img
 *.fixture
 *.fuse_hidden*

@@ -1,9 +1,20 @@
-import { equals, u16, u32 } from "../android/bytes.js";
+import { equals, put32, u16, u32 } from "../android/bytes.js";
 import { read_eka2_rom_directory, read_flat_eka2_rom } from "./rom.js";
-import { SYBORG_PROFILE } from "./syborg_profile.js";
+import { SYBORG_N8_PROFILE, SYBORG_PROFILE } from "./syborg_profile.js";
 
 const IMAGE_HEADER_SIZE = 0x78;
 const EXECUTABLE_UIDS = [0x10000079, 0x1000007A];
+
+// Little-endian original and replacement words from the pinned Belle overlay
+// (multitouch and camera stubs, plus GCE backend dispatch).
+const BELLE_XIP_PATCHES = [
+    [0x80853354, 0xEF98F7FF, 0x46C046C0],
+    [0x808533BA, 0x6840B510, 0x47702000],
+    [0x808533C4, 0x6840B510, 0x47702000],
+    [0x808533CE, 0x6840B510, 0x47702000],
+    [0x808533D8, 0x6840B510, 0x47702000],
+    [0x80D202A4, 0x80D29F57, 0x80300000],
+];
 
 function invalid(message)
 {
@@ -11,15 +22,15 @@ function invalid(message)
 }
 
 /** Validate the linked ROM directories, executables, dependencies and exception search table. */
-export function inspect_syborg_xip(bytes)
+export function inspect_syborg_xip(bytes, profile = SYBORG_PROFILE)
 {
     const header = read_flat_eka2_rom(bytes);
     const base = header.rom_base;
-    if(base !== SYBORG_PROFILE.rom_base || header.kernel_data_address !== SYBORG_PROFILE.kernel_data_address ||
-        (header.kernel_config_flags >>> 25 & 0xF) !== SYBORG_PROFILE.personality_id ||
-        header.rom_size + SYBORG_PROFILE.rom_address > SYBORG_PROFILE.ram_size)
+    if(base !== profile.rom_base || header.kernel_data_address !== profile.kernel_data_address ||
+        (header.kernel_config_flags >>> 25 & 0xF) !== profile.personality_id ||
+        header.rom_size + profile.rom_address > profile.ram_size)
     {
-        invalid("unexpected ROM base, memory layout or sym94 personality");
+        invalid("unexpected ROM base, memory layout or " + profile.personality + " personality");
     }
     const directory = read_eka2_rom_directory(bytes, header);
     const ekern = directory.files.get("sys/bin/ekern.exe");
@@ -126,12 +137,37 @@ export function inspect_syborg_xip(bytes)
     return { header, directory, images, exception_entries: count };
 }
 
+/** Restore the stock user window at its linked addresses, applying the pinned overlay. */
+export function restore_syborg_user_xip(bytes, core, profile)
+{
+    const start = profile.firmware_user_base - profile.rom_base;
+    bytes.set(core.bytes.subarray(start), start);
+    if(profile !== SYBORG_N8_PROFILE) return;
+    for(const [address, original, replacement] of BELLE_XIP_PATCHES)
+    {
+        const offset = address - profile.rom_base;
+        if(u32(bytes, offset) !== original) invalid("unexpected stock word at 0x" + address.toString(16));
+        put32(bytes, offset, replacement);
+    }
+}
+
 /** Compare romcompose's output with its original firmware and build inventory. */
-export function audit_syborg_xip(bytes, xip, core, composition)
+export function audit_syborg_xip(bytes, xip, core, composition, profile = SYBORG_PROFILE)
 {
     const original = read_eka2_rom_directory(core.bytes, core.header);
     const base = xip.header.rom_base;
-    const start = SYBORG_PROFILE.firmware_user_base - base;
+    let start = profile.firmware_user_base - base;
+    if(profile === SYBORG_N8_PROFILE)
+    {
+        for(const [address, stock, replacement] of BELLE_XIP_PATCHES)
+        {
+            const offset = address - base;
+            if(!equals(bytes.subarray(start, offset), core.bytes.subarray(start, offset)) ||
+                u32(core.bytes, offset) !== stock || u32(bytes, offset) !== replacement)
+                invalid("the firmware's linked user window differs at or before 0x" + address.toString(16));
+            start = offset + 4;
+        }
+    }
     if(!equals(bytes.subarray(start, core.bytes.length), core.bytes.subarray(start)))
     {
         invalid("the firmware's linked user window differs from CORE");
@@ -155,7 +191,7 @@ export function audit_syborg_xip(bytes, xip, core, composition)
         files.add(path);
         if(source === "OURS")
         {
-            if(file.address >= SYBORG_PROFILE.firmware_user_base && file.address < base + core.bytes.length)
+            if(file.address >= profile.firmware_user_base && file.address < base + core.bytes.length)
             {
                 invalid("replacement placed inside firmware user window: " + name);
             }
@@ -163,7 +199,7 @@ export function audit_syborg_xip(bytes, xip, core, composition)
         }
         const prior = original.files.get(path);
         if(!prior || prior.address !== file.address || prior.size !== file.size || prior.attr !== file.attr ||
-            file.address < SYBORG_PROFILE.firmware_user_base || file.address + file.size > base + core.bytes.length)
+            file.address < profile.firmware_user_base || file.address + file.size > base + core.bytes.length)
         {
             invalid("changed original firmware link address or directory entry for " + name);
         }
@@ -185,7 +221,7 @@ export function audit_syborg_xip(bytes, xip, core, composition)
     let linked_thunks = 0;
     for(const image of xip.images.values())
     {
-        if(image.code < SYBORG_PROFILE.firmware_user_base || image.code >= base + core.bytes.length) continue;
+        if(image.code < profile.firmware_user_base || image.code >= base + core.bytes.length) continue;
         const end = image.code - base + image.code_size;
         for(let at = image.code - base; at + 8 <= end; at += 4)
         {

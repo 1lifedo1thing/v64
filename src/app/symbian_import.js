@@ -1,7 +1,8 @@
 import { delete_disk, disk_path, finish_disk, make_room } from "./browser_disks.js";
 import { new_symbian_config } from "./vm_config.js";
 import { query_append } from "./emulator_bridge.js";
-import { SYBORG_DEVICE, SYBORG_MEDIA } from "../symbian/catalog.js";
+import { SYMBIAN_DEVICES, SYBORG_N8_MEDIA } from "../symbian/catalog.js";
+import { SYBORG_PROFILE } from "../symbian/syborg_profile.js";
 
 const IMPORT_LOCK = "v86-symbian-firmware-import";
 const IMPORT_DIR = "symbian-imports";
@@ -40,7 +41,7 @@ function worker_request(message, options)
 
 export function check_syborg_package(file, options = {})
 {
-    return worker_request({ op: "check-syborg", file }, options);
+    return worker_request({ op: "check-syborg", file, profile: options.profile }, options);
 }
 
 async function import_directory(create)
@@ -95,7 +96,7 @@ export async function recover_symbian_imports(store)
         {
             if(handle.kind !== "file" || !VM_ID.test(id)) continue;
             if(!(await store.get(id))?.symbian)
-                await discard_import(media_ids(id, Object.keys(SYBORG_MEDIA)));
+                await discard_import(media_ids(id, Object.keys(SYBORG_N8_MEDIA)));
             await directory.removeEntry(id);
         }
     });
@@ -103,6 +104,8 @@ export async function recover_symbian_imports(store)
 
 export async function import_syborg_package(file, expected, name, notes, options)
 {
+    const device = SYMBIAN_DEVICES.find(item => item.profile.id === (expected.profile ?? SYBORG_PROFILE.id));
+    if(!device) throw new Error("Unknown Symbian firmware profile");
     if(!navigator.storage?.getDirectory || !navigator.locks)
     {
         throw new Error("Importing Symbian firmware needs browser private storage and Web Locks");
@@ -111,7 +114,7 @@ export async function import_syborg_package(file, expected, name, notes, options
         const required = Object.values(expected.media).reduce((sum, disk) => sum + disk.size, 0);
         await make_room(required, options.store);
         options.signal?.throwIfAborted();
-        const config = new_symbian_config(name, notes);
+        const config = new_symbian_config(name, notes, device.profile);
         const ids = media_ids(config.id, Object.keys(expected.media));
         const manifest = expected.manifest;
         const journal = await import_directory(true);
@@ -119,20 +122,20 @@ export async function import_syborg_package(file, expected, name, notes, options
         let stored;
         try
         {
-            await worker_request({ op: "import-syborg", file, expected, ids }, options);
+            await worker_request({ op: "import-syborg", file, expected, ids, profile: device.profile.id }, options);
             const media = {};
             for(const [role, { size, sha256 }] of Object.entries(expected.media))
             {
                 options.signal?.throwIfAborted();
                 const id = ids[role];
-                const disk = await finish_disk(id, name + " · " + SYBORG_MEDIA[role], {
+                const disk = await finish_disk(id, name + " · " + SYBORG_N8_MEDIA[role], {
                     size, sha256, symbian: { owner: config.id, role }, source: manifest,
                 });
-                if(disk.size !== size) throw new Error("Incorrect stored size for " + SYBORG_MEDIA[role]);
+                if(disk.size !== size) throw new Error("Incorrect stored size for " + SYBORG_N8_MEDIA[role]);
                 media[role] = { kind: "browser", path: disk_path(id), size, sha256 };
             }
             options.signal?.throwIfAborted();
-            config.symbian = { device: SYBORG_DEVICE.id, model: SYBORG_DEVICE.model, sw_version: expected.firmware_version,
+            config.symbian = { device: device.id, model: device.model, sw_version: expected.firmware_version,
                 manifest, manifest_sha256: media.manifest.sha256, media, webgpu: true, network: true };
             options.signal?.throwIfAborted();
             stored = await options.store.put(config);

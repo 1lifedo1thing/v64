@@ -86,6 +86,7 @@ pub const FEATURE_CORTEX_A8: u32 = 1 << 3;
 pub const FEATURE_ARM1136: u32 = 1 << 4;
 pub const FEATURE_ARM1136_R2: u32 = 1 << 5;
 pub const FEATURE_CORTEX_A9: u32 = 1 << 6;
+pub const FEATURE_ARM1176: u32 = 1 << 7;
 static mut FEATURES: u32 = 0;
 
 /// The optional features of the machine's profile: FEATURE_PAN (v2),
@@ -100,7 +101,8 @@ pub fn a64_set_features(mask: u32) {
                 | FEATURE_CORTEX_A8
                 | FEATURE_ARM1136
                 | FEATURE_ARM1136_R2
-                | FEATURE_CORTEX_A9)
+                | FEATURE_CORTEX_A9
+                | FEATURE_ARM1176)
     };
     crate::aarch64::tlb::flush(true);
 }
@@ -126,7 +128,16 @@ pub fn arm1136_r2() -> bool {
 }
 
 #[inline(always)]
-pub fn a32_direct_interrupts() -> bool { cortex_a8() || cortex_a9() || arm1136() }
+pub fn arm1176() -> bool {
+    unsafe { *crate::parallel::machine(&raw mut FEATURES) & FEATURE_ARM1176 != 0 }
+}
+
+/// Models with ARMv6's FCSE, short-descriptor controls and VFPv2.
+#[inline(always)]
+pub fn armv6() -> bool { arm1136() || arm1176() }
+
+#[inline(always)]
+pub fn a32_direct_interrupts() -> bool { cortex_a8() || cortex_a9() || armv6() }
 
 /// Whether the profile has FEAT_PAN
 #[inline(always)]

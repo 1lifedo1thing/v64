@@ -187,8 +187,8 @@ CORE_FILES=cjs.js const.js io.js machine_clock.js machine_options.js main.js lib
 	   apple/bcm_wlan.js apple/n90_sdio.js apple/n94_wlan.js apple/cellular_ipv4.js apple/cellular_sim.js apple/n90_baseband.js apple/n90_mux.js apple/n94_usb_host.js \
 	   apple/n94_baseband.js apple/n94_dload.js apple/n94_sahara.js apple/n94_qmi.js usb/usb.js usb/usb_device.js usb/ehci.js \
 	   arm/state_layout.js arm/cpu.js arm/backdoor_a32.js virt/platform.js virt/io.js virt/pl011.js virt/pl031.js virt/inflate.js virt/dtb.js virt/ranchu.js virt/goldfish.js virt/loader.js \
-	   symbian/syborg_board.js symbian/syborg_accelerometer.js symbian/syborg_devices.js symbian/syborg_audio.js symbian/syborg_framebuffer.js symbian/syborg_graphics.js symbian/syborg_input.js symbian/syborg_modem.js symbian/syborg_nvmemory.js \
-	   symbian/syborg_profile.js symbian/syborg_import.js symbian/syborg_packet_data.js symbian/syborg_isc_data.js symbian/syborg_install_channel.js symbian/syborg_install_rom.js symbian/syborg_install_binary.js symbian/syborg_xip.js symbian/firmware_partitions.js symbian/fpsx.js symbian/rom.js \
+	   symbian/syborg_board.js symbian/syborg_accelerometer.js symbian/syborg_devices.js symbian/syborg_audio.js symbian/syborg_belle_audio_clock.js symbian/syborg_framebuffer.js symbian/syborg_graphics.js symbian/syborg_input.js symbian/syborg_modem.js symbian/syborg_nvmemory.js symbian/syborg_screenplay.js symbian/syborg_screenplay_journal.js \
+	   symbian/syborg_profile.js symbian/syborg_import.js symbian/syborg_packet_data.js symbian/syborg_isc_data.js symbian/syborg_file_transfer.js symbian/syborg_install_channel.js symbian/syborg_install_rom.js symbian/syborg_install_binary.js symbian/syborg_install_belle_binary.js symbian/syborg_xip.js symbian/firmware_partitions.js symbian/fpsx.js symbian/rom.js \
 	   android/bytes.js android/gpt.js android/avb.js android/bootimg.js android/bootconfig.js android/devices.js android/boot.js android/bootloader.js android/partition_buffer.js android/cpio.js android/ramdisk_overlay.js \
 	   image/sha256.js image/sparse_blocks.js image/source.js image/overlay.js image/disk_image.js image/qcow2.js image/vhd.js image/vdi.js image/vmdk.js image/vhdx.js image/ova.js image/factory.js image/export.js image/qcow2_export.js
 LIB_FILES=9p.js filesystem.js marshall.js
@@ -591,7 +591,7 @@ PAGES_BUILD=build/v86_app.js build/android-import-worker.js build/ios-import-wor
 	build/v86.wasm build/v86-fallback.wasm build/v86-parallel.wasm \
 	build/v86-arm64.wasm build/v86-arm64-fallback.wasm build/v86-arm64-parallel.wasm $(DEVICE_PLUGINS)
 .PHONY: pages
-pages: bios/symbian-syborg/syborg-5800-components.bin $(PAGES_BUILD) glbridge ios-install-assets ios-graphics-assets ios-graphics-assets-n94
+pages: symbian-assets $(PAGES_BUILD) glbridge ios-install-assets ios-graphics-assets ios-graphics-assets-n94
 	node tools/pages_dist.mjs
 
 update_version:
@@ -987,7 +987,7 @@ node_modules/.bin/esbuild node_modules/.bin/tsc: package.json package-lock.json
 	touch node_modules/.bin/esbuild node_modules/.bin/tsc
 
 .PHONY: app app-check
-app: build/v86_app.js build/android-import-worker.js build/ios-import-worker.js build/ios-install-worker.js build/symbian-import-worker.js build/libv86.mjs build/cpu-worker.js build/vcpu-worker.js build/v86-arm64-parallel.wasm ios-install-assets ios-graphics-assets ios-graphics-assets-n94
+app: symbian-assets build/v86_app.js build/android-import-worker.js build/ios-import-worker.js build/ios-install-worker.js build/symbian-import-worker.js build/libv86.mjs build/cpu-worker.js build/vcpu-worker.js build/v86-arm64-parallel.wasm ios-install-assets ios-graphics-assets ios-graphics-assets-n94
 
 build/v86_app.js: $(APP_FILES) node_modules/.bin/esbuild
 	mkdir -p build
@@ -1028,6 +1028,22 @@ build/symbian-archive.wasm: package-lock.json | node_modules/.bin/esbuild
 build/symbian-archive-LICENSE.txt: package-lock.json | node_modules/.bin/esbuild
 	mkdir -p build
 	cp node_modules/sevenzip-wasm/LICENSE $@
+
+SYBORG_RELEASE_FILES = syborg-5800-components.bin syborg-n8-belle-components.bin syborg-screenplay-runtime.mjs syborg-screenplay-runtime.wasm
+.PHONY: symbian-assets
+symbian-assets: $(addprefix build/,$(SYBORG_RELEASE_FILES)) build/syborg-screenplay.mjs
+
+$(addprefix build/,$(SYBORG_RELEASE_FILES)): build/%: bios/symbian-syborg/%
+	@mkdir -p build
+	cp $< $@
+
+build/syborg-screenplay.mjs: tools/symbian/screenplay/screenplay.mjs
+	@mkdir -p build
+	cp $< $@
+
+.PHONY: symbian-screenplay
+symbian-screenplay:
+	bash tools/symbian/screenplay/build.sh "$(SYBORG_QEMBIAN)"
 
 # Locally built v86 graphics adapter, using exports from the owner's 10B329 cache.
 .PHONY: ios-guest ios-guest-n94
@@ -1250,7 +1266,7 @@ display-browser-tests: build/cpu-worker.js build/libv86.mjs build/libv86.js buil
 	node tests/glbridge/gl_multipass_browser_runner.js vx_transfer_browser_test.html
 
 # A browser/library rebuild must ship the matching wire-protocol implementation.
-build/libv86.js build/libv86.mjs build/libv86-debug.js build/libv86-debug.mjs: $(wildcard src/symbian/*.js) | build/cpu-worker.js
+build/libv86.js build/libv86.mjs build/libv86-debug.js build/libv86-debug.mjs: $(wildcard src/symbian/*.js) | build/cpu-worker.js symbian-assets
 build/cpu-worker.js: $(wildcard src/symbian/*.js) $(IOS_CORE_FILES)
 
 # Keep the terminal available even when building the page bundle directly.

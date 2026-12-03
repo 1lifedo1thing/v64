@@ -1,0 +1,505 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Syborg ScreenPlay composition</title>
+<pre id="result">Starting</pre>
+<pre id="log"></pre>
+<script type="module">
+import createScreenPlay from "/build/syborg-screenplay.mjs";
+
+const result = document.querySelector("#result");
+function equal(actual, expected, label)
+{
+    if(JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error(label + ": " + JSON.stringify(actual) + " expected " + JSON.stringify(expected));
+}
+
+try
+{
+    let canvas, frame, frames = 0, losses = 0, writable_end = 0x100000;
+    const Canvas = globalThis.OffscreenCanvas;
+    Object.defineProperty(navigator, "gpu", { configurable: true, value: undefined });
+    globalThis.OffscreenCanvas = class extends Canvas {
+        constructor(width, height) { super(width, height); canvas = this; }
+    };
+    const bytes = new Uint8Array(0x101000);
+    const words = new Uint32Array(bytes.buffer);
+    const read = (address, output) => {
+        if(address + output.length > bytes.length) return false;
+        output.set(bytes.subarray(address, address + output.length));
+        return true;
+    };
+    const write = (address, input) => {
+        if(address + input.length > writable_end) return false;
+        bytes.set(input, address);
+        return true;
+    };
+    const launch = () => createScreenPlay({ read, write, frame: (width, height, pixels) => {
+        frame = { width, height, pixels: Array.from(pixels) };
+        frames++;
+    }, lost: () => losses++ });
+    let backend = await launch();
+    const ttbr0 = 0x14000n;
+    const peek = (index, user = false) => backend.read(index * 4, user, ttbr0);
+    const poke = (index, value, user = false) => backend.write(index * 4, value, user, ttbr0);
+    equal(peek(0, true), 0xc51d0011, "SYGL ID");
+    equal(peek(1, true), 1, "WebGL2 capabilities");
+    poke(9, 2);
+    poke(10, 41);
+    equal(peek(10), 1, "bind compositor's TTBR0");
+    poke(10, 12, true);
+    equal(peek(10), 1, "user cannot replace a binding");
+
+    words.set([0xffff0000, 0xffff0000, 0xffff0000, 0xff00ff00, 0xff00ff00, 0xff00ff00], 0x1000 / 4);
+    words.set([0x80000080, 0x80000080], 0x1100 / 4);
+    const base = [11, 0, 0, 0,  0, 0, 3, 2,  0, 0, 3, 2,  255, 0, 0x1000, 12, 3, 2, 1];
+    const overlay = [12, 0, 0, 0,  2, 0, 4, 1,  0, 0, 2, 1,  255, 2, 0x1100, 8, 2, 1, 1];
+    function kick(command, replies = 0)
+    {
+        words.set(command, 0x2000 / 4);
+        words.set([0x2000, command.length * 4, 0x4000, replies * 4, 0xffffffff], 0x3000 / 4);
+        poke(7, 0x3000, true);
+        equal(words[0x3010 / 4], 0, "virtual kick completed (opcode " + command[0] + ", argument " + command[2] + ")");
+        return Array.from(words.subarray(0x4000 / 4, 0x4000 / 4 + replies));
+    }
+    function compose(layers, width = 3, height = 2, rotation = 0)
+    {
+        kick([14, 7 + layers.length * 19, 0, width, height, width * 4, layers.length | rotation << 24, ...layers.flat()]);
+    }
+    compose([base, overlay]);
+    equal(frame, { width: 3, height: 2, pixels: [
+        255, 0, 0, 255, 255, 0, 0, 255, 127, 0, 128, 255,
+        0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+    ] }, "premultiplied overlay, clipping and top-down rows");
+    compose([base]);
+    equal(frame.pixels.slice(0, 12), [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255], "removed overlay reveals underlying pixels");
+    equal(frames, 2, "one frame per composition");
+    compose([base], 2, 3, 1);
+    equal(frame, { width: 2, height: 3, pixels: [0, 255, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255,
+        255, 0, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255] }, "quarter-turn composition");
+
+    const other = 0x18000n;
+    backend.write(7 * 4, 0x3000, true, other);
+    equal(backend.read(7 * 4, true, other), 0xffffffff, "unbound TTBR0 cannot kick");
+    backend.write(10 * 4, 42, false, other);
+    backend.write(7 * 4, 0x3000, true, other);
+    equal(words[0x3010 / 4], 1, "a bound app without compositor rights cannot compose");
+    equal(frames, 3, "unauthorized submissions leave existing pixels intact");
+    words.set([0xFFFFFFFC, 8], 0x3008 / 4);
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 1, "an output window may not wrap through zero");
+    equal(frames, 3, "invalid buffer descriptors leave existing pixels intact");
+
+    // EGL initializes the Khronos RI, which owns the OpenVG context, draw
+    // target and its window. A swap publishes a texture for later composition.
+    const egl = (fn, args, replies = 1) => kick([31, 4 + args.length, fn, 17, ...args], replies);
+    const vg = (fn, args) => kick([30, 4 + args.length, fn, 17, ...args], 1);
+    const sid = [31, 0, 0, 0];
+    words.set(sid, 0x5000 / 4);
+    equal(egl(2, [1, 0x5010, 0x5014]), [1], "EGL initialize");
+    equal(Array.from(words.subarray(0x5010 / 4, 0x5018 / 4)), [1, 4], "EGL version via guest pointers");
+    equal(egl(13, [0x30A1]), [1], "bind OpenVG");
+    const [ctx] = egl(21, [1, 1, 0, 0]);
+    const [surface] = egl(8, [1, 1, ...sid, 3, 2, 0]);
+    equal(egl(23, [1, surface, surface, ctx]), [1], "make the OpenVG window current");
+    new Float32Array(bytes.buffer).set([0, 0, 1, 1], 0x5100 / 4);
+    vg(5, [0x1121, 4, 0x5100]);
+    vg(35, [0, 0, 3, 2]);
+
+    const [endpoint] = egl(41, [1, 0x30D5, 0x30D3, 0x5000, 0, 3, 2, 12, 0, 1, 0, 0, 0]);
+    if(!endpoint) throw new Error("EGL did not allocate the endpoint");
+    equal(egl(50, [1, endpoint]), [1], "arm the endpoint notification");
+    equal(egl(52, [], 2)[0], 0, "no completion before swap");
+    equal(egl(30, [1, surface]), [3], "OpenVG window swap published its surface");
+    equal(egl(52, [], 2), [1, endpoint], "one surface completion for the armed endpoint");
+    equal(egl(52, [], 2)[0], 0, "endpoint completion was consumed");
+    const crossing = 0xFFFFC;
+    words.set([31, 4, 52, 17], 0x2000 / 4);
+    words.set([0x2000, 16, crossing, 8, 0xffffffff], 0x3000 / 4);
+    words.set([0x55555555, 0x66666666], crossing / 4);
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 1, "a result crossing a read-only page fails");
+    equal(Array.from(words.subarray(crossing / 4, crossing / 4 + 2)), [0x55555555, 0x66666666],
+        "failed write leaves the first page untouched");
+    writable_end = bytes.length;
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 0, "the whole result can be written when both pages are writable");
+    equal(frames, 3, "window swap stays on the device until composition");
+    const window_layer = [...sid, 0, 0, 3, 2, 0, 0, 3, 2, 255, 0, 0, 0, 3, 2, 0];
+    compose([window_layer]);
+    equal(frame.pixels, [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+        0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255], "OpenVG window scan-out pixels");
+
+    // EGL contexts have separate errors and color state even though the two
+    // GLES dispatchers and the compositor use one physical WebGL2 context.
+    equal(egl(23, [1, 0, 0, 0]), [1], "release OpenVG context");
+    equal(egl(13, [0x30A0]), [1], "bind OpenGL ES");
+    words.set([0x3098, 1, 0x3038], 0x5200 / 4);
+    words.set([0x3098, 2, 0x3038], 0x5210 / 4);
+    const [fixed] = egl(21, [1, 1, 0, 0x5200]);
+    const [programmable] = egl(21, [1, 1, 0, 0x5210]);
+    const [gl_surface] = egl(8, [1, 1, 32, 0, 0, 0, 8, 8, 0]);
+    const gl1 = (fn, args = [], replies = 0) => kick([24, 4 + args.length, 17, fn, ...args], replies);
+    const gl2 = (fn, args = [], replies = 0) => kick([20, 4 + args.length, 17, fn, ...args], replies);
+    const current = (context, label) => equal(egl(23, [1, gl_surface, gl_surface, context]), [1], label);
+    const pixel = () => Array.from(bytes.subarray(0x5300, 0x5304));
+    const sample = [0, 0, 1, 1, 0x1908, 0x1401, 0x5300];
+    current(fixed, "make GLES 1.1 current");
+    equal(gl1(80, [], 1), [0], "clean GLES 1.1 error");
+    const [extensions] = gl1(91, [0x1F03], 16);
+    equal(new TextDecoder().decode(bytes.subarray(0x4004, 0x4004 + extensions)), "GL_OES_matrix_palette",
+        "GLES 1.1 reports the implemented palette extension");
+    gl1(128, [0x1701]);
+    new Float32Array(bytes.buffer).set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 0x5400 / 4);
+    gl1(118, [0x5400]);
+    gl1(128, [0x1700]);
+    gl1(58, [0x8074]);
+    gl1(58, [0x8078]);
+    gl1(57, [0x0DE1]);
+    equal(gl1(103, [0x0DE1], 1), [1], "GLES 1.1 reports the active texture enable");
+    equal(gl1(103, [0x0BC0], 1), [0], "GLES 1.1 alpha test starts disabled");
+    gl1(57, [0x0BC0]);
+    equal(gl1(103, [0x0BC0], 1), [1], "GLES 1.1 reports the enabled alpha test");
+    gl1(43, [0x0BC0]);
+    gl1(75, [0x0BC0, 0x5900]);
+    equal(bytes[0x5900], 0, "GLES 1.1 Boolean query agrees after disabling alpha test");
+    equal(gl1(80, [], 1), [0], "GLES 1.1 vertex and matrix setup");
+    gl1(73, [1, 0x5500]);
+    gl1(7, [0x0DE1, words[0x5500 / 4]]);
+    gl1(180, [0x0DE1, 0x2801, 0x2600]);
+    gl1(180, [0x0DE1, 0x2800, 0x2600]);
+    bytes.set([230, 40, 20, 255, 10, 210, 30, 255, 20, 60, 240, 255, 230, 210, 20, 255], 0x5600);
+    gl1(177, [0x0DE1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, 0x5600]);
+    equal(gl1(80, [], 1), [0], "GLES 1.1 texture setup");
+    gl1(189, [0, 0, 8, 8]);
+    gl1(57, [0x0B71]);
+    gl1(39, [0x0201]);
+    const float = new Float32Array(bytes.buffer);
+    float.set([0, 0, 0, 0, -1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1], 0x5700 / 4);
+    gl1(188, [2, 0x1406, 16, 0x5700]);
+    gl1(164, [2, 0x1406, 16, 0x5708]);
+    gl1(15, [0x4100]);
+    gl1(45, [5, 1, 4]);
+    gl1(151, sample);
+    equal(pixel(), [230, 40, 20, 255], "GLES 1.1 interleaved client arrays with nonzero first");
+    bytes.set([1, 2, 3, 4], 0x5800);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0x5800]);
+    gl1(151, sample);
+    equal(pixel(), [230, 40, 20, 255], "GLES 1.1 client index array");
+    gl1(4, [0x8893, 1]);
+    gl1(12, [0x8893, 4, 0x5800, 0x88E4]);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    gl1(151, sample);
+    equal(pixel(), [230, 40, 20, 255], "GLES 1.1 bound index buffer with client vertex arrays");
+    gl1(4, [0x8893, 0]);
+    equal(gl1(80, [], 1), [0], "GLES 1.1 client array and buffer draws succeeded");
+    gl1(17, [16384, 32768, 49152, 65536]);
+    gl1(19, [65536]);
+    gl1(42, [16384, 49152]);
+    gl1(82, [0x0B70, 0x5900]);
+    equal(Array.from(float.subarray(0x5900 / 4, 0x5908 / 4)), [0.25, 0.75], "GLES 1.1 fixed depth range");
+    gl1(15, [0x4100]);
+    gl1(151, sample);
+    equal(pixel(), [64, 128, 191, 255], "GLES 1.1 fixed-point clear color");
+    gl1(42, [0, 65536]);
+    const fixed_rows = [
+        0, 0, 0, 0, 32768, 65536, 65536, 65536, 99,
+        -65536, -65536, 0, 0, 32768, 65536, 65536, 65536, 99,
+        65536, -65536, 65536, 0, 32768, 65536, 65536, 65536, 99,
+        -65536, 65536, 0, 65536, 32768, 65536, 65536, 65536, 99,
+        65536, 65536, 65536, 65536, 32768, 65536, 65536, 65536, 99,
+    ];
+    new Int32Array(bytes.buffer).set(fixed_rows, 0x5A00 / 4);
+    const fixed_pointers = address => {
+        gl1(188, [2, 0x140C, 36, address]);
+        gl1(164, [2, 0x140C, 36, address + 8]);
+        gl1(28, [4, 0x140C, 36, address + 16]);
+    };
+    fixed_pointers(0x5A00);
+    gl1(58, [0x8076]);
+    gl1(45, [5, 1, 4]);
+    gl1(151, sample);
+    equal(pixel(), [115, 40, 20, 255], "GLES 1.1 interleaved fixed vertex, texture and color arrays");
+    gl1(4, [0x8892, 2]);
+    gl1(12, [0x8892, fixed_rows.length * 4, 0x5A00, 0x88E4]);
+    fixed_pointers(0);
+    gl1(4, [0x8893, 1]);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    gl1(151, sample);
+    equal(pixel(), [115, 40, 20, 255], "GLES 1.1 strided fixed VBO and bound index buffer");
+    equal(gl1(80, [], 1), [0], "GLES 1.1 fixed-point operations succeeded");
+    gl1(44, [0x8076]);
+    gl1(4, [0x8892, 0]);
+    gl1(4, [0x8893, 0]);
+    gl1(16, [0x3F800000, 0, 0, 0x3F800000]);
+    gl1(15, [0x4100]);
+    gl1(151, sample);
+    equal(pixel(), [255, 0, 0, 255], "GLES 1.1 window framebuffer readback");
+    gl1(57, [0xFFFF]); // The next GLES context must not inherit this error.
+    current(programmable, "make GLES 2.0 current");
+    equal(gl2(68, [], 1), [0], "GLES 2.0 error is independent");
+    gl2(17, [0, 0x3F800000, 0, 0x3F800000]);
+    gl2(16, [0x4100]);
+    gl2(101, sample);
+    equal(pixel(), [0, 255, 0, 255], "GLES 2.0 window framebuffer readback");
+    const encoder = new TextEncoder();
+    const cstring = (address, value) => bytes.set(encoder.encode(value + "\0"), address);
+    const shader = (type, source) => {
+        const [name] = gl2(30, [type], 1);
+        cstring(0x6000, source);
+        words[0x5F00 / 4] = 0x6000;
+        gl2(107, [name, 1, 0x5F00, 0]);
+        gl2(21, [name]);
+        gl2(78, [name, 0x8B81, 0x5F04]);
+        equal(words[0x5F04 / 4], 1, "GLES 2.0 compiled shader");
+        return name;
+    };
+    const vertex = shader(0x8B31, "attribute vec2 position;attribute vec4 color;varying lowp vec4 tint;" +
+        "void main(){gl_Position=vec4(position,0.0,1.0);tint=color;}");
+    const fragment = shader(0x8B30, "varying lowp vec4 tint;void main(){gl_FragColor=tint;}");
+    const [program] = gl2(29, [], 1);
+    gl2(2, [program, vertex]);
+    gl2(2, [program, fragment]);
+    cstring(0x6100, "position");
+    cstring(0x6120, "color");
+    gl2(3, [program, 0, 0x6100]);
+    gl2(3, [program, 1, 0x6120]);
+    gl2(97, [program]);
+    gl2(73, [program, 0x8B82, 0x5F04]);
+    equal(words[0x5F04 / 4], 1, "GLES 2.0 linked program");
+    gl2(142, [program]);
+    gl2(49, [0]);
+    gl2(152, [0, 2, 0x1406, 0, 16, 0x5700]);
+    gl2(150, [1, 0, 0x3F800000, 0, 0x3F800000]); // disabled color array uses a constant green
+    gl2(17, [0, 0, 0, 0x3F800000]);
+    const [shared_programmable] = egl(21, [1, 1, programmable, 0x5210]);
+    current(shared_programmable, "make shared GLES 2.0 context current");
+    gl2(142, [program]);
+    current(programmable, "return to the program's original context");
+    gl2(34, [program]); // retain the GL program while either logical context uses it
+    gl2(73, [program, 0x8B80, 0x5F04]);
+    equal(words[0x5F04 / 4], 1, "GLES 2.0 reports a deferred program deletion");
+    current(fixed, "restore GLES 1.1 current context");
+    equal(gl1(80, [], 1), [0x0500], "GLES 1.1 retains its pending error");
+    gl1(15, [0x4100]);
+    gl1(151, sample);
+    equal(pixel(), [255, 0, 0, 255], "GLES 1.1 clear color survives EGL context switches");
+    gl1(24, [0x3F800000, 0, 0, 0x3F800000]);
+    gl1(45, [5, 1, 4]); // the fixed shader uses a red constant in the same host attribute slot
+    current(programmable, "restore GLES 2.0 current context");
+    gl2(16, [0x4100]);
+    gl2(44, [5, 1, 4]);
+    gl2(101, sample);
+    equal(pixel(), [0, 255, 0, 255], "GLES 2.0 restores its pending-deletion program and constant color");
+    equal(gl2(68, [], 1), [0], "GLES 2.0 draw after context switch succeeded");
+    equal(egl(23, [1, 0, 0, 0]), [1], "release the original GLES 2.0 context");
+    equal(egl(22, [1, programmable]), [1], "destroy the original GLES 2.0 context");
+    current(shared_programmable, "restore the remaining shared context");
+    equal(gl2(92, [program], 1), [1], "the remaining shared binding keeps the program alive");
+    gl2(142, [0]);
+    equal(gl2(92, [program], 1), [0], "unbinding the last reference deletes the program");
+
+    current(fixed, "test fixed-function lighting and fog");
+    const glf = value => new Uint32Array(Float32Array.of(value).buffer)[0];
+    const vector = (fn, args, values) => {
+        float.set(values, 0x6300 / 4);
+        gl1(fn, [...args, 0x6300]);
+    };
+    const read_pixel = (x = 4, y = 4) => {
+        gl1(151, [x, y, ...sample.slice(2)]);
+        return pixel();
+    };
+    const near_pixel = (actual, expected, label) => {
+        if(actual.some((component, i) => Math.abs(component - expected[i]) > 1))
+            throw new Error(label + ": " + actual + " expected " + expected);
+    };
+    const draw = () => { gl1(15, [0x4100]); gl1(45, [5, 0, 4]); };
+    gl1(43, [0x0DE1]); // texture
+    gl1(43, [0x0B71]); // depth
+    gl1(128, [0x1700]);
+    gl1(117);
+    gl1(4, [0x8892, 0]);
+    gl1(4, [0x8893, 0]);
+    float.set([-1, -1, 1, -1, -1, 1, 1, 1], 0x6200 / 4);
+    gl1(188, [2, 0x1406, 0, 0x6200]);
+    gl1(44, [0x8078]);
+    gl1(16, [0, 0, 0, glf(1)]);
+    gl1(57, [0x0B50]); // GL_LIGHTING
+    gl1(57, [0x4000]); // GL_LIGHT0
+    equal(gl1(103, [0x4000], 1), [1], "per-light enable is queryable");
+    vector(108, [0x0B53], [0, 0, 0, 1]); // no global ambient
+    vector(124, [0x0408, 0x1201], [.5, .25, .75, .5]); // diffuse material
+    gl1(185, [glf(2), glf(3), glf(4)]);
+    vector(112, [0x4000, 0x1203], [0, 0, 1, 1]);
+    gl1(85, [0x4000, 0x1203, 0x6310]);
+    equal(Array.from(float.subarray(0x6310 / 4, 0x6320 / 4)), [2, 3, 5, 1], "light position is stored in eye coordinates");
+    gl1(117);
+    vector(112, [0x4000, 0x1203], [0, 0, 1, 0]); // directional
+    gl1(134, [0, 0, 65536]); // fixed-point current normal
+    draw();
+    near_pixel(read_pixel(), [128, 64, 191, 128], "directional light and diffuse material");
+    bytes.set([0, 0, 127, 0, 0, 127, 0, 0, 127, 0, 0, 127], 0x6340);
+    gl1(135, [0x1400, 0, 0x6340]); // normalized signed-byte normal array
+    gl1(58, [0x8075]);
+    draw();
+    near_pixel(read_pixel(), [128, 64, 191, 128], "lighting reads and normalizes signed-byte client normals");
+    gl1(44, [0x8075]);
+    gl1(134, [0, 0, -65536]);
+    gl1(84, [0x0B02, 0x6310]); // GL_CURRENT_NORMAL queried as signed normalized integers
+    equal(Array.from(words.subarray(0x6310 / 4, 0x631C / 4)), [0, 0, 0x80000000], "signed normal query");
+    gl1(67, [0x0900]); // treat the strip as back-facing
+    gl1(109, [0x0B52, 65536]); // GL_LIGHT_MODEL_TWO_SIDE
+    draw();
+    near_pixel(read_pixel(), [128, 64, 191, 128], "two-sided lighting reverses back-face normals");
+    gl1(67, [0x0901]);
+    gl1(134, [0, 0, 65536]);
+    vector(112, [0x4000, 0x1203], [0, 0, 1, 1]);
+    gl1(113, [0x4000, 0x1207, 131072]); // GL_LIGHT0, GL_CONSTANT_ATTENUATION, 2
+    draw();
+    near_pixel(read_pixel(), [37, 18, 55, 128], "positional light accounts for distance and the vertex normal");
+    gl1(111, [0x4000, 0x1206, glf(45)]);
+    draw();
+    near_pixel(read_pixel(), [0, 0, 0, 128], "spotlight cutoff rejects vertices outside the cone");
+    gl1(111, [0x4000, 0x1206, glf(75)]);
+    gl1(111, [0x4000, 0x1205, glf(2)]);
+    draw();
+    near_pixel(read_pixel(), [12, 6, 18, 128], "spot exponent attenuates the light inside the cone");
+    vector(112, [0x4000, 0x1203], [0, 0, 1, 0]);
+    gl1(111, [0x4000, 0x1206, glf(180)]);
+    gl1(57, [0x0B57]); // GL_COLOR_MATERIAL
+    gl1(24, [glf(.25), glf(.75), glf(.5), glf(.75)]);
+    draw();
+    near_pixel(read_pixel(), [64, 191, 128, 191], "color material tracks ambient and diffuse");
+    gl1(43, [0x0B57]);
+    gl1(43, [0x0B50]);
+
+    gl1(24, [glf(1), 0, 0, glf(.5)]);
+    gl1(185, [0, 0, glf(-.5)]);
+    gl1(57, [0x0B60]); // GL_FOG
+    new Int32Array(bytes.buffer).set([0, 0, 65536, 32768], 0x6300 / 4);
+    gl1(64, [0x0B66, 0x6300]); // blue fog, its alpha should have no effect
+    gl1(84, [0x0B66, 0x6310]);
+    equal(Array.from(words.subarray(0x6310 / 4, 0x6320 / 4)), [0, 0, 0x7FFFFFFF, 0x3FFFFFFF], "signed fog color query");
+    for(const [mode, expected] of [[0x2601, [120, 0, 135, 128]], [0x0800, [150, 0, 105, 128]],
+        [0x0801, [193, 0, 62, 128]]]) {
+        gl1(63, [0x0B65, mode]); // symbolic FOG_MODE is passed unscaled in the fixed API
+        draw();
+        near_pixel(read_pixel(), expected, "fog equation " + mode.toString(16));
+    }
+    gl1(43, [0x0B60]);
+
+    gl1(117);
+    gl1(186, [-32768, 0, 0]);
+    gl1(34, [0]);
+    gl1(120); // palette 0 from the modelview matrix
+    gl1(128, [0x8840]);
+    gl1(34, [31]);
+    gl1(117);
+    gl1(185, [glf(.5), 0, 0]); // palette 31, directly edited
+    gl1(84, [0x8842, 0x6310]);
+    equal(words[0x6310 / 4], 32, "palette capacity");
+    gl1(84, [0x86A4, 0x6310]);
+    equal(words[0x6310 / 4], 3, "palette vertex unit capacity");
+    gl1(34, [32]);
+    equal(gl1(80, [], 1), [0x0501], "out-of-range palette index is rejected");
+    gl1(128, [0x1700]);
+    gl1(117);
+    gl1(185, [glf(8), 0, 0]); // must be bypassed by the palette
+    float.set([-.25, -.25, .25, -.25, -.25, .25, .25, .25], 0x6200 / 4);
+    bytes.set([0, 31, 0, 31, 0, 31, 0, 31], 0x6360);
+    new Int32Array(bytes.buffer).set([16384, 49152, 16384, 49152, 16384, 49152, 16384, 49152], 0x6380 / 4);
+    gl1(24, [0, glf(1), 0, glf(1)]);
+    gl1(57, [0x8840]);
+    gl1(58, [0x8844]);
+    gl1(127, [2, 0x1401, 0, 0x6360]);
+    gl1(190, [2, 0x140C, 0, 0x6380]);
+    draw();
+    equal(read_pixel(), [0, 0, 0, 255], "enabled palette needs both client arrays");
+    gl1(58, [0x86AD]);
+    draw();
+    equal(read_pixel(), [0, 255, 0, 255], "client palette blends two transforms with fixed weights");
+    equal(read_pixel(6, 4), [0, 0, 0, 255], "picking either palette matrix alone would put the quad in the wrong place");
+    const palette_stride = 272;
+    const palette_vbo_data = new DataView(bytes.buffer, 0x6400);
+    for(let i = 0; i < 4; ++i) {
+        const offset = i * palette_stride;
+        bytes.set([0, 31], 0x6400 + offset);
+        palette_vbo_data.setInt32(offset + 8, 16384, true);
+        palette_vbo_data.setInt32(offset + 12, 49152, true);
+    }
+    gl1(4, [0x8892, 3]);
+    gl1(12, [0x8892, palette_stride * 4, 0x6400, 0x88E4]);
+    gl1(127, [2, 0x1401, palette_stride, 0]);
+    gl1(190, [2, 0x140C, palette_stride, 8]);
+    gl1(84, [0x889E, 0x6310]);
+    equal(words[0x6310 / 4], 3, "palette array reports its guest VBO name");
+    gl1(89, [0x86AC, 0x6310]);
+    equal(words[0x6310 / 4], 8, "palette pointer query preserves its VBO offset");
+    bytes.set([0, 1, 2, 3], 0x63C0);
+    gl1(4, [0x8893, 4]);
+    gl1(12, [0x8893, 4, 0x63C0, 0x88E4]);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    equal(read_pixel(), [0, 255, 0, 255], "palette and fixed weights from a VBO with indexed drawing");
+    gl1(57, [0x0B50]); // GL_LIGHTING
+    gl1(57, [0x0B57]); // GL_COLOR_MATERIAL
+    gl1(109, [0x0B52, 0]); // one-sided lighting
+    gl1(17, [65536, 0, 65536, 65536]);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    equal(read_pixel(), [0, 255, 0, 255], "lighting uses the weighted palette normal");
+    gl1(128, [0x8840]);
+    gl1(34, [31]);
+    gl1(158, [65536, 65536, -65536]); // change the normal direction while preserving this quad's position
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    equal(read_pixel(), [0, 0, 0, 255], "inverse transpose of the weighted palette reverses the normal");
+    equal(read_pixel(6, 4), [255, 0, 255, 255], "palette normal test still draws only within the quad");
+    equal(gl1(80, [], 1), [0], "fixed-function lighting, fog and palette report no GL error");
+
+    backend.reset();
+    words[0x3010 / 4] = 0x12345678;
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 0x12345678, "reset revokes old address-space bindings");
+    poke(9, 2);
+    poke(10, 41);
+    compose([base]);
+    equal(frames, 5, "the next guest boot can present again after reset");
+    const extension = canvas.getContext("webgl2").getExtension("WEBGL_lose_context");
+    if(!extension) throw new Error("The browser lacks the WEBGL_lose_context test extension");
+    extension.loseContext();
+    for(let i = 0; i < 100 && !losses; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    equal(losses, 1, "one device-loss notification");
+    equal(backend.available(), false, "device stays unavailable after loss");
+    equal(peek(1, true), 0, "lost device capabilities");
+    backend.destroy();
+    backend = await launch();
+    equal(backend.available(), true, "a fresh renderer starts after context loss");
+    words[0x3010 / 4] = 0x7ABCDEF0;
+    poke(7, 0x3000, true);
+    equal(words[0x3010 / 4], 0x7ABCDEF0, "a reopened device discards old bindings");
+    poke(9, 2);
+    poke(10, 41);
+    compose([base]);
+    equal(frames, 6, "a reopened device composes a new frame");
+    backend.destroy();
+    globalThis.OffscreenCanvas = class extends Canvas { getContext() { return null; } };
+    try
+    {
+        const unsupported = await createScreenPlay({ read, write, frame: () => {} });
+        unsupported.destroy();
+        throw new Error("The startup capability check accepted an unavailable context");
+    }
+    catch(error)
+    {
+        if(!/requires WebGL2/.test(error.message)) throw error;
+    }
+    result.textContent = "PASS EGL/OpenVG, GLES lighting/fog/palette, context isolation, GCE, authority and WebGL2 loss";
+}
+catch(error)
+{
+    result.textContent = "FAIL " + error.stack;
+}
+</script>

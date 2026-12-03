@@ -150,11 +150,16 @@ function read_eka2_rom(packed, flat)
     const pageable_size = u32(packed, 0x14C);
     const page_index = u32(packed, 0x150);
     const unpaged_stored = u32(packed, 0x164);
+    const unpaged_expanded = u32(packed, 0x168);
+    // Belle stock images give the total stored/expanded extents here even
+    // with compression confined to the page table. Earlier images have zero.
+    const belle_page_table = !flat && unpaged_stored !== 0 && page_index !== 0 &&
+        unpaged_stored === stored_size && unpaged_expanded === image_size;
     // romcompose leaves the original flat kernel's unpaged extent in these fields.
     if(header_size !== 512 || compression !== 0 || (flat ?
         page_index || rom_size !== packed.length || stored_size !== rom_size ||
-            unpaged_stored !== u32(packed, 0x168) || unpaged_stored > stored_size :
-        unpaged_stored !== 0))
+            unpaged_stored !== unpaged_expanded || unpaged_stored > stored_size :
+        unpaged_stored !== 0 && !belle_page_table))
     {
         invalid("unsupported ROM header or compression of the unpaged image");
     }
@@ -199,8 +204,19 @@ function read_eka2_rom(packed, flat)
     }
     const bytes = new Uint8Array(image_size);
     bytes.set(packed.subarray(0, unpaged_end));
+    const first_page = pageable_start / PAGE_SIZE;
+    if(belle_page_table)
+    {
+        for(let i = 0; i < first_page; i++)
+        {
+            const entry = page_index + i * PAGE_ENTRY_SIZE;
+            if(u32(packed, entry) !== i * PAGE_SIZE || u16(packed, entry + 4) !== PAGE_SIZE ||
+                packed[entry + 6] !== 1 || packed[entry + 7] !== 0)
+                invalid(`invalid unpaged ROM record for page ${i}`);
+        }
+    }
     let previous_end = unpaged_end;
-    for(let i = pageable_start / PAGE_SIZE; i < page_count; i++)
+    for(let i = first_page; i < page_count; i++)
     {
         const entry = page_index + i * PAGE_ENTRY_SIZE;
         const offset = u32(packed, entry);

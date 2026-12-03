@@ -65,12 +65,13 @@ jobs:
           node tests/app/machine_rules.mjs
           node --test tests/ios/graphics-assets.mjs
           node --test tests/ios/pages-assets.mjs
+          node --test tests/symbian/pages-assets.mjs
 
       - name: Build the site
         run: |
           make pages
           node tools/ios/check-pages.mjs build/pages
-          cmp bios/symbian-syborg/syborg-5800-components.bin build/pages/build/syborg-5800-components.bin
+          node tools/symbian/check-pages.mjs build/pages
 
       # (a pull request from a fork has no secrets: built, not deployed)
       - name: Deploy to Cloudflare Pages
@@ -83,11 +84,22 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy build/pages --project-name=v64 --branch=${{ github.head_ref || github.ref_name }} --commit-hash=${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Verify deployed iPhone import assets
+      - name: Verify deployed firmware import assets
         if: steps.deploy.outcome == 'success'
         env:
           DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
-        run: node tools/ios/check-pages.mjs "$DEPLOYMENT_URL"
+        run: |
+          node tools/symbian/check-pages.mjs "$DEPLOYMENT_URL"
+          node tools/ios/check-pages.mjs "$DEPLOYMENT_URL"
+
+      - name: Verify Nokia import assets on the production domain
+        if: steps.deploy.outcome == 'success' && github.ref == 'refs/heads/master'
+        run: |
+          for attempt in 1 2 3; do
+            if node tools/symbian/check-pages.mjs https://v64-2ys.pages.dev; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
+          done
+          exit 1
 
       - name: Without the Cloudflare secrets
         if: env.HAS_CLOUDFLARE_TOKEN != 'true'

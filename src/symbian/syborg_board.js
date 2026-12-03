@@ -5,6 +5,7 @@ import { DisplayHub } from "../display.js";
 import { sha256_hex } from "../image/sha256.js";
 import { syborg_accelerometer, syborg_orientation } from "./syborg_accelerometer.js";
 import { syborg_audio } from "./syborg_audio.js";
+import { enable_syborg_belle_audio_clock } from "./syborg_belle_audio_clock.js";
 import { syborg_irq_controller, syborg_rtc, syborg_timer, syborg_uart } from "./syborg_devices.js";
 import { syborg_framebuffer } from "./syborg_framebuffer.js";
 import { syborg_graphics } from "./syborg_graphics.js";
@@ -15,24 +16,22 @@ import { syborg_install_channel } from "./syborg_install_channel.js";
 import { syborg_install_rom } from "./syborg_install_rom.js";
 import { syborg_modem } from "./syborg_modem.js";
 import { blank_syborg_card, syborg_nvmemory } from "./syborg_nvmemory.js";
-import { SYBORG_DIAGNOSTIC, SYBORG_PROFILE, SYBORG_MIB } from "./syborg_profile.js";
+import { find_syborg_cpu_profile, SYBORG_DIAGNOSTIC, SYBORG_N8_PROFILE, SYBORG_PROFILE, SYBORG_MIB } from "./syborg_profile.js";
 
 export const SYBORG_LAYOUT_VERSION = 2;
-const PLATFORM_ADDRESS = SYBORG_PROFILE.devicetree_address - 0x1000;
 const DTB_OFFSET = 0x1000, CONFIG_OFFSET = 0x400, DEVICE_ID_OFFSET = 0x800;
-const BOOT_DTB_ADDRESS = SYBORG_PROFILE.ram_size / 2;
 const STUB = Uint8Array.from([
     0x00, 0x00, 0xA0, 0xE3, // mov r0, #0
     0x04, 0x10, 0x9F, 0xE5, // ldr r1, [pc, #4]
     0x04, 0x20, 0x9F, 0xE5, // ldr r2, [pc, #4]
     0x04, 0xF0, 0x9F, 0xE5, // ldr pc, [pc, #4]
     0x00, 0x00, 0x00, 0x00, // Board ID
-    0x00, 0x00, 0x60, 0x05, // r2, reference boot information address
-    0x00, 0x00, 0x01, 0x00, // XIP physical entry
+    0x00, 0x00, 0x00, 0x00, // r2, boot information address
+    0x00, 0x00, 0x00, 0x00, // XIP physical entry
 ]);
 
 // ARM's boot loader passes a tree adjusted for the installed RAM. Only the
-// pinned, hash-checked 5800 tree uses this layout. The platform window still
+// pinned, hash-checked tree shared by both profiles uses this layout. The platform window
 // exposes the original bytes, as it does in QEMU.
 function syborg_boot_dtb(source, memory_size)
 {
@@ -65,29 +64,43 @@ export async function syborg_boot_files(settings)
     if(settings.symbian["manifest_sha256"] !== undefined && settings.symbian["manifest_sha256"] !== identity)
         throw new Error("Syborg manifest differs from the imported firmware");
     const validation = diagnostic ? null : await validate_syborg_artifacts(manifest_bytes, { rom, rofs, devicetree });
-    const profile = validation?.profile || SYBORG_PROFILE;
-    if(rom.length < 4 || rom.length > BOOT_DTB_ADDRESS - profile.rom_address || rofs.length > profile.rofs_window_size ||
-        devicetree.length > 0x7000)
+    const profile = validation?.profile || find_syborg_cpu_profile(settings["cpu_profile"]) || SYBORG_PROFILE;
+    if(settings["cpu_profile"] !== undefined && settings["cpu_profile"] !== profile.cpu ||
+        settings.memory_size !== undefined && settings.memory_size !== profile.ram_size)
+        throw new Error(`Syborg ${profile.name} firmware requires ${profile.cpu} and ${profile.ram_size / SYBORG_MIB} MiB RAM`);
+    const rom_window = profile.boot_dtb_address - profile.rom_address;
+    const platform_dtb = devicetree.slice();
+    const boot_dtb = validation ? syborg_boot_dtb(devicetree, profile.ram_size) : platform_dtb;
+    if(rom.length < 4 || rom.length > rom_window || rofs.length > profile.rofs_window_size ||
+        devicetree.length > 0x7000 || profile.boot_dtb_address + boot_dtb.length > profile.ram_size)
         throw new Error("Syborg boot artifacts exceed their physical windows");
-    const disks = [media["nvmemory"] || null, media["nvmemory2"] || blank_syborg_card()];
+    const disks = [media["nvmemory"] || null, media["nvmemory2"] || blank_syborg_card(profile.default_card_size)];
     for(const disk of disks)
         if(disk && (!disk.byteLength || disk.byteLength % 512 || disk.byteLength / 512 > 0xFFFFFFFF))
             throw new Error("Syborg NVMemory image size must be a positive multiple of 512 bytes, within 2 TiB");
-    const platform_dtb = devicetree.slice();
-    const boot_dtb = validation ? syborg_boot_dtb(devicetree, profile.ram_size) : platform_dtb;
     const network = settings.symbian["network"] === true;
-    const install_rom = validation && media["nvmemory2"] && settings.symbian["install_bridge"] === true ?
-        syborg_install_rom(rom, validation.xip, BOOT_DTB_ADDRESS - profile.rom_address) : null;
+    const s60v5 = validation && profile === SYBORG_PROFILE;
+    const belle = validation && profile === SYBORG_N8_PROFILE;
+    const install_requested = settings.symbian["install_bridge"] === true;
+    const install_rom = install_requested && (belle || s60v5 && media["nvmemory2"]) ?
+        syborg_install_rom(rom, validation.xip, rom_window, profile) : null;
+    if(belle && install_requested && !install_rom)
+        throw new Error("The Belle installer bridge requires the pinned RM-596 EStart image and ROM directory");
     const boot_rom = install_rom || rom.slice();
-    if(network && validation) enable_syborg_isc_data(boot_rom, validation.xip);
+    if(network && s60v5) enable_syborg_isc_data(boot_rom, validation.xip);
+    if(belle) enable_syborg_belle_audio_clock(boot_rom, validation.xip);
     return { profile, rom: boot_rom, rofs, devicetree: platform_dtb, boot_dtb, disks, identity, network, install_bridge: !!install_rom };
 }
 
 export function load_syborg_rom(cpu, boot)
 {
-    cpu.write_blob_physical(STUB, 0);
+    const stub = STUB.slice();
+    const literals = new DataView(stub.buffer);
+    literals.setUint32(20, boot.profile.boot_dtb_address, true);
+    literals.setUint32(24, boot.profile.rom_address, true);
+    cpu.write_blob_physical(stub, 0);
     cpu.write_blob_physical(boot.rom, boot.profile.rom_address);
-    if(boot.boot_dtb.length) cpu.write_blob_physical(boot.boot_dtb, BOOT_DTB_ADDRESS);
+    if(boot.boot_dtb.length) cpu.write_blob_physical(boot.boot_dtb, boot.profile.boot_dtb_address);
     cpu.wm.exports["a32_boot_with_registers"](0, 0, 0, 0, 0);
 }
 
@@ -101,7 +114,7 @@ function create_platform(cpu, boot)
     data.set(encoder.encode(boot.profile.platform_config), CONFIG_OFFSET);
     data.set(encoder.encode(boot.profile.id), DEVICE_ID_OFFSET);
     data.set(boot.devicetree, DTB_OFFSET);
-    cpu.io.register_mmio(PLATFORM_ADDRESS, data.length, {
+    cpu.io.register_mmio(boot.profile.devicetree_address - DTB_OFFSET, data.length, {
         name: "Syborg platform",
         read(offset, width)
         {
@@ -148,15 +161,18 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
     boot.rofs = null;
 
     create_platform(cpu, boot);
-    map_offline_slots(cpu, !!graphics);
+    const belle = boot.profile === SYBORG_N8_PROFILE;
+    const screenplay = boot.screenplay;
+    map_offline_slots(cpu, !!graphics || !!screenplay);
+    screenplay?.attach();
     const accelerometer = syborg_accelerometer(cpu, bus);
     const gpu = graphics ? syborg_graphics(cpu, graphics, privileged) : null;
     const hub = new DisplayHub(bus, screen);
     const irq = syborg_irq_controller(cpu);
     const timer = syborg_timer(cpu, irq.source(1));
     const audio = syborg_audio(cpu, bus);
-    const modem = syborg_modem(cpu, irq, boot.network, bus, audio);
-    const install = syborg_install_channel(bus, bytes => ports[1].queue_packet(bytes), boot.install_bridge);
+    const modem = syborg_modem(cpu, irq, boot.network, bus, audio, belle);
+    const install = syborg_install_channel(bus, bytes => ports[1].queue_packet(bytes), boot.install_bridge, belle);
     const ports = [0, 1, 2, 3].map(port => syborg_uart(cpu, bus, port, irq.source(5 + port),
         port === 1 && boot.install_bridge ? install.receive : null));
     const [nvmemory, nvmemory2] = boot.disks;
@@ -167,7 +183,7 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
     const rtc = syborg_rtc(cpu);
     const keyboard = syborg_keyboard(cpu, bus, irq.source(2));
     const pointer = syborg_pointer(cpu, bus, irq.source(3), () => framebuffer.rotation());
-    const framebuffer = syborg_framebuffer(cpu, hub, irq.source(4));
+    const framebuffer = syborg_framebuffer(cpu, hub, irq.source(4), screenplay);
     const devices = [
         irq, timer, rtc, keyboard, pointer, framebuffer, ...ports, modem, ...disks,
     ];
@@ -179,11 +195,14 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
             const next = Math.min(timer.poll(now), hub.timer(now), audio.poll(now), modem.poll(now));
             return !was_asserted && irq.asserted() ? 0 : next;
         },
-        reset() { for(const device of devices) device.reset?.(); gpu?.reset(); audio.reset(); install.reset(); },
+        reset() { for(const device of devices) device.reset?.(); gpu?.reset(); screenplay?.reset(); audio.reset(); install.reset(); },
+        destroy() { screenplay?.destroy(); },
         get_state()
         {
-            return [boot.identity, devices.map(device => device.get_state()), gpu?.get_state() ?? null,
+            const state = [boot.identity, devices.map(device => device.get_state()), gpu?.get_state() ?? null,
                 boot.network, audio.get_state(), install.get_state(), accelerometer.get_state()];
+            if(belle) state.push([1, boot.install_bridge, screenplay?.get_state() ?? null]);
+            return state;
         },
         check_state(state)
         {
@@ -191,6 +210,17 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
                 throw new Error("The snapshot requires the same Syborg firmware and device layout");
             if(!!state[2] !== !!gpu || gpu && (!(state[2] instanceof Uint32Array) || state[2].length !== 10))
                 throw new Error("The snapshot requires the original Syborg graphics backend");
+            if(belle)
+            {
+                const mode = state[7];
+                if(mode !== undefined && (!Array.isArray(mode) || mode.length !== 3 || mode[0] !== 1 || typeof mode[1] !== "boolean"))
+                    throw new Error("Unsupported Belle snapshot configuration");
+                if(!!mode?.[2] !== !!screenplay)
+                    throw new Error("The snapshot requires the original Belle ScreenPlay mode");
+                if((mode?.[1] ?? false) !== boot.install_bridge)
+                    throw new Error("The snapshot requires the original Belle installer bridge mode");
+                screenplay?.check_state(mode[2]);
+            }
             if((state[3] === true) !== !!boot.network)
                 throw new Error("The snapshot requires the original Syborg network mode");
             if(state[6] !== undefined && (!Array.isArray(state[6]) || !syborg_orientation(state[6][0]) ||
@@ -199,10 +229,12 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
             disks[0].check_state(state[1][devices.length - 2]);
             disks[1].check_state(state[1][devices.length - 1]);
         },
+        prepare_state: screenplay ? state => screenplay.prepare_state(state[7][2]) : undefined,
         set_state(state)
         {
             devices.forEach((device, index) => device.set_state(state[1][index]));
             gpu?.set_state(state[2]);
+            screenplay?.set_state(state[7][2]);
             audio.set_state(state[4]);
             install.set_state(state[5]);
             accelerometer.set_state(state[6]);

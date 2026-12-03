@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: BSD-2-Clause
 #include <apgcli.h>
+#ifdef V86_BELLE
+#include <d32comm.h>
+#else
 #include <c32comm.h>
+#endif
 #include <e32base.h>
 #include <e32svr.h>
 #include <f32file.h>
 #include <u32std.h>
 
 namespace {
-constexpr TInt KCommandBytes = 512;
+#ifdef V86_BELLE
+#include "transfer.h"
+typedef RBusDevComm BridgePort;
+#else
+typedef RComm BridgePort;
+#endif
+
+const TInt KCommandBytes = 512;
 _LIT(KFolder, "E:\\INSTALL\\");
 
 TInt OpenPackage(RFs& files, const TDesC8& command) {
@@ -45,11 +56,42 @@ TInt OpenPackage(RFs& files, const TDesC8& command) {
     return result;
 }
 
-TInt Write(RComm& port, const TDesC8& data) {
+TInt Write(BridgePort& port, const TDesC8& data) {
     TRequestStatus written;
     port.Write(written, data);
     User::WaitForRequest(written);
     return written.Int();
+}
+
+TInt ServePort(RFs& files, BridgePort& port) {
+#ifdef V86_BELLE
+    TTransfer transfer(files);
+#endif
+    TInt error = KErrNone;
+    while (error == KErrNone) {
+        TRequestStatus read;
+        TBuf8<KCommandBytes> command;
+        port.Read(read, command, KCommandBytes);
+        _LIT8(KReady, "V8I+");
+        error = Write(port, KReady);
+        if (error != KErrNone) port.ReadCancel();
+        User::WaitForRequest(read);
+        if (error != KErrNone) break;
+        TInt result = read.Int();
+        if (result == KErrNone) {
+#ifdef V86_BELLE
+            if (command.Length() == KCommandBytes && command[0] == 0xFF && command[1] == 0xFF)
+                result = transfer.Command(command);
+            else
+#endif
+                result = OpenPackage(files, command);
+        }
+        TBuf8<8> reply(_L8("V8I="));
+        const TUint bits = static_cast<TUint>(result);
+        for (TInt i = 0; i < 4; ++i) reply.Append((bits >> (8 * i)) & 255);
+        error = Write(port, reply);
+    }
+    return error;
 }
 
 TInt Serve() {
@@ -57,12 +99,22 @@ TInt Serve() {
     TInt error = files.Connect();
     if (error != KErrNone) return error;
     error = files.ShareProtected();
+    BridgePort port;
+#ifdef V86_BELLE
+    // Belle has the Syborg ECOMM/EUART drivers but no ECUART comms module.
+    if (error == KErrNone) error = User::LoadPhysicalDevice(_L("EUART1"));
+    if (error == KErrAlreadyExists) error = KErrNone;
+    if (error == KErrNone) error = User::LoadLogicalDevice(_L("ECOMM"));
+    if (error == KErrAlreadyExists) error = KErrNone;
+    if (error == KErrNone) error = port.Open(1);
+    RDebug::Print(_L("v86 SIS bridge ECOMM unit 1: %d"), error);
+#else
     RCommServ server;
-    RComm port;
     if (error == KErrNone) error = server.Connect();
     if (error == KErrNone) error = server.LoadCommModule(_L("ECUART"));
     if (error == KErrAlreadyExists) error = KErrNone;
     if (error == KErrNone) error = port.Open(server, _L("COMM::1"), ECommExclusive);
+#endif
     if (error == KErrNone) {
         TCommConfig config;
         port.Config(config);
@@ -74,23 +126,11 @@ TInt Serve() {
         config().iTerminatorCount = 0;
         error = port.SetConfig(config);
     }
-    while (error == KErrNone) {
-        TRequestStatus read;
-        TBuf8<KCommandBytes> command;
-        port.Read(read, command, KCommandBytes);
-        _LIT8(KReady, "V8I+");
-        error = Write(port, KReady);
-        if (error != KErrNone) port.ReadCancel();
-        User::WaitForRequest(read);
-        if (error != KErrNone) break;
-        const TInt result = read.Int() != KErrNone ? read.Int() : OpenPackage(files, command);
-        TBuf8<8> reply(_L8("V8I="));
-        const TUint bits = static_cast<TUint>(result);
-        for (TInt i = 0; i < 4; ++i) reply.Append((bits >> (8 * i)) & 255);
-        error = Write(port, reply);
-    }
+    if (error == KErrNone) error = ServePort(files, port);
     port.Close();
+#ifndef V86_BELLE
     server.Close();
+#endif
     files.RHandleBase::Close();
     return error;
 }

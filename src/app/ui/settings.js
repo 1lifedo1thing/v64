@@ -16,7 +16,7 @@ import { network_panel, sound_panel, usb_panel, tpm_panel, display_panel, serial
 import { android_panel } from "./panels/android.js";
 import { RANCHU_DEVICES } from "../../android/devices.js";
 import { USB_PORTS } from "../../machine_options.js";
-import { SYBORG_DEVICE } from "../../symbian/catalog.js";
+import { syborg_device, SYBORG_N8_DEVICE } from "../../symbian/catalog.js";
 import { ios_saved_label } from "../../ios/catalog.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
@@ -53,7 +53,7 @@ export function hardware_items(c)
 {
     if(c.symbian) return [
         { id: "general", label: "General", summary: c.name, panel: general_panel, remove: null },
-        { id: "symbian", label: "Symbian firmware", summary: SYBORG_DEVICE.name + " · " + c.symbian.sw_version, panel: symbian_panel, remove: null },
+        { id: "symbian", label: "Symbian firmware", summary: (syborg_device(c.symbian.device)?.name ?? c.symbian.model) + " · " + c.symbian.sw_version, panel: symbian_panel, remove: null },
     ];
     if(c.ios) return [
         { id: "general", label: "General", summary: c.name, panel: general_panel, remove: null },
@@ -115,7 +115,7 @@ function symbian_panel(ctx)
     const rows = [...hardware_rows(ctx.config), ["Firmware source", firmware.manifest], ["Manifest SHA-256", firmware.manifest_sha256]];
     const suspended = !!ctx.config.suspended;
     const webgpu = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", checked: firmware.webgpu === true,
-        disabled: suspended }));
+        disabled: suspended || firmware.device === SYBORG_N8_DEVICE.id }));
     webgpu.onchange = () => ctx.set("symbian.webgpu", webgpu.checked);
     const network = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", name: "symbian-network",
         checked: firmware.network === true, disabled: suspended }));
@@ -130,7 +130,10 @@ function symbian_panel(ctx)
         h("label.check", null, h("span", null, "WebGPU acceleration"), webgpu),
         h("label.check", null, h("span", null, "Internet via virtual SIM"), network),
         h("label.field", null, h("span", null, "Wisp relay URL"), relay),
-        firmware.network && h("p.note", null, "Set up a packet data access point in the phone's Internet destination the first time you connect."),
+        firmware.network && h("p.note", null, firmware.device === SYBORG_N8_DEVICE.id ?
+            "On the phone, go to Settings → Connectivity → Settings → Network destinations → Access point. " +
+            "Skip automatic setup, choose Mobile data, and add the internet access point to the Internet destination." :
+            "Set up a packet data access point in the phone's Internet destination the first time you connect."),
         firmware.sd && !suspended && (ctx.eject_card ?
             h("p.note", null, "The transfer card will be ejected when you save. Its image stays in Browser disks.") :
             h("button", { type: "button", onclick: ctx.stage_card_ejection }, "Eject transfer card")),

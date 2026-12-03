@@ -5,11 +5,14 @@ import { test } from "node:test";
 import { inflateSync } from "node:zlib";
 import { inspect_sis } from "../../src/symbian/sis.js";
 import { make_transfer_card, transfer_card_files, transfer_card_packages } from "../../src/symbian/transfer_card.js";
+import { syborg_install_rom } from "../../src/symbian/syborg_install_rom.js";
+import { SYBORG_N8_PROFILE, SYBORG_PROFILE } from "../../src/symbian/syborg_profile.js";
 import { inspect_syborg_xip } from "../../src/symbian/syborg_xip.js";
 import { list_fat16_directory, read_fat16_file } from "../lib/fat32_reader.mjs";
 
 const UID = 0xE0860505;
 const load = version => readFile(new URL(`./fixtures/notes-v${version}.sisx`, import.meta.url));
+const load_belle = version => readFile(new URL(`./fixtures/notes-belle-v${version}.sisx`, import.meta.url));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function fields(bytes, array = false)
@@ -41,6 +44,18 @@ function executable_files(pkg)
     return fields(field(unit, 2), true).map(item => expand(field(item.data, 3)));
 }
 
+function verify_signature(control)
+{
+    const chain = fields(control).find(found => found.type === 39);
+    const certificate = new X509Certificate(field(field(chain.data, 22), 37));
+    assert.ok(certificate.verify(certificate.publicKey));
+    const [{ data: signature }] = fields(field(chain.data, 2), true);
+    const oid = field(field(signature, 38), 1).toString("utf16le");
+    assert.equal(oid, "1.2.840.113549.1.1.5"); // RSA with SHA-1, SignSIS
+    assert.ok(verify("sha1", control.subarray(0, chain.offset), certificate.publicKey, field(signature, 37)));
+    return certificate;
+}
+
 test("The two Notes fixtures share a test UID, declare S60v5 and have valid self-signatures", async () => {
     let first_certificate;
     for(const version of [1, 2])
@@ -52,18 +67,11 @@ test("The two Notes fixtures share a test UID, declare S60v5 and have valid self
         const [{ data: targets }] = fields(field(control, 17));
         assert.equal(field(fields(targets, true)[0].data, 9).readUInt32LE(), 0x1028315F);
 
-        const chain = fields(control).find(found => found.type === 39);
-        const certificate = new X509Certificate(field(field(chain.data, 22), 37));
-        assert.ok(certificate.verify(certificate.publicKey));
+        const certificate = verify_signature(control);
         assert.equal(new Date(certificate.validFrom).toISOString(), "2026-11-18T06:29:23.000Z");
         assert.equal(new Date(certificate.validTo).toISOString(), "2036-11-15T06:29:23.000Z");
         if(first_certificate) assert.equal(certificate.fingerprint256, first_certificate);
         first_certificate = certificate.fingerprint256;
-        const [{ data: signature }] = fields(field(chain.data, 2), true);
-        const oid = field(field(signature, 38), 1).toString("utf16le");
-        assert.equal(oid, "1.2.840.113549.1.1.5"); // RSA with SHA-1, SignSIS
-        assert.ok(verify("sha1", control.subarray(0, chain.offset), certificate.publicKey, field(signature, 37)));
-
         const [exe, ...resources] = executable_files(pkg);
         assert.equal(exe.subarray(16, 20).toString(), "EPOC");
         assert.equal(exe.readUInt32LE(8), UID);
@@ -73,13 +81,88 @@ test("The two Notes fixtures share a test UID, declare S60v5 and have valid self
     }
 });
 
-test("Both Notes executables import ordinals present in the Syborg XIP firmware",
-    { skip: !process.env.SYBORG_ROM }, async () => {
-        const rom = await readFile(process.env.SYBORG_ROM);
-        const xip = inspect_syborg_xip(rom);
+test("The Belle Notes pair preserves registration and validates file hashes and signatures at the factory clock", async () => {
+    let first_certificate;
+    for(const version of [1, 2])
+    {
+        const pkg = await load_belle(version);
+        assert.deepEqual(await inspect_sis(new File([pkg], "notes.sisx")), { uid: UID });
+        const [exe, ...resources] = executable_files(pkg);
+        assert.equal(exe.subarray(16, 20).toString(), "EPOC");
+        assert.equal(exe.readUInt32LE(8), UID);
+        assert.equal(exe.readUInt32LE(128), UID);
+        assert.equal(exe.readBigUInt64LE(136), 0n);
+        assert.deepEqual(resources, executable_files(await load(version)).slice(1));
+        const control = controller(pkg);
+        const [{ data: description }] = fields(field(field(control, 28), 2), true);
+        const attributes_at = description.length - 28;
+        assert.equal(description.readBigUInt64LE(attributes_at + 16), BigInt(exe.length));
+        const hash = field(description.subarray(0, attributes_at), 25);
+        assert.equal(hash.readUInt32LE(0), 1);
+        assert.deepEqual(field(hash.subarray(4), 37), createHash("sha1").update(exe).digest());
+        const info = field(control, 14);
+        assert.equal(field(info.subarray(0, -2), 4).readInt32LE(), version);
+        const [{ data: targets }] = fields(field(control, 17));
+        assert.equal(field(fields(targets, true)[0].data, 9).readUInt32LE(), 0x1028315F);
+        const certificate = verify_signature(control);
+        assert.equal(new Date(certificate.validFrom).toISOString(), "2012-01-01T00:00:00.000Z");
+        assert.equal(new Date(certificate.validTo).toISOString(), "2038-01-18T00:00:00.000Z");
+        if(first_certificate) assert.equal(certificate.fingerprint256, first_certificate);
+        first_certificate = certificate.fingerprint256;
+    }
+});
+
+for(const [name, label, uid, stem] of [
+    ["3d", "3D Lab", 0xE0860606, "v86_scene"],
+    ["audio", "Audio Lab", 0xE0860707, "v86_audio"],
+])
+{
+    test("The Belle " + label + " fixture signs its executable and both registration resources", async () => {
+        const filename = "belle-" + name + "-lab.sisx";
+        const pkg = await readFile(new URL("./fixtures/" + filename, import.meta.url));
+        assert.deepEqual(await inspect_sis(new File([pkg], filename)), { uid });
+        const control = controller(pkg);
+        const certificate = verify_signature(control);
+        assert.ok(Date.parse(certificate.validFrom) <= Date.UTC(2012, 6, 29) &&
+            Date.parse(certificate.validTo) > Date.UTC(2012, 6, 29));
+        const [{ data: targets }] = fields(field(control, 17));
+        assert.equal(field(fields(targets, true)[0].data, 9).readUInt32LE(), 0x1028315F);
+        const files = executable_files(pkg);
+        const descriptions = fields(field(field(control, 28), 2), true);
+        const paths = ["!:\\sys\\bin\\" + stem + ".exe", "!:\\private\\10003a3f\\import\\apps\\" + stem + "_reg.rsc",
+            "!:\\resource\\apps\\" + stem + "_loc.rsc"];
+        assert.equal(files.length, 3);
+        assert.equal(descriptions.length, files.length);
+        const [exe, registration] = files;
+        assert.equal(exe.readUInt32LE(8), uid);
+        assert.equal(exe.readUInt32LE(128), uid);
+        assert.equal(exe.readBigUInt64LE(136), 0n);
+        assert.equal(registration.readUInt32LE(8), uid);
+        for(const [i, { data }] of descriptions.entries())
+        {
+            const attributes = data.length - 28;
+            assert.equal(field(data.subarray(0, attributes), 1).toString("utf16le"), paths[i]);
+            assert.equal(data.readUInt32LE(attributes + 24), i);
+            assert.equal(data.readBigUInt64LE(attributes + 16), BigInt(files[i].length));
+            const hash = field(data.subarray(0, attributes), 25);
+            assert.equal(hash.readUInt32LE(0), 1);
+            assert.deepEqual(field(hash.subarray(4), 37), createHash("sha1").update(files[i]).digest());
+        }
+    });
+}
+
+for(const [profile, path, package_for] of [
+    [SYBORG_PROFILE, process.env.SYBORG_ROM, load],
+    [SYBORG_N8_PROFILE, process.env.SYBORG_BELLE_ROM, load_belle],
+])
+{
+    test("Both Notes executables import ordinals present in the " + profile.name + " XIP",
+        { skip: !path }, async () => {
+        const rom = await readFile(path);
+        const xip = inspect_syborg_xip(rom, profile);
         for(const version of [1, 2])
         {
-            const [exe] = executable_files(await load(version));
+            const [exe] = executable_files(await package_for(version));
             assert.equal(exe.readUInt32LE(28), 0, "uncompressed E32 image");
             assert.equal(exe.readUInt32LE(44) >>> 28, 1, "E32 ELF import format");
             const code = exe.readUInt32LE(100), section = exe.readUInt32LE(108);
@@ -108,6 +191,27 @@ test("Both Notes executables import ordinals present in the Syborg XIP firmware"
             }
             assert.deepEqual(counts, { "efsrv.dll": 11, "euser.dll": 17 + version, "gdi.dll": 2, "ws32.dll": 28 });
         }
+    });
+}
+
+test("The N8 installer helper is added only at the pinned EStart import",
+    { skip: !process.env.SYBORG_BELLE_ROM }, async () => {
+        const rom = await readFile(process.env.SYBORG_BELLE_ROM);
+        const profile = SYBORG_N8_PROFILE;
+        const xip = inspect_syborg_xip(rom, profile);
+        const limit = profile.boot_dtb_address - profile.rom_address;
+        const close = 0x80A8F0FC - profile.rom_base;
+        assert.equal(rom.readUInt32LE(close), 0x8046A039);
+        const patched = Buffer.from(syborg_install_rom(rom, xip, limit, profile));
+        const helper = inspect_syborg_xip(patched, profile).directory.files.get("sys/bin/v86_install.exe");
+        const address = helper.address - profile.rom_base;
+        assert.equal(patched.subarray(address + 16, address + 20).toString(), "EPOC");
+        assert.equal(patched.readUInt32LE(address + 8), 0xE0860531);
+        assert.equal(patched.readBigUInt64LE(address + 136), 2n, "only CommDD for ECOMM");
+        assert.ok(patched.readUInt32LE(close) >= helper.address + helper.size);
+        const changed = Buffer.from(rom);
+        changed[close] ^= 1;
+        assert.equal(syborg_install_rom(changed, xip, limit, profile), null);
     });
 
 test("SIS preflight rejects a damaged UID, declared extent, or data checksum", async () => {

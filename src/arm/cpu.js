@@ -52,7 +52,7 @@ import { GoldfishFb, GoldfishEvents, GoldfishBattery, GoldfishAudio, GoldfishPip
 import { BackdoorA32, BACKDOOR_NOT_HANDLED } from "./backdoor_a32.js";
 import { IOSInstallService } from "../ios/install_service.js";
 import { create_syborg_board, load_syborg_rom, SYBORG_LAYOUT_VERSION } from "../symbian/syborg_board.js";
-import { SYBORG_MACHINE, SYBORG_PROFILE } from "../symbian/syborg_profile.js";
+import { find_syborg_cpu_profile, SYBORG_MACHINE } from "../symbian/syborg_profile.js";
 import {
     RANCHU_DISPLAY, RANCHU_GOLDFISH_AUDIO, RANCHU_GOLDFISH_BATTERY, RANCHU_GOLDFISH_EVENTS, RANCHU_GOLDFISH_FB, RANCHU_GOLDFISH_PIPE,
     RANCHU_LAYOUT_VERSION, RANCHU_RTC, RANCHU_SPI, ranchu_framebuffer,
@@ -1490,7 +1490,7 @@ A64CPU.prototype.validate_state = function(state)
     const profiles = Object.values(this.cpu_type === "arm32" ? ARM32_PROFILES : A64_PROFILES);
     const layout = machine_layout(this.machine_type);
     if(identity[1] !== layout || !profiles.some(p => p[0] === identity[2]) ||
-        (machine === SYBORG_MACHINE) !== (identity[2] === SYBORG_PROFILE.cpu) ||
+        (machine === SYBORG_MACHINE ? identity[2] !== this.profile : !!find_syborg_cpu_profile(identity[2])) ||
         (identity[2] === "cortex-a9") !== !!this.devices.apple_a5_smp)
     {
         throw new Error("The snapshot is from " + machine + " layout " + identity[1] + " with CPU profile " + identity[2] +
@@ -1557,6 +1557,11 @@ A64CPU.prototype.validate_state = function(state)
     }
     if(this.devices.ios_install) this.devices.ios_install.check_state(state[16]);
     else if(state[16]) throw new Error("The snapshot requires iPhone IPA installation support");
+};
+
+A64CPU.prototype.prepare_device_state = function(state)
+{
+    return this.devices.syborg?.prepare_state?.(state[4]?.[DEVICE_ORDER.indexOf("syborg")]);
 };
 
 A64CPU.prototype.set_state = function(state, skip_memory = false)
@@ -1677,7 +1682,7 @@ A64CPU.prototype.get_diagnostics = function(include_steps = false)
 {
     const exports = this.wm.exports;
     const nand = this.devices?.apple_nand;
-    const syborg_graphics = this.devices.syborg && this.devices.gles?.device["syborg"]?.["summary"]();
+    const syborg_graphics = this.devices.syborg && (this.boot_files.screenplay?.summary() || this.devices.gles?.device["syborg"]?.["summary"]());
     const power = ["on", "off", "on-pending"];
     const psci = this.machine_state_bytes(1);
     const cores = this.each_core(core => {

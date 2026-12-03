@@ -12,8 +12,8 @@ import { DEFAULT_GLES_VERSION, GLES_VERSIONS } from "../android/devices.js";
 import { IOS_RESTORES, N90_RESTORE, ios_restore, ios_creates_nand } from "../ios/catalog.js";
 import { ios_media_size } from "../ios/boot_media.js";
 import { n94_ppn_geometry } from "../apple/ppn_geometry.js";
-import { SYBORG_DEVICE, SYBORG_MEDIA } from "../symbian/catalog.js";
-import { SYBORG_MACHINE, SYBORG_PROFILE, SYBORG_C_SEEDS, SYBORG_MIB, syborg_wisp_url } from "../symbian/syborg_profile.js";
+import { SYBORG_N8_DEVICE, SYBORG_MEDIA, SYBORG_N8_MEDIA, syborg_device } from "../symbian/catalog.js";
+import { SYBORG_MACHINE, SYBORG_PROFILE, SYBORG_C_SEEDS, SYBORG_N8_C_SEEDS, SYBORG_N8_PROFILE, SYBORG_N8_REFERENCE, SYBORG_MIB, syborg_wisp_url } from "../symbian/syborg_profile.js";
 import { DISK_OPTIONS, DISK_ERRORS, check_disk_options } from "../disk_options.js";
 import { DEFAULT_FORM, DEFAULT_MEMORY_SIZE, MAX_MEMORY_SIZE, MAX_HEAP_MEMORY_SIZE, MAX_ARRAY_BUFFER_SIZE_MB, DEFAULT_VGA_MEMORY_SIZE,
     DEFAULT_MTU, apply_form, settings_to_options } from "../browser/vm_options.js";
@@ -257,13 +257,13 @@ export function ios_cold_config(config)
     return { ...config, cpu: { ...config.cpu, parallel: true } };
 }
 
-/** @param {string} name @param {string} [notes] */
-export function new_symbian_config(name, notes = "")
+/** @param {string} name @param {string} [notes] @param {typeof SYBORG_PROFILE | typeof SYBORG_N8_PROFILE} [profile] */
+export function new_symbian_config(name, notes = "", profile = SYBORG_PROFILE)
 {
     const config = new_config({ name, notes, guest: "symbian" });
     Object.assign(config.machine, { type: SYBORG_MACHINE, acpi: false });
-    Object.assign(config.cpu, { type: "arm32", profile: SYBORG_PROFILE.cpu, cores: 1, parallel: false, jit: true });
-    config.memory.mb = SYBORG_PROFILE.ram_size / SYBORG_MIB;
+    Object.assign(config.cpu, { type: "arm32", profile: profile.cpu, cores: 1, parallel: false, jit: true });
+    config.memory.mb = profile.ram_size / SYBORG_MIB;
     Object.assign(config.display, { adapter: "none", vram_mb: null, proxy: false });
     config.network = [];
     config.serial = [];
@@ -475,22 +475,27 @@ export function validate_config(config)
     if(machine.type === SYBORG_MACHINE)
     {
         const firmware = config.symbian;
+        const device = syborg_device(firmware?.device);
+        const profile = device?.profile ?? SYBORG_PROFILE;
+        const belle = device === SYBORG_N8_DEVICE;
+        const roles = belle ? SYBORG_N8_MEDIA : SYBORG_MEDIA;
         const digest = /^[a-f0-9]{64}$/;
         if(firmware?.webgpu !== undefined && typeof firmware.webgpu !== "boolean")
             problem("symbian.webgpu", "Choose whether to use WebGPU");
+        if(belle && firmware.webgpu !== true) problem("symbian.webgpu", "Nokia Belle requires the WebGPU compositor");
         if(firmware?.network !== undefined && typeof firmware.network !== "boolean")
             problem("symbian.network", "Choose whether to connect the phone to the Internet");
         const relay = firmware?.network_relay ?? SYMBIAN_NETWORK_RELAY;
         if((firmware?.network || relay !== "") && !syborg_wisp_url(relay))
             problem("symbian.network_relay", "Enter a valid wisp:// or wisps:// relay URL");
-        if(!firmware || firmware.device !== SYBORG_DEVICE.id || firmware.model !== SYBORG_DEVICE.model ||
-            firmware.sw_version !== SYBORG_PROFILE.firmware_version ||
+        if(!firmware || !device || firmware.model !== device.model ||
+            firmware.sw_version !== profile.firmware_version ||
             typeof firmware.manifest !== "string" || !firmware.manifest ||
             !digest.test(firmware.manifest_sha256) || firmware.manifest_sha256 !== firmware.media?.manifest?.sha256)
-            problem("symbian", "Choose the Nokia 5800 RM-356 firmware archive");
+            problem("symbian", "Choose the matching Nokia firmware archive");
         else
         {
-            for(const role of Object.keys(SYBORG_MEDIA))
+            for(const role of Object.keys(roles))
             {
                 const disk = firmware.media[role];
                 check_image(disk, "symbian.media." + role, problems);
@@ -498,26 +503,31 @@ export function validate_config(config)
                     !digest.test(disk.sha256))
                     problem("symbian.media." + role, "Choose the firmware archive again to create this VM's storage");
             }
-            if(Object.keys(firmware.media).some(role => !Object.hasOwn(SYBORG_MEDIA, role)) ||
-                !Object.values(SYBORG_C_SEEDS).some(seed => seed.bytes === firmware.media.phone?.size && seed.sha256 === firmware.media.phone?.sha256) ||
-                firmware.media.devicetree?.sha256 !== SYBORG_PROFILE.devicetree_sha256)
-                problem("symbian.media", "Incorrect firmware media for this Nokia 5800");
+            const seeds = belle ? SYBORG_N8_C_SEEDS : SYBORG_C_SEEDS;
+            if(Object.keys(firmware.media).some(role => !Object.hasOwn(roles, role)) ||
+                !Object.values(seeds).some(seed => seed.bytes === firmware.media.phone?.size && seed.sha256 === firmware.media.phone?.sha256) ||
+                firmware.media.devicetree?.sha256 !== profile.devicetree_sha256 ||
+                belle && (firmware.media.mass?.size !== SYBORG_N8_PROFILE.default_card_size ||
+                    firmware.media.mass?.sha256 !== SYBORG_N8_PROFILE.blank_mass_sha256 ||
+                    ["rom", "rofs"].some(role => firmware.media[role]?.sha256 !== SYBORG_N8_REFERENCE[role].sha256 ||
+                        firmware.media[role]?.size !== SYBORG_N8_REFERENCE[role].bytes)))
+                problem("symbian.media", "Incorrect firmware media for " + device.name);
             const card = firmware.sd;
             if(card)
             {
                 check_image(card, "symbian.sd", problems);
-                if(card.kind !== "browser" || !/^v86\/disks\/[a-f0-9-]+\.img$/.test(card.path) ||
+                if(belle || card.kind !== "browser" || !/^v86\/disks\/[a-f0-9-]+\.img$/.test(card.path) ||
                     card.size < 16 * SYBORG_MIB || card.size > 2048 * SYBORG_MIB || card.size % 512 ||
                     !digest.test(card.sha256) || !card.name)
-                    problem("symbian.sd", "Choose a compatible Nokia 5800 transfer card");
+                    problem("symbian.sd", belle ? "The Nokia N8 uses its built-in mass memory" : "Choose a compatible Nokia 5800 transfer card");
             }
         }
-        const expected_profile = SYBORG_PROFILE.cpu;
-        const expected_memory = SYBORG_PROFILE.ram_size / SYBORG_MIB;
+        const expected_profile = profile.cpu;
+        const expected_memory = profile.ram_size / SYBORG_MIB;
         if(cpu.type !== "arm32" || cpu.cores !== 1 || cpu.parallel || cpu.profile !== expected_profile ||
             config.memory.mb !== expected_memory || config.advanced.cpu_worker !== true || cpu.jit !== true)
         {
-            problem("symbian", SYBORG_DEVICE.name + " uses one " + expected_profile + " CPU, " + expected_memory + " MiB of RAM and the CPU Worker");
+            problem("symbian", profile.name + " uses one " + expected_profile + " CPU, " + expected_memory + " MiB of RAM and the CPU Worker");
         }
         if(machine.acpi || machine.hpet || machine.smbus || machine.pcie_root_ports || machine.bios || machine.vga_bios ||
             machine.firmware !== "seabios" || machine.uefi_vars || machine.secure_boot || machine.boot_order || machine.fastboot || machine.bootmenu ||
@@ -526,13 +536,13 @@ export function validate_config(config)
             config.display.adapter !== "none" || config.display.proxy || config.display.vulkan !== "none" || config.display.displays !== 1 ||
             config.virt.input || config.virt.console_ports || config.virt.vsock || config.virt.transport !== "mmio")
         {
-            problem("symbian", SYBORG_DEVICE.name + " uses its built-in hardware configuration");
+            problem("symbian", profile.name + " uses its built-in hardware configuration");
         }
         return problems;
     }
     if(config.symbian)
     {
-        problem("machine.type", "This Symbian machine is unavailable. Create a Nokia 5800 VM using an RM-356 firmware archive.");
+        problem("machine.type", "This Symbian machine is unavailable. Choose a supported Nokia firmware archive.");
         return problems;
     }
     if(IOS_RESTORES.some(profile => profile.machine === machine.type))
@@ -1017,11 +1027,14 @@ export function config_to_options(config, env)
     const machine = config.machine, cpu = config.cpu, display = config.display, advanced = config.advanced;
     if(machine.type === SYBORG_MACHINE && config.symbian)
     {
-        const { manifest, rom, rofs, devicetree, phone } = config.symbian.media;
+        const { manifest, rom, rofs, devicetree, phone, mass } = config.symbian.media;
+        const profile = syborg_device(config.symbian.device)?.profile;
+        if(!profile) throw new Error("Unknown Symbian device");
         const { sd, network, network_relay } = config.symbian;
+        const second_disk = profile === SYBORG_N8_PROFILE ? mass : sd;
         return {
-            machine_type: SYBORG_MACHINE, cpu_type: "arm32", cpu_profile: SYBORG_PROFILE.cpu, cpu_cores: 1,
-            memory_size: SYBORG_PROFILE.ram_size, cpu_worker: true, cpu_worker_url: "build/cpu-worker.js" + env.query_append,
+            machine_type: SYBORG_MACHINE, cpu_type: "arm32", cpu_profile: profile.cpu, cpu_cores: 1,
+            memory_size: profile.ram_size, cpu_worker: true, cpu_worker_url: "build/cpu-worker.js" + env.query_append,
             "jit_switches": { "a64_step_stats": env.debug ? 1 : 0 },
             wasm_path: "build/" + (env.debug ? "v86-arm64-debug.wasm" : "v86-arm64.wasm") + env.query_append,
             screen: { container: env.screen_container }, graphics_adapter: "none", net_device: { type: "none" },
@@ -1030,7 +1043,7 @@ export function config_to_options(config, env)
                 network: network === true,
                 rom: image(rom), rofs: image(rofs), devicetree: image(devicetree),
                 nvmemory: { ...image(phone), disk_option: "read_write" },
-                ...(sd ? { nvmemory2: { ...image(sd), disk_option: "read_write" }, install_bridge: true } : {}) },
+                ...(second_disk ? { nvmemory2: { ...image(second_disk), disk_option: "read_write" }, install_bridge: true } : {}) },
             initial_state: image(config.initial_state), autostart: true, disable_mouse: true, disable_keyboard: true,
         };
     }

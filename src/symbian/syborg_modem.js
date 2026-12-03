@@ -1,4 +1,4 @@
-// BB5 mailbox used by the 5800's ISC drivers. Register and ISI wire
+// BB5 mailbox used by the 5800 and N8 ISC drivers. Register and ISI wire
 // formats follow the Syborg reference in docs/symbian-syborg-reference.md.
 import { syborg_packet_data } from "./syborg_packet_data.js";
 
@@ -9,10 +9,19 @@ const ISC_MESSAGE_SIZE = 256;
 const QUEUE_LIMIT = 64;
 const DELAYED_LIMIT = 16;
 const SUBSCRIPTION_LIMIT = 128;
+// Belle's audio stack waits for PN_AUDIO 0x6A to sample the DSP clock
+// and produce its next group of PCM frames.
+const AUDIO_SYNC_PERIOD_MS = 40;
+
+function fixed_replies(entries)
+{
+    return new Map(entries.map(([request, [id, payload]]) => [request, [id, Uint8Array.from(
+        payload.match(/../g), byte => parseInt(byte, 16))]]));
+}
 
 // Resource/request -> response ID and payload. These are the fixed replies
 // exercised by the offline RM-356 boot and desktop in the reference run.
-const REPLIES = new Map([
+const REPLIES = fixed_replies([
     [0x0801, [0x02, "0000"]],             // Lock code state
     [0x0867, [0x68, "0100000000"]],       // Lock disabled and unlocked
     [0x0909, [0x0A, "9720"]],
@@ -49,8 +58,22 @@ const REPLIES = new Map([
     [0xF33D, [0x3E, "00000000"]],
     [0xF33F, [0x40, "0000"]],
     [0xF341, [0x42, "0000"]],
-].map(([request, [id, payload]]) => [request, [id, Uint8Array.from(
-    payload.match(/../g), byte => parseInt(byte, 16))]]));
+]);
+
+// PN_MODEM_NETWORK and other Belle boot queries from the qembian RM-596
+// reply table. Connection Monitor waits for the RAT and registration status.
+const BELLE_REPLIES = fixed_replies([
+    [0x1919, [0x1A, "0000"]],
+    [0x1B0B, [0x0C, "00014e0c0006524d2d3539360000"]], // RM-596 product name
+    [0x1C9E, [0x9F, "01" + "00".repeat(11)]],
+    [0x2304, [0x05, "00010110" + "00".repeat(14)]],  // Permanent data read
+    [0x5478, [0x79, "00011100000801000000"]],
+    [0xC800, [0x01, "000100040600"]],                // No service, no SIM
+    [0xC80B, [0xF0, "010b00000000"]],
+    [0xC836, [0x37, "00012c040100"]],                // GSM radio access
+    [0xC840, [0x41, "010000"]],
+    [0xC924, [0x25, "0000"]],
+]);
 
 const EM_BLOCKS = new Map([
     [0x00, [[0x00, 2, 0], [0x01, 0, 0], [0x02, 0, 0], [0x03, 0, 0]]],
@@ -100,7 +123,7 @@ function subscribed(channel, resource, id)
     return false;
 }
 
-function create_port(cpu, address, set_irq, respond, send_data, close_channel)
+function create_port(cpu, address, set_irq, respond, send_data, channel_changed, belle_offline, finish_delayed)
 {
     const tx = new Uint8Array(BUFFER_SIZE);
     let channel_number = 0;
@@ -109,6 +132,7 @@ function create_port(cpu, address, set_irq, respond, send_data, close_channel)
     let rx = [];
     let pending = [];
     const channels = new Map(); // ISC handles are unique within a port.
+    const audio_sync = new Map();
     const update_irq = () => set_irq(enabled && rx.some(frame => frame[2]));
     function enqueue(channel, frame, delay)
     {
@@ -130,12 +154,21 @@ function create_port(cpu, address, set_irq, respond, send_data, close_channel)
         if(kind === 3 || kind === 4) // Open or close discards the handle's earlier lifetime.
         {
             const previous = channels.get(handle);
-            if(previous) close_channel(handle << 8 | previous.number);
+            if(previous)
+            {
+                const key = handle << 8 | previous.number;
+                channel_changed(key, false);
+                audio_sync.delete(key);
+            }
             channels.delete(handle);
             rx = rx.filter(([channel]) => channel >>> 8 !== handle);
             pending = pending.filter(([channel]) => channel >>> 8 !== handle);
             update_irq();
-            if(kind === 3) channels.set(handle, { number, subscriptions: [], mtc_sent: false, sim_sent: false });
+            if(kind === 3)
+            {
+                channels.set(handle, { number, subscriptions: [], mtc_sent: false, sim_sent: false });
+                channel_changed(channel_number, true);
+            }
             return;
         }
         const channel = channels.get(handle);
@@ -147,14 +180,27 @@ function create_port(cpu, address, set_irq, respond, send_data, close_channel)
         if(kind === 2)
         {
             channel.subscriptions = tx.slice(0, Math.min(length, SUBSCRIPTION_LIMIT));
+            if(audio_sync.has(channel_number) && !subscribed(channel, 0x0B, 0x6A)) audio_sync.delete(channel_number);
             if(!channel.mtc_sent && subscribed(channel, 0x15, 0xC0))
             {
                 channel.mtc_sent = true;
                 reply(0x15, 0, 0xC0, [1, 3]);
             }
+            if(belle_offline && number === 35 && !channel.sim_sent && subscribed(channel, 9, 0xEF))
+            {
+                // Belle SystemAdaptation waits for the no-SIM indication
+                // on subscription before it asks for SIM_STATUS.
+                channel.sim_sent = true;
+                reply(9, 0, 0xEF, [5, 6]);
+            }
         }
         if(kind === 1 && length >= 10 && length <= ISC_MESSAGE_SIZE)
-            respond(channel, tx.subarray(0, length), reply);
+            respond(channel, tx.subarray(0, length), reply, enable_sync => {
+                if(enable_sync && subscribed(channel, 0x0B, 0x6A))
+                    audio_sync.set(channel_number, cpu.clock.now() + AUDIO_SYNC_PERIOD_MS);
+                else
+                    audio_sync.delete(channel_number);
+            });
         if(kind === 5 && length >= 20 && length <= BUFFER_SIZE)
             send_data(channel_number, tx.subarray(0, length));
     }
@@ -212,25 +258,41 @@ function create_port(cpu, address, set_irq, respond, send_data, close_channel)
     });
 
     return {
-        channel_key(number)
+        channel_keys(number)
         {
-            let key = 0;
+            const keys = [];
             for(const [handle, channel] of channels)
-                if(channel.number === number) key = handle << 8 | number;
-            return key;
+                if(channel.number === number) keys.push(handle << 8 | number);
+            return keys;
         },
         indicate(key, resource, id, payload) { deliver(key, encode_reply(key, resource, 0, id, payload), 1); },
         receive_data(key, packet) { return deliver(key, packet, 3); },
         poll(now)
         {
-            if(!pending.length) return Infinity;
+            if(!pending.length && !audio_sync.size) return Infinity;
             let next = Infinity;
+            for(const [key, deadline] of audio_sync)
+            {
+                if(deadline <= now)
+                {
+                    if(!rx.some(([channel, frame]) => channel === key && frame[3] === 0x0B && frame[9] === 0x6A))
+                        deliver(key, encode_reply(key, 0x0B, 0, 0x6A, [0, 0]), 1);
+                    audio_sync.set(key, now + AUDIO_SYNC_PERIOD_MS);
+                    next = Math.min(next, AUDIO_SYNC_PERIOD_MS);
+                }
+                else next = Math.min(next, deadline - now);
+            }
+            if(!pending.length) return next;
             const remaining = [];
             for(const [channel, frame, deadline] of pending)
             {
                 if(deadline <= now)
                 {
-                    if(rx.length < QUEUE_LIMIT) rx.push([channel, frame, true]);
+                    if(rx.length < QUEUE_LIMIT)
+                    {
+                        finish_delayed(frame);
+                        rx.push([channel, frame, true]);
+                    }
                 }
                 else
                 {
@@ -250,13 +312,15 @@ function create_port(cpu, address, set_irq, respond, send_data, close_channel)
             rx = [];
             pending = [];
             channels.clear();
+            audio_sync.clear();
             update_irq();
         },
         get_state()
         {
             return [channel_number, length, enabled, tx.slice(), rx.slice(), pending.slice(),
                 Array.from(channels, ([handle, channel]) =>
-                    [handle, channel.number, channel.subscriptions, channel.mtc_sent, channel.sim_sent])];
+                    [handle, channel.number, channel.subscriptions, channel.mtc_sent, channel.sim_sent]),
+                [...audio_sync]];
         },
         set_state(state)
         {
@@ -267,6 +331,10 @@ function create_port(cpu, address, set_irq, respond, send_data, close_channel)
             channels.clear();
             for(const [handle, number, subscriptions, mtc_sent, sim_sent] of state[6])
                 channels.set(handle, { number, subscriptions, mtc_sent, sim_sent });
+            audio_sync.clear();
+            for(const [key, deadline] of state[7] ?? [])
+                if(channels.get(key >>> 8)?.number === (key & 255) && Number.isFinite(deadline))
+                    audio_sync.set(key, deadline);
             update_irq();
         },
     };
@@ -280,14 +348,18 @@ const HOME_REGISTRATION = [
     0, 8, 0, 2, 0, 0, 0, 0, // registration status: home, automatic selection
     9, 24, 0, 1, 0, 0, 0, 1, 0, 0xF1, 0x10, 0, 0, 1, 1, 1, ...Array(8).fill(0),
 ];
+// Belle uses the four-byte common registration block on PN_MODEM_NETWORK.
+const BELLE_HOME_REGISTRATION = [0, 2, 0, 4, 0, 2, ...HOME_REGISTRATION.slice(10)];
 const TEST_SIM_IMSI = [8, 0x09, 0x10, 0x10, 0x10, 0x32, 0x54, 0x76, 0x98];
-const RESET_DELAY_MS = 3000;
+const POWER_DELAY_MS = 3000;
 
-export function syborg_modem(cpu, irq, network = false, bus = null, audio = null)
+export function syborg_modem(cpu, irq, network = false, bus = null, audio = null, belle = false)
 {
+    const belle_offline = belle && !network;
     let mtc_state = 1;
-    let reset_at = null;
-    function respond(port, channel, request, send)
+    let power_at = null;
+    let power_off = false;
+    function respond(port, channel, request, send, sync_audio_clock)
     {
         const resource = request[3], transaction = request[8], id = request[9];
         const parameter = request[10] || 0;
@@ -301,13 +373,14 @@ export function syborg_modem(cpu, irq, network = false, bus = null, audio = null
                 const ready = network && parameter === 0;
                 const status = parameter === 1 || ready ? 1 : 6;
                 reply(0xC1, parameter ? [parameter, status] : [0, status, Number(ready), ready ? 0 : 255, 0, 0]);
-                if(ready && channel.number === 35 && subscribed(channel, 9, 0xEF))
+                if(ready && channel.number === 35 && subscribed(channel, 9, 0xEF) && (!belle || !channel.sim_sent))
                 {
                     // RM-356's startup service distinguishes SIM-readable
                     // (0x4A) from SIM-usable (0x49). Its security check waits
                     // for the latter after processing SIM_STATUS.
                     send(9, 0, 0xEF, [5, 0x4A], 250);
-                    send(9, 0, 0xEF, [5, 0x49], 500);
+                    if(belle) channel.sim_sent = true;
+                    else send(9, 0, 0xEF, [5, 0x49], 500);
                 }
                 else if(!channel.sim_sent && subscribed(channel, 9, 0xEF))
                 {
@@ -320,6 +393,15 @@ export function syborg_modem(cpu, irq, network = false, bus = null, audio = null
                     }
                 }
                 return;
+            }
+            // On a cold online boot the TSY waits for the SIM name and the
+            // SMS parameters before it releases startup and messaging clients.
+            if(belle && network)
+            {
+                if(id === 0x33) return reply(0x34, [parameter, 1, ...Array(50).fill(0)]);
+                if(id === 0xBC) return reply(0xBD, [parameter, 0x24]);
+                if(id === 0x19) return reply(0x1A, [parameter, 0x24, 0, 0, 0, 0]);
+                if(id === 0xE4) return reply(0xE5, [0, 0]);
             }
             if(network && id === 0x1D && parameter === 0x2D) return reply(0x1E, [parameter, 1, ...TEST_SIM_IMSI]);
             if(network && id === 0x2D && parameter === 4)
@@ -343,11 +425,29 @@ export function syborg_modem(cpu, irq, network = false, bus = null, audio = null
             }
             if(id === 0x36) return reply(0x37, [0, 1, 0x2C, 8, 2, 0, 0, 0, 0, 0]);
         }
+        if(network && belle && resource === 0xC8)
+        {
+            if(id === 0)
+            {
+                // ETel completes the immediate registration query on the indication.
+                const registration = mtc_state === 0x0A ? [0, 1, 0, 4, 5, 0] : BELLE_HOME_REGISTRATION;
+                reply(2, registration);
+                send(resource, 0, 1, registration);
+                return;
+            }
+            if(id === 0x1A) return reply(0x1B, Array(8).fill(0));
+            if(id === 0x36) return reply(0x37, [0, 1, 0x2C, 4, mtc_state === 0x0A ? 0 : 2, 0]);
+        }
         if(resource === 0x15)
         {
             if(id === 1)
             {
-                if(request.length > 10) mtc_state = parameter;
+                if(request.length > 10)
+                {
+                    const was_offline = mtc_state === 0x0A;
+                    mtc_state = parameter;
+                    if(belle && was_offline !== (parameter === 0x0A)) packet_data?.radio_changed();
+                }
                 return reply(0x64, [0, 0]);
             }
             if(id === 2)
@@ -356,12 +456,13 @@ export function syborg_modem(cpu, irq, network = false, bus = null, audio = null
                 send(0x15, 0, 0xC0, [1, 3]);
                 return;
             }
-            // Startup asks the modem to reset after detecting a changed SIM.
-            // Let the guest finish its disk writes before making the reset visible.
-            if(network && id === 6)
+            // Startup requests a modem reset after a SIM or language change.
+            // Leave time for the file server to finish writing its disks.
+            if((network || belle_offline) && (id === 6 || belle && id === 3))
             {
-                reply(0x69, [0, 0]);
-                reset_at = cpu.clock.now() + RESET_DELAY_MS;
+                power_off = id === 3;
+                reply(power_off ? 0x66 : 0x69, [0, 0]);
+                power_at = cpu.clock.now() + POWER_DELAY_MS;
                 return;
             }
             if(id === 0x16) return reply(0x79, [0, Number(mtc_state === 1 || mtc_state === 4 || mtc_state === 5)]);
@@ -387,48 +488,70 @@ export function syborg_modem(cpu, irq, network = false, bus = null, audio = null
             send(resource, transaction, 0x35, request.subarray(10, 16), delay);
             return;
         }
+        if(belle && resource === 0x0B && id === 0x66 && request.length === 28 &&
+            request[11] === 1 && request[12] === 9 && request[13] === 16)
+            return reply(0x67, [0, 0, 0, 0, 0, 0]); // No hardware processing sub-blocks.
+        if(belle && resource === 0xF3 && id === 0x51 && request.length === 24 && request[14] === 0 &&
+            request[15] === 1 && request[16] === 0 && request[17] === 0x72 && request[18] === 0 && request[19] === 8)
+        {
+            reply(0x52, [0, 0]);
+            sync_audio_clock(request[21] !== 0);
+            return;
+        }
         if(packet_data?.control(port, request, send)) return;
-        const fixed = REPLIES.get(resource << 8 | id);
+        const key = resource << 8 | id;
+        const fixed = (belle ? BELLE_REPLIES.get(key) : undefined) || REPLIES.get(key);
         if(fixed) reply(...fixed);
     }
 
     const ports = [0xC0019000, 0xC001B000].map((address, index) =>
         create_port(cpu, address, irq.source(15 + index),
-            (channel, request, send) => respond(index, channel, request, send),
+            (channel, request, send, sync_audio_clock) => respond(index, channel, request, send, sync_audio_clock),
             (key, packet) => packet_data?.send_data(index, key, packet),
-            key => packet_data?.close_channel(index, key)));
-    const packet_data = network && bus ? syborg_packet_data(bus, ports) : null;
+            (key, opened) => packet_data?.channel_changed(index, key, opened), belle_offline, frame => {
+                if(!belle || frame[3] !== 0xF3 || frame[9] !== 0x35) return;
+                const data = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+                const consumed = audio?.consumed_position(data.getUint16(10));
+                if(consumed !== null && consumed !== undefined) data.setUint32(12, consumed);
+            }));
+    const packet_data = network && bus ? syborg_packet_data(bus, ports, belle, () => !belle || mtc_state !== 0x0A) : null;
     return {
         poll(now)
         {
-            if(reset_at !== null && reset_at <= now)
+            if(power_at !== null && power_at <= now)
             {
-                reset_at = null;
-                cpu.wm.exports["a64_request_reset"]();
+                const request = power_off ? "a64_request_power_off" : "a64_request_reset";
+                power_at = null;
+                power_off = false;
+                cpu.wm.exports[request]();
             }
-            return Math.min(ports[0].poll(now), ports[1].poll(now), reset_at === null ? Infinity : reset_at - now);
+            return Math.min(ports[0].poll(now), ports[1].poll(now), power_at === null ? Infinity : power_at - now);
         },
         reset()
         {
             mtc_state = 1;
-            reset_at = null;
+            power_at = null;
+            power_off = false;
             packet_data?.reset();
             ports.forEach(port => port.reset());
         },
         get_state()
         {
             const state = [mtc_state, ports.map(port => port.get_state())];
-            if(reset_at !== null || packet_data) state.push(reset_at);
-            if(packet_data) state.push(packet_data.get_state());
+            if(power_at !== null || packet_data) state.push(power_at);
+            if(packet_data || power_off) state.push(packet_data?.get_state() ?? null);
+            if(power_off) state.push(true);
             return state;
         },
-        set_state([mode, state, deadline = null, packet_state = null])
+        set_state([mode, state, deadline = null, packet_state = null, pending_power_off = false])
         {
             mtc_state = mode;
-            reset_at = deadline;
+            power_at = deadline;
+            power_off = pending_power_off;
             ports.forEach((port, index) => port.set_state(state[index]));
             if(packet_state) packet_data?.set_state(packet_state);
             else packet_data?.reset();
+            if(belle && mtc_state === 0x0A) packet_data?.radio_changed();
         },
         network_status() { return packet_data?.status() || null; },
     };

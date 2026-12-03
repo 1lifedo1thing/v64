@@ -2,7 +2,7 @@
 import { h } from "./dom.js";
 import { bind_phone_touch } from "./phone_touch.js";
 import { SYBORG_PROFILE } from "../../symbian/syborg_profile.js";
-import { SYBORG_DEVICE } from "../../symbian/catalog.js";
+import { SYBORG_DEVICE, SYBORG_N8_DEVICE } from "../../symbian/catalog.js";
 
 const KEYBOARD = new Map([
     ["Enter", 0x03], ["NumpadEnter", 0x03], ["Backspace", 0x01], ["Escape", 0x04], ["Space", 0x05],
@@ -15,6 +15,8 @@ for(const digit of "0123456789")
     KEYBOARD.set("Digit" + digit, digit.charCodeAt(0));
     KEYBOARD.set("Numpad" + digit, digit.charCodeAt(0));
 }
+const N8_KEYBOARD = new Map([...KEYBOARD, ["F8", 0xB4], ["F4", 0xA6], ["F11", 0xA2], ["F12", 0xA3],
+    ["F13", 0xB3], ["F14", 0xAB], ["F15", 0xE2]]);
 
 /**
  * @param {HTMLElement} screen
@@ -22,14 +24,15 @@ for(const digit of "0123456789")
  * @param {(x: number, y: number, down: boolean) => void} send_touch
  * @param {() => boolean} ready
  */
-export function syborg_controls(screen, send_key, send_touch, ready)
+export function syborg_controls(screen, send_key, send_touch, ready, device = SYBORG_DEVICE)
 {
     const { width, height } = SYBORG_PROFILE.screen;
-    const { front, side, top } = SYBORG_DEVICE.controls;
-    const stage = h("section.syborg-phone", { "aria-label": SYBORG_DEVICE.name + " controls" });
+    const { front, side, top } = device.controls;
+    const keymap = device === SYBORG_N8_DEVICE ? N8_KEYBOARD : KEYBOARD;
+    const stage = h("section.syborg-phone", { "aria-label": device.name + " controls" });
     screen.replaceWith(stage);
     screen.classList.add("syborg-touch-screen");
-    screen.setAttribute("aria-label", SYBORG_DEVICE.name + " touchscreen");
+    screen.setAttribute("aria-label", device.name + " touchscreen");
     screen.tabIndex = 0;
     const controls = new AbortController();
     const listeners = { signal: controls.signal };
@@ -102,7 +105,7 @@ export function syborg_controls(screen, send_key, send_touch, ready)
         held.clear();
     }
     screen.addEventListener("keydown", event => {
-        const scan = KEYBOARD.get(event.code);
+        const scan = keymap.get(event.code);
         if(scan === undefined || event.ctrlKey || event.metaKey || event.altKey || !ready()) return;
         event.preventDefault();
         if(held.has(event.code)) return;

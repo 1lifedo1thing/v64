@@ -31,6 +31,7 @@ export const A64_PROFILES = {
  */
 export const ARM32_PROFILES = {
     "arm1136-r2": ["arm1136-r2", 1, 54],
+    "arm1176": ["arm1176", 1, 134],
     "cortex-a8": ["cortex-a8", 1, 14],
     "cortex-a9": ["cortex-a9", 1, 70],
     "cortex-a15": ["v86-arm32-v1", 1, 6],

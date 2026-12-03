@@ -11,8 +11,10 @@ const mode = query.get("gpu");
 const game = query.get("game");
 const bantumi = game === "bantumi";
 const game_fixture = "/build/syborg-s0/s7-games/";
+const fixture_override = query.get("fixture");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const firmware = path => ({ url: (bantumi ? game_fixture + "firmware/" : "/build/syborg-s0/reference/") + path });
+const firmware_dir = query.get("firmware") || (bantumi ? game_fixture + "firmware/" : "/build/syborg-s0/reference/");
+const firmware = path => ({ url: new URL(path, new URL(firmware_dir, location.href)).href });
 let renderer, vm, home_ready = false;
 
 if(mode === "unavailable" && navigator.gpu)
@@ -100,13 +102,13 @@ async function start()
     if(game && !bantumi && game !== "classicube") throw new Error("Unsupported native game fixture " + game);
     const seed_name = query.get("seed") === "fallback" ? "C-fallback.img" : "C.img";
     const fixture_name = game ? "syborg-s7-" + game : "syborg-s6";
-    const storage_key = fixture_name + "-" + seed_name;
+    const storage_key = fixture_name + "-" + seed_name + (fixture_override ? "-" + fixture_override : "");
     let filename = window.sessionStorage.getItem(storage_key);
     let disks = await navigator.storage.getDirectory();
     for(const dir of ["v86", "disks"]) disks = await disks.getDirectoryHandle(dir, { create: true });
     if(!filename)
     {
-        const fixture = bantumi ? game_fixture : game === "classicube" ? game_fixture + "classicube/" : "/build/syborg-s0/s6-probe/";
+        const fixture = fixture_override || (bantumi ? game_fixture : game === "classicube" ? game_fixture + "classicube/" : "/build/syborg-s0/s6-probe/");
         const card_name = query.get("seed") === "fallback" ? "E-fallback.img" : "E.img";
         const [seed, card] = await Promise.all([fetch(fixture + seed_name), fetch(fixture + card_name)]);
         if(!seed.ok || !card.ok) throw new Error("Prepare " + seed_name + " and " + card_name + " in " + fixture);
@@ -124,7 +126,7 @@ async function start()
         cpu_worker: true, screen_container: screen, wasm_path: "/build/v86-arm64.wasm", cpu_worker_url: "/build/cpu-worker.js",
         disable_mouse: true, disable_keyboard: true, disable_speaker: true,
         symbian: { manifest: firmware("manifest.json"), rom: firmware("ROM.img"), rofs: firmware("ROM.rofs"),
-            devicetree: firmware("syborg.dtb"), webgpu: mode !== "off",
+            devicetree: firmware("syborg.dtb"), webgpu: mode !== "off", install_bridge: !!fixture_override,
             nvmemory: { url: "opfs:v86/disks/" + filename, disk_option: "read_write" },
             nvmemory2: { url: "opfs:v86/disks/card-" + filename, disk_option: "read_write" } },
     });

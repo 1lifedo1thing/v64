@@ -10,11 +10,11 @@ const ID = 0, OFFSET = 1, SIZE = 2, DIRECTION = 3, EXECUTE = 4, SHARED_BASE = 5,
     SECTORS = 6, SHARED_SIZE = 7, STATUS = 8, ENABLE = 9;
 
 // The reference launcher attaches a blank card when nvmemory2 is omitted.
-// Only sectors the guest changes take host memory.
-export function blank_syborg_card()
+// Initial formats can write zeros across the full disk. Only nonzero blocks
+// need new allocations because the underlying disk has no data.
+export function blank_syborg_card(byte_length = SYBORG_PROFILE.default_card_size)
 {
-    const byte_length = SYBORG_PROFILE.default_card_size;
-    const overlay = new WriteOverlay(byte_length, undefined, "Syborg transient E:");
+    const overlay = new WriteOverlay(byte_length, undefined, "Syborg transient E:", true);
     return {
         byteLength: byte_length,
         seed_identity: "blank-syborg-card",

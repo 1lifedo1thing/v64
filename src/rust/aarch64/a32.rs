@@ -1670,7 +1670,7 @@ fn a32_swap(word: u32, arm1136: bool) -> Result<Flow, Exception> {
 /// A32 synchronization primitives: swap, exclusives and acquire/release.
 fn a32_synchronization(word: u32, pc: u32) -> Result<Flow, Exception> {
     if word & 0x0FB0_0FF0 == 0x0100_0090 {
-        let legacy = arm1136();
+        let legacy = armv6();
         // Cortex-A8 has no SCTLR.SW enable bit (DDI 0344K, table 3-46).
         // Cortex-A9 gates legacy swaps with SCTLR.SW (DDI 0388I, table 4-35).
         if legacy

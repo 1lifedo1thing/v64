@@ -68,8 +68,9 @@ BackdoorA32.prototype.reset = function()
  * @param {boolean} write
  * @return {?Array<!Array<number>>} [physical address, bytes]
  */
-BackdoorA32.prototype.ranges = function(address, length, write, cpu = this.cpu)
+export function a32_user_ranges(address, length, write, cpu)
 {
+    if(address !== (address >>> 0) || !Number.isSafeInteger(length) || length < 0 || address + length > 0x100000000) return null;
     const ranges = [];
     for(let at = address >>> 0, end = (address >>> 0) + length; at < end;)
     {
@@ -82,6 +83,11 @@ BackdoorA32.prototype.ranges = function(address, length, write, cpu = this.cpu)
         at += n;
     }
     return ranges;
+}
+
+BackdoorA32.prototype.ranges = function(address, length, write, cpu = this.cpu)
+{
+    return a32_user_ranges(address, length, write, cpu);
 };
 
 /** @return {?Uint8Array} the user buffer's bytes, or null at a fault */

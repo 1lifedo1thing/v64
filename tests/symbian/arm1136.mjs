@@ -52,10 +52,9 @@ try
         assert.equal(cpu.ram_offset(0, 4), 0);
         assert.equal(cpu.ram_offset(0x40000000, 4), -1);
         assert.deepEqual([...cpu.mem8.subarray(0, 4)], [...readFileSync(binary).subarray(0, 4)]);
-        const result = new DataView(cpu.wasm_memory.buffer, cpu.mem8.byteOffset + 0x800, 172);
-        const registers = new DataView(cpu.wasm_memory.buffer, cpu.state_base);
-        const value = offset => result.getUint32(offset, true);
-        const saved_remap = () => [0, 4, 8, 12].map(offset => registers.getUint32(STATE_OFFSETS.a32_mem_remap + offset, true));
+        const value = offset => new DataView(cpu.wasm_memory.buffer, cpu.mem8.byteOffset + 0x800, 172).getUint32(offset, true);
+        const register = offset => new DataView(cpu.wasm_memory.buffer, cpu.state_base).getUint32(offset, true);
+        const saved_remap = () => [0, 4, 8, 12].map(offset => register(STATE_OFFSETS.a32_mem_remap + offset));
         const step = until => {
             for(let i = 0; i < 250 && !until(); i++) a64_worker_slice(1);
             assert.ok(until(), `probe timed out at ${cpu.read_pc()}`);
@@ -78,7 +77,7 @@ try
         assert.deepEqual([152, 156, 160, 164, 168].map(value), [0, 0, 4, 0, 9]);
         assert.deepEqual(saved_remap(), encoded);
         const wrong = cpu.get_state(true);
-        wrong[4].at(-1)[0] = "other ROM";
+        wrong[4].find(device => typeof device?.[0] === "string" && device[0].startsWith("diagnostic:"))[0] = "other ROM";
         assert.throws(() => cpu.validate_state(wrong), /same Syborg firmware/);
         const old_board = cpu.get_state(true);
         old_board[103][0] = "nokia-n97";
@@ -87,18 +86,18 @@ try
         await emulator.restart("power-on");
         assert.equal(value(40), 0);
         assert.equal(Number(cpu.read_pc()), 0);
-        assert.equal(registers.getUint32(STATE_OFFSETS.a32_fpinst2, true), 0);
+        assert.equal(register(STATE_OFFSETS.a32_fpinst2), 0);
         assert.deepEqual(saved_remap(), [0, 0, 0, 0]);
         await emulator.restore_state(state);
         assert.equal(value(40), 0xAA);
-        assert.equal(registers.getUint32(STATE_OFFSETS.a32_fpinst2, true), 0x98);
+        assert.equal(register(STATE_OFFSETS.a32_fpinst2), 0x98);
         assert.deepEqual(saved_remap(), encoded);
         const pre_remap = cpu.save_core_state().subarray(0, -40);
         cpu.load_core_state(pre_remap);
         assert.deepEqual(saved_remap(), [0, 0, 0, 0]);
-        assert.equal(registers.getUint32(STATE_OFFSETS.a32_fpinst2, true), 0x98);
+        assert.equal(register(STATE_OFFSETS.a32_fpinst2), 0x98);
         cpu.load_core_state(pre_remap.subarray(0, -8));
-        assert.equal(registers.getUint32(STATE_OFFSETS.a32_fpinst2, true), 0);
+        assert.equal(register(STATE_OFFSETS.a32_fpinst2), 0);
         console.log("PASS: ARM1136 identity, VFPv2 context, ARM/Thumb interworking, exceptions, MMU and CP15 remap");
     }
     finally

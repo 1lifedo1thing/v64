@@ -75,3 +75,18 @@ test("Syborg audio rejects invalid DMA and plays mono at its actual sample rate"
     assert.equal(mmio.read(0x12C, 4), 0);
     assert.deepEqual(output.slice(-2), [["dac-reset", undefined], ["dac-disable", undefined]]);
 });
+
+test("Belle DSP clock latches both timestamps and accepts pre-clock audio state", () => {
+    const { audio, mmio, advance } = fixture();
+    const legacy = audio.get_state();
+    assert.equal(mmio.read(0x2C, 4), 0);
+    advance(174.5);
+    mmio.write(0x28, 4, 0x345);
+    assert.deepEqual([0x24, 0x28, 0x2C].map(offset => mmio.read(offset, 4)), [174, 0x345, 1]);
+    const saved = audio.get_state();
+    advance(40);
+    audio.set_state(legacy);
+    assert.deepEqual([0x24, 0x28, 0x2C].map(offset => mmio.read(offset, 4)), [0, 0, 0]);
+    audio.set_state(saved);
+    assert.deepEqual([0x24, 0x28, 0x2C].map(offset => mmio.read(offset, 4)), [174, 0x345, 1]);
+});

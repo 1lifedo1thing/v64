@@ -15,6 +15,8 @@
 //   node tests/app/browser_runner.mjs <page> [query arguments...]
 //   node tests/app/browser_runner.mjs tests/app/store_test.html
 // Needs Chrome (CHROME); TIMEOUT_MS (default 300000); BROWSER_DEBUG_PORT (DevTools).
+// BROWSER_RELEASE_ROOT serves the isolated Pages build. BROWSER_FIXTURE_ROOTS is
+// a comma-separated list of private build directories used by the test harness.
 // BROWSER_MANUAL=1 prints a URL for an already-running local browser.
 // BROWSER_PROFILE keeps a caller-owned disposable profile; BROWSER_PORT
 // preserves its origin for checkpoint benchmarks. BROWSER_WASM overrides
@@ -24,6 +26,9 @@
 // BROWSER_CPU_WORKER, BROWSER_GLES_PLUGIN and BROWSER_WEBGPU_BUNDLE select saved JS controls for
 // performance comparisons without overwriting shared build outputs.
 // BROWSER_APP selects the saved VM-manager bundle for configuration comparisons.
+// BROWSER_RELEASE_ROOT serves the packaged site with no checkout fallback for
+// application requests. BROWSER_FIXTURE_ROOTS is a comma-separated list of
+// repository directories containing private test media or local evidence.
 // BROWSER_PROCESS_METRICS=1 adds this Chrome's cumulative per-process CPU
 // seconds to /__host_metrics (requires BROWSER_DEBUG_PORT). Sample outside
 // timed work; these are diagnostic brackets, never an FPS denominator.
@@ -37,6 +42,20 @@ import { fileURLToPath } from "node:url";
 import { create_disk_service } from "../../tools/disk-service.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const release_root = process.env.BROWSER_RELEASE_ROOT && fs.realpathSync(process.env.BROWSER_RELEASE_ROOT);
+const fixture_roots = (process.env.BROWSER_FIXTURE_ROOTS || "").split(",").filter(Boolean)
+    .map(name => path.resolve(root, name));
+// Fixtures have their own directory below the checkout's build/. Reject a
+// broad mount that could provide a missing production module from checkout.
+for(const dir of fixture_roots)
+{
+    const relative = path.relative(root, dir);
+    if(!relative.startsWith("build" + path.sep) || fs.realpathSync(dir) !== dir ||
+        release_root && (dir === release_root || dir.startsWith(release_root + path.sep) ||
+            fs.existsSync(path.join(release_root, relative))))
+        throw new Error("Expected a private build fixture directory: " + dir);
+}
+const release_files = new Set();
 const page = process.argv[2];
 if(!page)
 {
@@ -45,7 +64,7 @@ if(!page)
 }
 const args = process.argv.slice(3);
 const with_service = args.includes("service=1");
-const ISOLATION = args.includes("isolated=1") ? { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" } : {};
+const ISOLATION = release_root || args.includes("isolated=1") ? { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" } : {};
 const AUTOPLAY = args.includes("autoplay=1");
 // (webgpu=1: WebGPU on in headless Chrome, as tests/gles/chrome_renderer.mjs has it, and no throttling of a long run's timers)
 const WEBGPU = args.includes("webgpu=1");
@@ -276,10 +295,45 @@ const server = http.createServer(async (req, res) =>
         address.pathname === "/build/vcpu-worker.js" ? process.env.BROWSER_VCPU_WORKER :
         address.pathname === "/build/v86-gles.js" ? process.env.BROWSER_GLES_PLUGIN :
         address.pathname === "/build/glbridge/libv86-webgpu.js" ? process.env.BROWSER_WEBGPU_BUNDLE : null;
-    const file = override ? path.resolve(override) : path.resolve(root, "." + decodeURIComponent(address.pathname));
-    if(!file.startsWith(root)) { res.writeHead(403).end(); return; }
+    const relative = decodeURIComponent(address.pathname).replace(/^\/+/, "") || "index.html";
+    const checkout_file = path.resolve(root, relative);
+    if(!checkout_file.startsWith(root)) { res.writeHead(403).end(); return; }
+    let file = override ? path.resolve(override) : checkout_file;
+    let boundary;
+    if(release_root)
+    {
+        const referrer = req.headers.referer && new URL(req.headers.referer, "http://localhost").pathname;
+        // The acceptance pages import storage inspectors and guest controls
+        // from source. Production bundles, workers, firmware packs and WASM
+        // must always resolve inside the actual release.
+        const test_module = /^(src|lib)\/.+\.m?js$/.test(relative) &&
+            /^\/(tests|src|lib)\/.+\.(?:html|m?js)$/.test(referrer || "");
+        const fixture = fixture_roots.find(dir => checkout_file.startsWith(dir + path.sep));
+        if(!relative.startsWith("tests/") && !fixture && !test_module)
+        {
+            boundary = release_root;
+            file = path.resolve(release_root, relative);
+            if(!file.startsWith(release_root + path.sep)) { res.writeHead(403).end(); return; }
+            if(!release_files.has(relative))
+            {
+                release_files.add(relative);
+                console.log("[release] " + relative);
+            }
+        }
+        else
+        {
+            boundary = fixture || path.join(root, relative.split("/")[0]);
+            file = checkout_file;
+        }
+    }
+    else if(!file.startsWith(root)) { res.writeHead(403).end(); return; }
     let size;
-    try { size = fs.statSync(file).isFile() ? fs.statSync(file).size : -1; }
+    try
+    {
+        if(boundary && !fs.realpathSync(file).startsWith(boundary + path.sep)) { res.writeHead(403).end(); return; }
+        const stat = fs.statSync(file);
+        size = stat.isFile() ? stat.size : -1;
+    }
     catch(e) { size = -1; }
     if(size < 0) { res.writeHead(404).end(); return; }
     const type = TYPES[path.extname(file)] || "application/octet-stream";
@@ -301,9 +355,9 @@ const server = http.createServer(async (req, res) =>
         res.end(part);
         return;
     }
-    if(!file.endsWith(".html"))
+    if(!file.endsWith(".html") || boundary && boundary === release_root)
     {
-        // (streamed: a package of a GB)
+        // Stream release pages unchanged. Only the test documents report results.
         res.writeHead(200, { "Content-Type": type, "Accept-Ranges": "bytes", "Content-Length": size, "Cache-Control": "no-store", ...ISOLATION });
         fs.createReadStream(file).pipe(res);
         return;

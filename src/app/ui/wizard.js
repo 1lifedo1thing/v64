@@ -26,8 +26,7 @@ import { N94_PPN } from "../../apple/ppn_geometry.js";
 import { ios_media_size } from "../../ios/boot_media.js";
 import { new_ios_config } from "../vm_config.js";
 import { check_syborg_package, import_syborg_package } from "../symbian_import.js";
-import { SYBORG_DEVICE, SYMBIAN_DEVICES } from "../../symbian/catalog.js";
-import { SYBORG_PROFILE } from "../../symbian/syborg_profile.js";
+import { SYBORG_DEVICE, SYMBIAN_DEVICES, syborg_device } from "../../symbian/catalog.js";
 import { MAX_ARRAY_BUFFER_SIZE_MB } from "../../browser/vm_options.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
@@ -185,7 +184,7 @@ export function open_wizard(options)
                 const s = state.symbian;
                 if(!s.report?.media) return;
                 const abort = state.importing = new AbortController();
-                state.progress = "Preparing " + SYBORG_DEVICE.name + " firmware…";
+                state.progress = "Preparing " + syborg_device(s.device).name + " firmware…";
                 render();
                 try
                 {
@@ -391,7 +390,8 @@ export function open_wizard(options)
             render();
             try
             {
-                const report = await check_syborg_package(file, { signal: checking.signal, progress: symbian_progress });
+                const report = await check_syborg_package(file, { profile: syborg_device(s.device).profile.id,
+                    signal: checking.signal, progress: symbian_progress });
                 if(s.checking === checking) s.report = report;
             }
             catch(error)
@@ -421,6 +421,7 @@ export function open_wizard(options)
                 s.checking?.abort();
                 s.checking = null;
                 s.device = value;
+                if(value) s.name = unique(syborg_device(value).name);
                 s.file = null;
                 s.report = null;
                 state.error = "";
@@ -429,9 +430,10 @@ export function open_wizard(options)
             });
             if(!s.file) symbian_archive.value = "";
             if(!s.device) return device;
+            const phone = syborg_device(s.device);
             return [device, symbian_archive,
                 s.report ? h("p.note", null, "Verified firmware " + s.report.firmware_version) :
-                    h("p.note", null, "Choose the Nokia 5800 RM-356 " + SYBORG_PROFILE.firmware_version +
+                    h("p.note", null, "Choose the " + phone.name + " " + phone.model + " " + phone.profile.firmware_version +
                         " ZIP, RAR or 7z. v86 extracts and prepares it in this browser.")];
         }
 
@@ -780,12 +782,14 @@ export function open_wizard(options)
             if(state.source === "symbian")
             {
                 const s = state.symbian, media = s.report.media;
+                const phone = syborg_device(s.device);
                 const required = /** @type {Array<{size: number}>} */ (Object.values(media)).reduce((sum, disk) => sum + disk.size, 0);
                 const rows = [
-                    ["Device", SYBORG_DEVICE.family + " · " + SYBORG_DEVICE.name + " (" + SYBORG_DEVICE.model + ")"],
+                    ["Device", phone.family + " · " + phone.name + " (" + phone.model + ")"],
                     ["Firmware", s.report.firmware_version],
                     ["Phone memory (C:)", format_size(media.phone.size) + (s.report.seed === "factory" ? " · Factory seed" : " · Blank seed")],
-                    ["Transfer card (E:)", "Add a SIS/SISX transfer card from the console"],
+                    media.mass ? ["Mass memory (E:)", format_size(media.mass.size)] :
+                        ["Transfer card (E:)", "Add a SIS/SISX transfer card from the console"],
                     ["Browser storage", format_size(required)],
                 ];
                 return [h("h3", null, s.name.trim()), h("table.hardware", null, h("tbody", null, rows.map(([label, value]) =>
@@ -817,7 +821,7 @@ export function open_wizard(options)
                     const s = state.symbian;
                     if(!s.device) return "Choose a Symbian device";
                     if(s.checking) return "Checking the firmware…";
-                    return s.report?.media ? "" : "Choose the Nokia 5800 firmware archive";
+                    return s.report?.media ? "" : "Choose the " + syborg_device(s.device).name + " firmware archive";
                 }
                 if(state.source === "ios")
                 {

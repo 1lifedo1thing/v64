@@ -46,6 +46,20 @@ test("reconstructs the linked ROM and rejects invalid or overlapping pageable da
     assert.throws(() => rebuild_eka2_rom(input), /overlapping or truncated source range/);
 });
 
+test("validates Belle's raw unpaged records and matching extent fields", () => {
+    const input = rom_page(valid_page);
+    input.writeUInt32LE(input.readUInt32LE(0xF0), 0x164);
+    input.writeUInt32LE(input.readUInt32LE(0xF4), 0x168);
+    input.writeUInt16LE(0x1000, 0x304);
+    input[0x306] = 1;
+    assert.equal(rebuild_eka2_rom(input).bytes.length, 0x2000);
+
+    input[0x307] = 1;
+    assert.throws(() => rebuild_eka2_rom(input), /invalid unpaged ROM record/);
+    input.writeUInt32LE(0x1000, 0x168);
+    assert.throws(() => rebuild_eka2_rom(input), /unsupported ROM header/);
+});
+
 test("extends a trimmed FAT16 volume only when the rest of its data area is free", () => {
     const data = fat_payload();
     const uda = inspect_fat16_uda(data, "UDA fixture");

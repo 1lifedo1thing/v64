@@ -19,7 +19,7 @@ export function symbian_worker_asset(name)
 export async function open_symbian_archive(file)
 {
     if(!file?.size || file.size > MAX_ARCHIVE)
-        throw new Error("Choose a Nokia 5800 firmware archive up to 256 MiB");
+        throw new Error("Choose a Symbian firmware archive up to 256 MiB");
     const signature = new Uint8Array(await file.slice(0, 8).arrayBuffer());
     const format = FORMATS.find(([extension, , bytes]) =>
         file.name.toLowerCase().endsWith(extension) && bytes.every((byte, index) => signature[index] === byte));

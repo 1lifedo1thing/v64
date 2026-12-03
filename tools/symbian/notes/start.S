@@ -17,6 +17,7 @@ _E32Startup:
 2:
     b 2b
 .size _E32Startup, . - _E32Startup
+#ifndef V86_BELLE
 .section .rodata.symbian_exception,"a",%progbits
 .balign 4
 .global Symbian$$CPP$$Exception$$Descriptor
@@ -24,4 +25,5 @@ _E32Startup:
 Symbian$$CPP$$Exception$$Descriptor:
     .word __symbian_exidx_start, __symbian_exidx_end, __symbian_code_start, __ro_end
 .size Symbian$$CPP$$Exception$$Descriptor, 16
+#endif
 .section .note.GNU-stack,"",%progbits

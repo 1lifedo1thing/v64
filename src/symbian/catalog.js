@@ -1,7 +1,8 @@
-import { SYBORG_MACHINE, SYBORG_PROFILE } from "./syborg_profile.js";
+import { SYBORG_MACHINE, SYBORG_N8_PROFILE, SYBORG_PROFILE } from "./syborg_profile.js";
 
 // Each listed device has a firmware importer and a machine implementation.
 export const SYBORG_DEVICE = {
+    profile: SYBORG_PROFILE,
     id: SYBORG_MACHINE, family: "S60v5", name: "Nokia 5800", model: SYBORG_PROFILE.model,
     // RM-356's WSINI hardware layout events, EStdKeyDeviceB/A.
     orientation_keys: { 0: 0xAF, 90: 0xAE },
@@ -25,5 +26,19 @@ export const SYBORG_DEVICE = {
         ],
     },
 };
-export const SYMBIAN_DEVICES = [SYBORG_DEVICE];
+// RM-596 switch.dll uses the same side-key scan codes as the 5800.
+// Its only front key is Menu. Rotation is delivered by the sensor.
+export const SYBORG_N8_DEVICE = {
+    profile: SYBORG_N8_PROFILE,
+    id: SYBORG_N8_PROFILE.id, family: "Belle Refresh", name: "Nokia N8", model: SYBORG_N8_PROFILE.model,
+    orientation_keys: null,
+    controls: {
+        front: SYBORG_DEVICE.controls.front.filter(key => key.id === "menu"),
+        side: SYBORG_DEVICE.controls.side,
+        top: SYBORG_DEVICE.controls.top.filter(key => key.id === "power"),
+    },
+};
+export const SYMBIAN_DEVICES = [SYBORG_DEVICE, SYBORG_N8_DEVICE];
+export const syborg_device = id => SYMBIAN_DEVICES.find(device => device.id === id);
 export const SYBORG_MEDIA = { manifest: "Manifest", rom: "System ROM", rofs: "Read-only file system", devicetree: "Device tree", phone: "Phone memory (C:)" };
+export const SYBORG_N8_MEDIA = { ...SYBORG_MEDIA, mass: "Mass memory (E:)" };

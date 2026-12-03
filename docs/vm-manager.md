@@ -15,7 +15,7 @@ settings, rename, export, delete.
 
 - **New virtual machine…** opens the wizard: where the system comes from (a
   CD or floppy image, an installed hard disk image, a kernel and initrd, an
-  Android image package (below), [iPhone firmware](ios.md), or later), the system (a preset: DOS, Windows 3.x to 8.1, Linux 32-bit,
+  Android image package (below), [iPhone firmware](ios.md), [Nokia N8 firmware](symbian-n8-belle-reference.md), or later), the system (a preset: DOS, Windows 3.x to 8.1, Linux 32-bit,
   x86_64, arm64 and ARM 32-bit, Android arm64, ARM 32-bit, x86_64 and x86 (the last two not verified: Android-x86's
   ISOs, never tried here), or other), the name, the hard disk, and a
   summary. A preset sets all the hardware; it says whether that setting was
@@ -220,6 +220,13 @@ iOS 9, the runtime files and cross-origin isolation headers. Downloads must
 match the verified release/build bytes; a home page returning 200 cannot mask
 a missing helper or an HTML fallback. To check an existing deployment locally,
 build the matching `build/pages` first, then pass its URL to this command.
+
+For Nokia 5800 and N8 firmware, the workflow runs
+`node tools/symbian/check-pages.mjs build/pages` before upload. It checks the
+component requested by each original-firmware importer, the archive decoder,
+the import worker and the Belle ScreenPlay runtime. After upload it downloads
+the same files from the deployment URL and checks their contents. A production
+release also checks the public site at `https://v64-2ys.pages.dev`.
 
 The site holds no disk images: the library's machines use the images their
 users give (a file, a URL, a browser disk, the disk service).

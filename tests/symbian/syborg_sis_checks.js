@@ -15,6 +15,14 @@ const controller_sha256 = [
     "88913b0ddc94d8d80feb1aa91440ab109e3577e4dba1733fc7b4d8de2e6fb8a9",
     "b2da95a9c2c1d9a920c09ef1826199623a5728ffa5ea3d9f787feb61a5deb85c",
 ];
+const belle_executable_sha256 = [
+    "a2e4e028dc1d30445c1a3499560724333377670a70e7b5abb993975fdcb3e88e",
+    "22e8effb838dde3a6e9141f15986fedd820a0723b387234c6e7ecb1a5a498aee",
+];
+const belle_controller_sha256 = [
+    "2fd40fcb1448e0905b8cd402fd5fdb6295febd2da5ab334809608b1f80056a6d",
+    "52b7d4d91c58ee19a48c6a959067b5fac107d18de78172f49f7169f1b39cb3af",
+];
 const installed_paths = [
     "sys/bin/v86_notes.exe",
     "private/10003a3f/import/apps/v86_notes_reg.rsc",
@@ -47,7 +55,7 @@ export async function load_transfer_card()
 }
 
 // Read the stopped or closed guest's own C: volume through a read-only File.
-export async function check_installed_notes(file, version)
+export async function check_installed_notes(file, version, { belle = false, marker = note_marker } = {})
 {
     const files = await Promise.all(installed_paths.map(path => read_fat16_file(file, path)));
     const note = await read_fat16_file(file, "private/" + uid + "/note.txt");
@@ -61,7 +69,9 @@ export async function check_installed_notes(file, version)
             throw new Error("v86 Notes still has files, saved data or an installation record on C:");
         return;
     }
-    const expected = [executable_sha256[version - 1], ...resource_sha256];
+    const executables = belle ? belle_executable_sha256 : executable_sha256;
+    const controllers_sha256 = belle ? belle_controller_sha256 : controller_sha256;
+    const expected = [executables[version - 1], ...resource_sha256];
     const hashes = await Promise.all(files.map(bytes => bytes && digest(bytes)));
     if(hashes.some((hash, index) => hash !== expected[index]))
         throw new Error("The v86 Notes " + version + ".0 executable or resources on C: did not match");
@@ -72,9 +82,20 @@ export async function check_installed_notes(file, version)
     const word = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
     // The installed controller holds a length word followed by the signed SIS controller body.
     if(!control || control.length < 4 || word(control) !== control.length - 4 ||
-        await digest(control.subarray(4)) !== controller_sha256[version - 1] ||
+        await digest(control.subarray(4)) !== controllers_sha256[version - 1] ||
         !registration || registration.length < 4 || word(registration) !== Number.parseInt(uid, 16))
         throw new Error("The v86 Notes " + version + ".0 registry on C: did not match");
-    if(!note || new TextDecoder().decode(note) !== note_marker)
+    if(!note || new TextDecoder().decode(note) !== marker)
         throw new Error("v86 Notes marker differs on C:");
+}
+
+export async function check_belle_delivery(disk, files)
+{
+    for(const file of files)
+    {
+        const folder = /\.sisx?$/i.test(file.name) ? "INSTALL/" : "Transfer/";
+        const bytes = await read_fat32_file(disk, folder + file.name);
+        if(!bytes || await digest(bytes) !== await digest(await file.arrayBuffer()))
+            throw new Error("The guest copy differs on E: " + folder + file.name);
+    }
 }

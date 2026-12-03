@@ -28,7 +28,8 @@ import { make_transfer_card, transfer_card_packages } from "../../symbian/transf
 import { syborg_controls } from "./syborg_controls.js";
 import { hardware_rows } from "./describe.js";
 import { is_state_stream } from "../../state_format.js";
-import { SYBORG_DEVICE } from "../../symbian/catalog.js";
+import { SYBORG_DEVICE, SYBORG_N8_DEVICE } from "../../symbian/catalog.js";
+import { SYBORG_N8_PROFILE } from "../../symbian/syborg_profile.js";
 import { ios_restore, ios_saved_label } from "../../ios/catalog.js";
 
 /** @typedef {import("../vm_config.js").VMConfig} VMConfig */
@@ -325,7 +326,7 @@ export async function open_console(root, target)
             }
             if(config.symbian && config.machine.type !== SYBORG_DEVICE.id)
             {
-                fail("This Symbian machine is unavailable. Create a Nokia 5800 VM using an RM-356 firmware archive.");
+                fail("This Symbian machine is unavailable. Choose a supported Nokia firmware archive.");
                 return;
             }
             // (one tab at a time: its lock, held until it powers off or the tab closes)
@@ -396,7 +397,11 @@ export async function open_console(root, target)
             if(config.symbian?.webgpu)
             {
                 try { await load_graphics_proxy(); }
-                catch(e) { console.warn("Using the Symbian software display: " + e.message); }
+                catch(e)
+                {
+                    if(config.symbian.device === SYBORG_N8_DEVICE.id) throw e;
+                    console.warn("Using the Symbian software display: " + e.message);
+                }
             }
             // (an emulator image's GLES on the host's GPU, docs/plan/gles-proxy-plan.md
             // E5: the WebGPU renderer's bundle; without WebGPU the guest's CPU
@@ -672,7 +677,7 @@ function console_ui(layout, emulator, ctx)
         if(running) tick();
         running = false;
         clearInterval(interval);
-        if(iphone && !powered_off && await emulator.power_state() === "S5")
+        if((iphone || symbian?.device === SYBORG_N8_DEVICE.id) && !powered_off && await emulator.power_state() === "S5")
         {
             await power_off(false);
             return;
@@ -758,7 +763,9 @@ function console_ui(layout, emulator, ctx)
     const phone_ready = () => running && !powered_off;
     const phone_touch = (x, y, down) => emulator.symbian_set_touch(x, y, down);
     const phone_key = (code, down) => emulator.symbian_send_key(code, down);
-    const phone_screen = syborg ? syborg_controls(layout.screen_container, phone_key, phone_touch, () => phone_ready() && !symbian_operation) : null;
+    const phone_device = options.cpu_profile === SYBORG_N8_PROFILE.cpu ? SYBORG_N8_DEVICE : SYBORG_DEVICE;
+    const phone_screen = syborg ? syborg_controls(layout.screen_container, phone_key, phone_touch,
+        () => phone_ready() && !symbian_operation, phone_device) : null;
     const release_phone = () => phone_screen?.release();
     if(symbian) emulator.add_listener("emulator-stopped", release_phone);
 
@@ -787,6 +794,33 @@ function console_ui(layout, emulator, ctx)
     {
         const { config, store } = ctx;
         if(!config?.symbian || !store) return;
+        const while_available = action => {
+            if(symbian_operation || powered_off) throw new Error("The " + phone_device.name + " is busy. Wait for the current operation and try again.");
+            return symbian_exclusive(action)();
+        };
+        if(phone_device === SYBORG_N8_DEVICE)
+        {
+            let packages = [];
+            await show_file_transfer((files, signal) => while_available(async () => {
+                for(const { file } of files) await emulator.symbian_send_file(file, signal);
+                signal.throwIfAborted();
+                packages = files.filter(entry => entry.folder === "INSTALL").map(entry => entry.file.name);
+            }), phone_device.name, true);
+            if(packages.length && !powered_off)
+            {
+                const name = await choose_install_package(packages);
+                if(name)
+                {
+                    try
+                    {
+                        const status = await emulator.symbian_install_package(name);
+                        if(status) throw new Error("Symbian could not open " + name + " (error " + status + ")");
+                    }
+                    catch(error) { await inform("Could not open the installer", error.message); }
+                }
+            }
+            return;
+        }
         const sd = config.symbian.sd;
         if(sd?.kind === "browser")
         {
@@ -812,7 +846,7 @@ function console_ui(layout, emulator, ctx)
         function card_slot(current)
         {
             if(!current?.symbian || current.suspended)
-                throw new Error("Finish starting or resuming the " + SYBORG_DEVICE.name + " before sending files.");
+                throw new Error("Finish starting or resuming the " + phone_device.name + " before sending files.");
             if(current.symbian.sd)
                 throw new Error("A transfer card is already attached." +
                     " Power off and eject it in Library → Settings → Symbian firmware. Its image stays in Browser disks.");
@@ -845,10 +879,7 @@ function console_ui(layout, emulator, ctx)
             await power_off(false);
             layout.notice.append(h("p", { role: "status" }, "Transfer card saved. Power on again to use it."), transfer_paths(files));
         };
-        await show_file_transfer(files => {
-            if(symbian_operation || powered_off) throw new Error("The " + SYBORG_DEVICE.name + " is busy. Wait for the current operation and try again.");
-            return symbian_exclusive(() => attach_card(files))();
-        }, SYBORG_DEVICE.name);
+        await show_file_transfer(files => while_available(() => attach_card(files)), phone_device.name);
     };
     let transfer_dialog = false;
     const open_transfer = async () => {
@@ -1135,9 +1166,12 @@ function console_ui(layout, emulator, ctx)
             emulator.symbian_set_orientation(angle);
             // Rotate is an explicit layout request. S60's automatic rotation
             // can be suspended while the phone is idle or in a portrait-only app.
-            const scan = SYBORG_DEVICE.orientation_keys[angle];
-            phone_key(scan, true);
-            phone_key(scan, false);
+            const scan = phone_device.orientation_keys?.[angle];
+            if(scan !== undefined)
+            {
+                phone_key(scan, true);
+                phone_key(scan, false);
+            }
         },
     }, "Rotate"));
     /** @param {0 | 90} angle */
