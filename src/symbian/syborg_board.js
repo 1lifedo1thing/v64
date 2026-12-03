@@ -5,6 +5,7 @@ import { DisplayHub } from "../display.js";
 import { sha256_hex } from "../image/sha256.js";
 import { syborg_accelerometer, syborg_orientation } from "./syborg_accelerometer.js";
 import { syborg_audio } from "./syborg_audio.js";
+import { enable_syborg_belle_audio_clock } from "./syborg_belle_audio_clock.js";
 import { syborg_irq_controller, syborg_rtc, syborg_timer, syborg_uart } from "./syborg_devices.js";
 import { syborg_framebuffer } from "./syborg_framebuffer.js";
 import { syborg_graphics } from "./syborg_graphics.js";
@@ -87,6 +88,7 @@ export async function syborg_boot_files(settings)
         throw new Error("The Belle installer bridge requires the pinned RM-596 EStart image and ROM directory");
     const boot_rom = install_rom || rom.slice();
     if(network && s60v5) enable_syborg_isc_data(boot_rom, validation.xip);
+    if(belle) enable_syborg_belle_audio_clock(boot_rom, validation.xip);
     return { profile, rom: boot_rom, rofs, devicetree: platform_dtb, boot_dtb, disks, identity, network, install_bridge: !!install_rom };
 }
 

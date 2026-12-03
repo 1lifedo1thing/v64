@@ -1,4 +1,5 @@
 import { sha256_hex } from "../image/sha256.js";
+import { u16, u32 } from "../android/bytes.js";
 import { find_rofs_file, inspect_fat16_uda, read_sos_rofs, SOS_PREFIX_SIZE } from "./firmware_partitions.js";
 import { fpsx_group_data, parse_fpsx, validate_fpsx_layout } from "./fpsx.js";
 import { rebuild_eka2_rom } from "./rom.js";
@@ -82,7 +83,18 @@ export function verify_syborg_firmware(inputs, profile = SYBORG_PROFILE)
     if(containers.uda)
     {
         const bytes = extract(containers.uda, null, profile);
-        uda = { bytes, ...inspect_fat16_uda(bytes, `${profile.model} UDA`) };
+        if(profile === SYBORG_N8_PROFILE)
+        {
+            // The N8 flashes a contiguous prefix of its FAT32 volume. The remaining sectors are zero.
+            const logical_size = profile.c_seeds.factory.bytes;
+            if(bytes.length > logical_size || u16(bytes, 510) !== 0xAA55 || u16(bytes, 11) !== 512 ||
+                u32(bytes, 32) * 512 !== logical_size)
+                throw new Error("Unexpected RM-596 factory C: volume geometry");
+            const volume = new Uint8Array(logical_size);
+            volume.set(bytes);
+            uda = { bytes: volume, format: "FAT32", logical_size };
+        }
+        else uda = { bytes, ...inspect_fat16_uda(bytes, `${profile.model} UDA`) };
     }
     return { core, rofs, uda, profile };
 }

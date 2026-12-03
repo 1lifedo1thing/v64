@@ -39,19 +39,17 @@ async function read_build(archive, manifest_entry, expected)
         if(entry.size !== record.bytes) throw new Error("Wrong size for " + entry.name);
         return entry;
     });
+    const blank_belle = profile === SYBORG_N8_PROFILE && info.c_seed === "blank";
+    const c_seed = profile === SYBORG_N8_PROFILE && find_entry(siblings, records.c_seed.name, blank_belle);
+    if(c_seed && c_seed.size !== records.c_seed.bytes) throw new Error("Wrong size for " + c_seed.name);
     const files = archive.extract(entries);
     const inputs = Object.fromEntries(roles.map((role, index) => [role, files[index]]));
-    const c_seed = profile === SYBORG_N8_PROFILE && find_entry(siblings, records.c_seed.name, true);
-    if(c_seed)
-    {
-        if(c_seed.size !== records.c_seed.bytes) throw new Error("Wrong size for " + c_seed.name);
-        // Belle's optional 256 MiB blank seed uses the entire extraction budget by itself.
-        [inputs.c_seed] = archive.extract([c_seed]);
-    }
+    // Either Belle seed needs its own extraction batch under the 256 MiB limit.
+    if(c_seed) [inputs.c_seed] = archive.extract([c_seed]);
     progress("Verifying the firmware build…");
     await validate_syborg_artifacts(manifest, inputs, expected);
     // Represent the verified Belle blank image sparsely when writing it to OPFS.
-    if(profile === SYBORG_N8_PROFILE) delete inputs.c_seed;
+    if(blank_belle) delete inputs.c_seed;
     return { ...inputs, manifest };
 }
 
@@ -69,7 +67,10 @@ async function read_original_firmware(archive, expected)
         roles.push(role);
     }
     progress(`Extracting ${profile.name} firmware…`);
-    const files = archive.extract(entries);
+    // N8 system partitions fit in one extraction. Its factory user partition needs a separate batch.
+    const uda_index = profile === SYBORG_N8_PROFILE ? roles.indexOf("uda") : -1;
+    const files = archive.extract(entries.filter((entry, index) => index !== uda_index));
+    if(uda_index >= 0) files.splice(uda_index, 0, ...archive.extract([entries[uda_index]]));
     const inputs = Object.fromEntries(roles.map((role, index) => [role, { name: entries[index].name, bytes: files[index] }]));
     progress("Verifying the original firmware…");
     const firmware = verify_syborg_firmware(inputs, profile);

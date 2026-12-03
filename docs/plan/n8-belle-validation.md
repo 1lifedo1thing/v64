@@ -378,6 +378,8 @@ BROWSER_FOCUS=1 TIMEOUT_MS=1800000 TEST_ARTIFACT_DIR=build/n8-s5/library \
 
 2026-12-02 此流程从空白盘无人值守运行通过。完整日志在 `build/n8-s5/library.log`，挂起与恢复画面在 `library/library-suspend-overlay.png` 和 `library/library-resume-touch.png`。另以 5800 归档实测库入口和原有网络配置，记录于 `build/n8-s5/5800-library.log`。
 
+完整的 0598998 原厂归档现在用 UDA 初始化新 VM 的 C 盘。在空白 E 盘上实测，首页使用 `C:\data\prebuiltmedia\images\backgrounds\Parrot.jpg`，四个快捷方式是 Contacts、Web、Store 和 Maps。后两项的 AppArc 注册位于 C 盘，UID 分别为 `0x2002D07F` 和 `0x20001F63`。从首页点击后，Store 打开原厂欢迎页，Maps 打开首次使用页。截图和串口记录在 `build/n8-factory-review/`。缺少 UDA 的旧包继续使用原有的空白盘。
+
 ## S6 虚拟 SIM 和原厂浏览器
 
 新建 N8 会使用预填的 Wisp 中继。关机后可在 **Edit settings → Symbian firmware** 中更换中继或关闭 **Internet via virtual SIM**。使用构造函数时传入 `symbian.network: true` 和顶层 `network_relay_url`。保留上次离线设定的手机会问是否继续使用 Offline，选择 **No**。主屏出现 **3G** 表示虚拟 SIM 已注册。如果 **Internet** 显示 **No access points**，先在手机里添加接入点。
@@ -389,6 +391,8 @@ BROWSER_FOCUS=1 TIMEOUT_MS=1800000 TEST_ARTIFACT_DIR=build/n8-s5/library \
 
 2026-12-03 在同一台新建 N8 上复测 `http://www.example.org/`。创建接入点前，原厂浏览器显示连接错误，客体数据连接未激活，收发均为 0。添加 `internet` 接入点并刷新原网址后，客体完成 DNS 查询，默认 Wisp 中继返回 HTTP 200，原厂浏览器显示 **Example Domain**。本地前后对照位于 `build/n8-virtual-sim/registered/`，文件名为 `fresh-example-before-apn` 和 `fresh-example-after-apn`。
 
+用完整 UDA 新建的 N8 也复核了首次联网。虚拟 SIM 默认注册到测试网络 001/01，手机显示 **3G**。**Network destinations** 的 **Internet** 已设为默认目的地，条目下方显示 **No access points**。原始 ROFS2 `Z:\private\10281bc3\VariantData_commsdat.xml` 中该分组的接入点引用为空。原厂 Web 此时访问相同网址报错，Wisp 已连接，客体收发均为 0。手动添加一次 `internet` 后，原厂 Web 显示 **Example Domain**，虚拟网卡收到 HTTP 200。接入点截图、前后收发记录及 HTTP 状态行保存在 `build/n8-factory-review/network/`。
+
 本机测试中继依赖 Node 的 `ws` 包。让测试进程可解析该包后运行以下命令，虚拟机中继设为 `wisp://127.0.0.1:19496/`。浏览器和服务日志的六位数应相同。
 
 ```sh
@@ -399,7 +403,7 @@ node tests/symbian/manual/belle_http_relay.cjs 19496
 
 ## S6 原生 3D Lab
 
-**3D Lab** 是附源码的 Belle 测试应用，UID 和 SID 为 `0xE0860606`，应用权限为空。可执行文件通过客体的 EGL 转发库在原生子窗口建立 GLES 1.1 或 2.0 上下文。1.1 使用固定管线，2.0 使用程序化顶点和片元着色器。两者绘制同一个原生可触控立方体。正常交换把窗口交给 GCE 合成，探针使用显式的 `glReadPixels`。浏览器的两种模式通过 WebGL2 执行，逻辑 EGL 上下文分别保存帧缓冲、纹理绑定、顶点数组与常量属性、光栅状态和 GL 错误。着色器程序在最后一个逻辑上下文取消绑定时完成延迟删除。当前 1.1 路径覆盖变换、含 16.16 固定点的顶点、纹理和颜色数组、纹理、深度、混合和模板等操作。固定管线光照、雾化和矩阵调色板尚未实现。[应用源码](../../tools/symbian/belle-3d/app.cc) · [GLES 1.1 执行器](../../tools/symbian/screenplay/gles1_webgl.h)
+**3D Lab** 是附源码的 Belle 测试应用，UID 和 SID 为 `0xE0860606`，应用权限为空。可执行文件通过客体的 EGL 转发库在原生子窗口建立 GLES 1.1 或 2.0 上下文。1.1 使用固定管线，2.0 使用程序化顶点和片元着色器。两者绘制同一个原生可触控立方体。正常交换把窗口交给 GCE 合成，探针使用显式的 `glReadPixels`。浏览器的两种模式通过 WebGL2 执行，逻辑 EGL 上下文分别保存帧缓冲、纹理绑定、顶点数组与常量属性、光栅状态和 GL 错误。着色器程序在最后一个逻辑上下文取消绑定时完成延迟删除。1.1 路径覆盖变换、含 16.16 固定点的顶点、纹理和颜色数组、纹理、深度、混合和模板等操作。[应用源码](../../tools/symbian/belle-3d/app.cc) · [GLES 1.1 执行器](../../tools/symbian/screenplay/gles1_webgl.h)
 
 通过库的 **Send Files…** 发送 `tests/symbian/fixtures/belle-3d-lab.sisx`，用原厂安装器确认测试签名并选择 **C: Phone memory**。按菜单键搜索 `Lab` 后打开应用。底部 **ES 1.1** 和 **ES 2.0** 切换 API，**Turn** 或点击立方体可旋转，**Exit** 返回原厂菜单。每次切换或打开会采六个点，顺序为纹理四象限、半透明近端覆盖并遮挡远端、近端几何范围之外的原像素。两端已通过的探针都精确返回 `e62814 0ad21e 143cf0 e6d214 7d3282 143cf0`。
 
@@ -431,6 +435,18 @@ BROWSER_FOCUS=1 TIMEOUT_MS=1500000 TEST_ARTIFACT_DIR=build/n8-s6/chrome-3d \
 ```
 
 空白盘会先执行原厂向导，已有测试盘时可加 `reuse=1` 并指定相同的浏览器 profile 和服务器端口。WebGL2 的独立像素回归记录在 `build/n8-s6/screenplay-program.log`。2026-12-02 发布版 Chrome 的本地验收记录在 `build/n8-s6/chrome-final-program.log` 和 `build/n8-s6/chrome-final-program/`。QEMU 原厂安装截图、转动前后和重开画面、串口及独立 EGL 复现在 `build/n8-s6/guest/`，对应文件为 `qemu-installer.png`、`lab-qemu-es2.png`、`lab-qemu-turn.png`、`lab-qemu-app-reopened.png`、`lab-qemu-desktop.png`、`qemu-serial.txt` 和 `qemu-egl-share.log`。
+
+### GLES 1.1 光照、雾与矩阵调色板
+
+GLES 1.1 固定管线支持八盏灯、前后面光照、当前法线和法线数组、颜色材质，以及线性、指数和平方指数雾。`GL_OES_matrix_palette` 提供 32 块变换矩阵，每顶点最多三个权重。矩阵索引和权重支持客户数组与缓冲区对象。着色器用加权矩阵变换顶点和法线。[OpenGL ES 1.1 规范](https://registry.khronos.org/OpenGL/specs/es/1.1/es_full_spec_1.1.pdf) · [OES 矩阵调色板规范](https://registry.khronos.org/OpenGL/extensions/OES/OES_matrix_palette.txt)
+
+浏览器像素测试通过 SYGL 调用发布版运行时，读回方向光、点光源和聚光灯、颜色材质、三种雾和调色板混合的结果。调色板用例覆盖索引 0 和 31、固定点权重、缓冲区对象、272 字节的数组步长和加权矩阵对法线的变换。使用同一发布构建启动 Belle 111.040.1511，原厂安装 3D Lab，检查两种 GLES 模式的纹理和深度像素、触摸旋转、退出、重开和返回桌面后的合成。像素记录在 `build/n8-gles-compat/release-pixels.log`，原厂流程记录在 `build/n8-gles-compat/final-native.log` 和 `build/n8-gles-compat/final-native/`。[浏览器像素测试](../../tests/symbian/syborg_screenplay.html)
+
+```sh
+make pages
+BROWSER_RELEASE_ROOT=build/pages node tests/app/browser_runner.mjs \
+  tests/symbian/syborg_screenplay.html webgpu=1 isolated=1
+```
 
 ## S6 客体音频
 
@@ -465,7 +481,7 @@ const { verify_belle_audio } = await import("/tests/symbian/manual/belle_audio.m
 const result = await verify_belle_audio(b, 67, 65);
 ```
 
-2026-12-02 在 RM-596 / 111.040.1511 和 Chrome 158.0.8127.89 上验收通过。44.1 kHz 输出采用 2048 点 FFT。播放的 36 个窗口和恢复后的 54 个窗口均以 990.53 Hz 为峰值，距 997 Hz 测试音小于一个频率分辨单元。暂停的 23 个窗口的 RMS 均为 0，虚拟机和 `AudioContext` 继续运行。`Pause()` 返回 0。原厂 **Music player** 打开 MP3 和 WAV 时均只短暂输出音频，进度停在 `00:00`。Audio Lab 持续输出、暂停并恢复，`GetPosition()` 仍返回 0 毫秒。音频位置报告仍需排查。本地记录为 `build/n8-s6/audio/audio-destination.json`、`audio-install.png`、`audio-native-icon.png` 和 `audio-native-serial.txt`。
+2026-12-02 在 RM-596 / 111.040.1511 和 Chrome 158.0.8127.89 上验收通过。44.1 kHz 输出采用 2048 点 FFT。播放的 36 个窗口和恢复后的 54 个窗口均以 990.53 Hz 为峰值，距 997 Hz 测试音小于一个频率分辨单元。暂停的 23 个窗口的 RMS 均为 0，虚拟机和 `AudioContext` 继续运行。`Pause()` 返回 0，该次测试的 `GetPosition()` 返回 0 毫秒。本地记录为 `build/n8-s6/audio/audio-destination.json`、`audio-install.png`、`audio-native-icon.png` 和 `audio-native-serial.txt`。
 
 使用与 3D Lab 相同的工具链重新构建 Audio Lab。资源预处理可在安装 SDK 的 Linux 上完成，将 `*.rpp` 交给装有 i386 工具链的 Linux 编译。使用 S4 的测试证书和密钥生成可安装包。
 
@@ -486,6 +502,47 @@ node tools/symbian/belle-3d/package.mjs tests/symbian/fixtures/notes-belle-v1.si
 ```
 
 仓库中 SISX 的 SHA-256 为 `f82803848ca87daca74ae44de9ebd665397b90a5f6a2d04cb040e2e6a5929edc`。用 Clang 19 重建的两份 E32 可执行文件逐字节相同，SHA-256 为 `3794ad682e8eacf1914123cbad44d198f9999feb323d13306ff5178cc9e38bb9`。FFmpeg 9.0.2 生成的 WAV 的 SHA-256 为 `9a7cd483b1e63d296aa0b092fc8d84c56e2318c7233a779e9077375c824f69d0`。
+
+### 原厂 Music player
+
+原厂播放器在修复前播放 MP3 和 WAV 时只输出第一段 PCM，计时停在 `00:00`。Belle 通过 Mdaif 控制码 7、8、9 读写 DSP 与客体时钟的配对采样。导入的开源 qembian Mdaif 驱动使用旧版控制码，Belle 启动时在校验过的 ROM 副本中安装时钟适配代码。RAPIDO 写入回执返回实际消费的环形缓冲区位置，开启同步的订阅每 40 毫秒虚拟时间收到 DSP 通知，暂停或关闭音轨会停止通知。挂起文件保存原会话的内存，因此升级前已挂起的 N8 恢复后需正常关机并选 **Power on** 一次，以加载新驱动代码。[ARM 时钟适配源码](../../tools/symbian/syborg-belle-audio-clock.S) · [RAPIDO 消息处理](../../src/symbian/syborg_modem.js)
+
+复用上面的 WAV，并生成 110 秒、44.1 kHz、双声道的 997 Hz MP3。启动正式发布构建的测试页。
+
+```sh
+ffmpeg -hide_banner -loglevel error -y -f lavfi \
+  -i 'aevalsrc=0.28*sin(2*PI*997*t)|0.28*sin(2*PI*997*t):s=44100:d=110' \
+  -map_metadata -1 -metadata title='S6 tone 997 Hz' -c:a libmp3lame -b:a 64k \
+  build/n8-s6/audio/S6tone.mp3
+make pages
+mkdir -p build/n8-music/release
+BROWSER_RELEASE_ROOT=build/pages BROWSER_FIXTURE_ROOTS=build/n8-s1,build/n8-s6/audio \
+  BROWSER_PORT=19194 BROWSER_DEBUG_PORT=19397 BROWSER_PROFILE=/path/to/test/profile \
+  BROWSER_FOCUS=1 TIMEOUT_MS=1500000 TEST_ARTIFACT_DIR=build/n8-music/release \
+  node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html \
+    observe=1 reuse=1 apps=1 capture=1 webgpu=1 isolated=1 autoplay=1
+```
+
+MP3 的 SHA-256 为 `e99a98f226b920a181c6fca3106717dfbd61e5c283df38294a3ebb6f02a3be3a`。测试时让原厂 **Files → E: Mass memory → Transfer** 保持打开，并按名称排序，仅保留上述两个测试音。可用 `b.vm.symbian_send_file` 传入两份音频。分别从该目录调用验收器，完成 WAV 后返回目录再测 MP3。
+
+```js
+const b = window.belle;
+const { verify_belle_music } = await import("/tests/symbian/manual/belle_music.mjs");
+await verify_belle_music(b, "wav");
+// 返回 Files 的 Transfer 目录后运行。
+await verify_belle_music(b, "mp3");
+```
+
+验收器使用原厂播放器的按钮和进度条以及连接浏览器混音输出的 `AnalyserNode`。播放与恢复阶段检查进度和音频频率，暂停阶段检查进度保持和静音。30 秒 WAV 还须自然到达末尾，播放器恢复播放按钮，输出静音。[验收器源码](../../tests/symbian/manual/belle_music.mjs)
+
+2026-12-03 从正式 Pages 版本 `1a7d747670d2afc7a098` 冷启动客体。在跨源隔离的 Chrome 158 中，两个音轨都由原厂 `mpx.exe::Music player` 播放。按 44.1 kHz、2048 点 FFT 测量，表中窗口的峰值距离 997 Hz 至多一个频率分辨单元（21.53 Hz）。
+
+| 音轨 | 初次播放 | 恢复播放 | 暂停时原厂计时 | 恢复后原厂计时 |
+| --- | ---: | ---: | --- | --- |
+| WAV | 47/53 | 53/53 | `00:05` | `00:09` |
+| MP3 | 52/53 | 53/53 | `00:05` | `00:08` |
+
+两个音轨各自暂停期间的 30 个窗口 RMS 均为 0。WAV 播完后回到 `00:00`，额外 18 个窗口 RMS 均为 0。证据位于 `build/n8-music/release/`，包含 `wav-destination.json`、`mp3-destination.json`、两份串口记录和各阶段的屏幕截图。
 
 ## S7 发布构建与兼容性
 

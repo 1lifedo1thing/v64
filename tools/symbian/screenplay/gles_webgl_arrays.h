@@ -9,7 +9,9 @@ static int screenplay_draw_arrays(SyborgGlState *s, Gl2HostCtx *c, int lo, int h
         const struct GlesArray *r = &c->arr[i];
         const int attrib = c->api == 1 ? fixed_attrib(i) : i;
         if (attrib < 0) continue;
-        if (!r->enabled) {
+        const bool ignored = c->api == 1 && ((i == GL1_SLOT_NORMAL && !c->g1->fixed.lighting) ||
+            ((i == GL1_SLOT_MATRIX_INDEX || i == GL1_SLOT_WEIGHT) && !c->g1->fixed.palette));
+        if (!r->enabled || ignored) {
             glDisableVertexAttribArray(attrib);
             continue;
         }
@@ -18,15 +20,16 @@ static int screenplay_draw_arrays(SyborgGlState *s, Gl2HostCtx *c, int lo, int h
         GLsizei stride = r->stride;
         uintptr_t offset = r->off;
         const bool convert = c->api == 1 && type == GL_FIXED;
-        if (!buffer || convert) {
+        const bool repack = c->api == 1 && fixed_repack(type, stride, offset);
+        if (!buffer || repack) {
             if ((!r->va && !buffer) || r->size < 1 || r->size > 4 || stride < 0) goto invalid;
             const uint64_t elem = r->size * gl1_type_size(type);
             const uint64_t row = stride ? (uint64_t)stride : elem;
             const uint64_t source_start = (buffer ? offset : r->va) + (uint64_t)lo * row;
             const uint64_t source_size = (uint64_t)(hi - lo) * row + elem;
-            const uint64_t dest_row = convert ? r->size * sizeof(GLfloat) : row;
+            const uint64_t dest_row = repack ? elem : row;
             const uint64_t dest_start = (uint64_t)lo * dest_row;
-            const uint64_t dest_size = (uint64_t)(hi - lo) * dest_row + (convert ? dest_row : elem);
+            const uint64_t dest_size = (uint64_t)(hi - lo) * dest_row + elem;
             staging_bytes += dest_start + dest_size;
             if (staging_bytes > CLIENT_ARRAY_BUDGET || source_size > CLIENT_ARRAY_BUDGET ||
                 source_start + source_size > 0x100000000ull) goto invalid;
@@ -35,16 +38,21 @@ static int screenplay_draw_arrays(SyborgGlState *s, Gl2HostCtx *c, int lo, int h
             const uint8_t *source = buffer ? readback : gles_in(s, source_start, source_size);
             if (!source) goto invalid;
             const void *upload = source;
-            if (convert) {
-                GLfloat *converted = gl_tmp(s, dest_size);
-                if (!converted) { g_free(readback); goto invalid; }
-                for (uint32_t vertex = 0; vertex <= (uint32_t)(hi - lo); ++vertex)
-                    for (int component = 0; component < r->size; ++component)
-                        converted[vertex * r->size + component] =
-                            gl1_comp(source + vertex * row, GL_FIXED, component, false);
-                upload = converted;
+            if (repack) {
+                uint8_t *packed = gl_tmp(s, dest_size);
+                if (!packed) { g_free(readback); goto invalid; }
+                for (uint32_t vertex = 0; vertex <= (uint32_t)(hi - lo); ++vertex) {
+                    const uint8_t *from = source + vertex * row;
+                    uint8_t *to = packed + vertex * elem;
+                    if (convert) {
+                        GLfloat *values = (GLfloat *)to;
+                        for (int component = 0; component < r->size; ++component)
+                            values[component] = gl1_comp(from, GL_FIXED, component, false);
+                    } else memcpy(to, from, elem);
+                }
+                upload = packed;
                 stride = 0;
-                type = GL_FLOAT;
+                if (convert) type = GL_FLOAT;
             }
             buffer = screenplay_draw_buffer(i);
             glBindBuffer(GL_ARRAY_BUFFER, buffer);

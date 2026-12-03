@@ -3,6 +3,7 @@ import { VMStore, config_images } from "../../src/app/vm_store.js";
 import { disk_file, disk_id } from "../../src/app/browser_disks.js";
 import { config_to_options, SYMBIAN_NETWORK_RELAY, validate_config } from "../../src/app/vm_config.js";
 import { SYBORG_N8_PROFILE } from "../../src/symbian/syborg_profile.js";
+import { read_fat32_file } from "../lib/fat32_reader.mjs";
 
 const assert = (condition, message) => { if(!condition) throw new Error(message); };
 const frame = document.createElement("iframe");
@@ -88,8 +89,19 @@ export async function open_belle_library(log, online = false)
     if(!id)
     {
         const suffix = crypto.randomUUID().slice(0, 8);
-        const primary = await create(store, "Belle stock " + suffix, "/build/n8-s0/Nokia-N8-RM-596_111.040.1511_0598998.zip", true);
-        const other = await create(store, "Belle prebuilt " + suffix, "/build/n8-s1/prebuilt-sparse.zip", false);
+        const stock = await create(store, "Belle stock " + suffix, "/build/n8-s0/Nokia-N8-RM-596_111.040.1511_0598998.zip", true);
+        const prebuilt = await create(store, "Belle prebuilt " + suffix, "/build/n8-s1/prebuilt-sparse.zip", false);
+        const phone = await disk_file(disk_id(stock.symbian.media.phone.path));
+        const wallpaper = await read_fat32_file(phone, "data/prebuiltmedia/images/backgrounds/Parrot.jpg");
+        assert(wallpaper?.[0] === 0xFF && wallpaper[1] === 0xD8, "Missing factory home screen wallpaper");
+        for(const [name, uid] of [["ovistore_2002d07f_reg.rsc", 0x2002D07F], ["map_0x20001f63_reg.rsc", 0x20001F63]])
+        {
+            const bytes = await read_fat32_file(phone, "private/10003a3f/import/apps/" + name);
+            assert(bytes && new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, true) === uid,
+                "Missing factory shortcut registration for " + name);
+        }
+        // The offline Notes and suspend tests compare against the blank-disk QEMU captures.
+        const [primary, other] = online ? [stock, prebuilt] : [prebuilt, stock];
         const roles = ["phone", "mass"];
         for(const role of roles) assert(primary.symbian.media[role].path !== other.symbian.media[role].path, "Shared " + role);
         for(const role of roles)
@@ -154,12 +166,13 @@ export async function open_belle_library(log, online = false)
     async function isolated()
     {
         const other = await store.get(sessionStorage.getItem("n8-s5-other-id"));
-        for(const disk of [other.symbian.media.phone, other.symbian.media.mass])
-        {
-            const file = await disk_file(disk_id(disk.path));
-            for(const offset of [0, file.size - 512])
-                assert(new Uint8Array(await file.slice(offset, offset + 512).arrayBuffer()).every(b => !b), "Other VM was formatted");
-        }
+        const phone = await disk_file(disk_id(other.symbian.media.phone.path));
+        const hash = await crypto.subtle.digest("SHA-256", await phone.arrayBuffer());
+        const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+        assert(hex === other.symbian.media.phone.sha256, "Other VM's C: drive changed");
+        const mass = await disk_file(disk_id(other.symbian.media.mass.path));
+        for(const offset of [0, mass.size - 512])
+            assert(new Uint8Array(await mass.slice(offset, offset + 512).arrayBuffer()).every(b => !b), "Other VM's E: was formatted");
     }
     return { vm: active.emulator, screen, volume, deliver, isolated, doc, store, config, until, button,
         close: () => frame.remove() };

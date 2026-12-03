@@ -47,6 +47,38 @@ function fixture(network = false, belle = false)
 const request = (resource, transaction, id, ...payload) =>
     [0, 0, 0, resource, payload.length + 4, 0, 0, 0, transaction, id, ...payload];
 
+test("Belle sends DSP synchronization indications until the client disables or closes them", () => {
+    const { modem, second, advance } = fixture(false, true);
+    const channel = 0x0A24;
+    const sync = (transaction, enabled) => request(0xF3, transaction, 0x51,
+        0, 0, 0, 0, 0, 1, 0, 0x72, 0, 8, 0, Number(enabled), 0, 1);
+    second.send(channel, 3);
+    second.send(channel, 2, [0x0B, 0x6A]);
+    second.send(channel, 1, sync(1, true));
+    assert.deepEqual(second.take(channel).slice(8), [1, 0x52, 0, 0]);
+    assert.equal(advance(39), 1);
+    assert.equal(second.count(), 0);
+    assert.equal(advance(1), 40);
+    assert.equal(second.take(channel)[9], 0x6A);
+
+    const saved = modem.get_state();
+    modem.reset();
+    modem.set_state(saved);
+    assert.equal(advance(40), 40);
+    assert.equal(second.take(channel)[9], 0x6A);
+
+    second.send(channel, 1, sync(2, false));
+    assert.deepEqual(second.take(channel).slice(8), [2, 0x52, 0, 0]);
+    assert.equal(advance(100), Infinity);
+    second.send(channel, 1, sync(3, true));
+    assert.equal(second.take(channel)[9], 0x52);
+    second.send(channel, 4);
+    second.send(channel, 3);
+    second.send(channel, 2, [0x0B, 0x6A]);
+    assert.equal(advance(100), Infinity);
+    assert.equal(second.count(), 0);
+});
+
 test("Syborg virtual SIM becomes ready and registers on its home network", () => {
     const { first, second, advance } = fixture(true);
     const startup = 0x0123, telephony = 0x0107;

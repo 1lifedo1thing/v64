@@ -145,7 +145,9 @@ try
     const sample = [0, 0, 1, 1, 0x1908, 0x1401, 0x5300];
     current(fixed, "make GLES 1.1 current");
     equal(gl1(80, [], 1), [0], "clean GLES 1.1 error");
-    equal(gl1(91, [0x1F03], 1), [0], "GLES 1.1 reports only the guaranteed browser features");
+    const [extensions] = gl1(91, [0x1F03], 16);
+    equal(new TextDecoder().decode(bytes.subarray(0x4004, 0x4004 + extensions)), "GL_OES_matrix_palette",
+        "GLES 1.1 reports the implemented palette extension");
     gl1(128, [0x1701]);
     new Float32Array(bytes.buffer).set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 0x5400 / 4);
     gl1(118, [0x5400]);
@@ -299,6 +301,164 @@ try
     gl2(142, [0]);
     equal(gl2(92, [program], 1), [0], "unbinding the last reference deletes the program");
 
+    current(fixed, "test fixed-function lighting and fog");
+    const glf = value => new Uint32Array(Float32Array.of(value).buffer)[0];
+    const vector = (fn, args, values) => {
+        float.set(values, 0x6300 / 4);
+        gl1(fn, [...args, 0x6300]);
+    };
+    const read_pixel = (x = 4, y = 4) => {
+        gl1(151, [x, y, ...sample.slice(2)]);
+        return pixel();
+    };
+    const near_pixel = (actual, expected, label) => {
+        if(actual.some((component, i) => Math.abs(component - expected[i]) > 1))
+            throw new Error(label + ": " + actual + " expected " + expected);
+    };
+    const draw = () => { gl1(15, [0x4100]); gl1(45, [5, 0, 4]); };
+    gl1(43, [0x0DE1]); // texture
+    gl1(43, [0x0B71]); // depth
+    gl1(128, [0x1700]);
+    gl1(117);
+    gl1(4, [0x8892, 0]);
+    gl1(4, [0x8893, 0]);
+    float.set([-1, -1, 1, -1, -1, 1, 1, 1], 0x6200 / 4);
+    gl1(188, [2, 0x1406, 0, 0x6200]);
+    gl1(44, [0x8078]);
+    gl1(16, [0, 0, 0, glf(1)]);
+    gl1(57, [0x0B50]); // GL_LIGHTING
+    gl1(57, [0x4000]); // GL_LIGHT0
+    equal(gl1(103, [0x4000], 1), [1], "per-light enable is queryable");
+    vector(108, [0x0B53], [0, 0, 0, 1]); // no global ambient
+    vector(124, [0x0408, 0x1201], [.5, .25, .75, .5]); // diffuse material
+    gl1(185, [glf(2), glf(3), glf(4)]);
+    vector(112, [0x4000, 0x1203], [0, 0, 1, 1]);
+    gl1(85, [0x4000, 0x1203, 0x6310]);
+    equal(Array.from(float.subarray(0x6310 / 4, 0x6320 / 4)), [2, 3, 5, 1], "light position is stored in eye coordinates");
+    gl1(117);
+    vector(112, [0x4000, 0x1203], [0, 0, 1, 0]); // directional
+    gl1(134, [0, 0, 65536]); // fixed-point current normal
+    draw();
+    near_pixel(read_pixel(), [128, 64, 191, 128], "directional light and diffuse material");
+    bytes.set([0, 0, 127, 0, 0, 127, 0, 0, 127, 0, 0, 127], 0x6340);
+    gl1(135, [0x1400, 0, 0x6340]); // normalized signed-byte normal array
+    gl1(58, [0x8075]);
+    draw();
+    near_pixel(read_pixel(), [128, 64, 191, 128], "lighting reads and normalizes signed-byte client normals");
+    gl1(44, [0x8075]);
+    gl1(134, [0, 0, -65536]);
+    gl1(84, [0x0B02, 0x6310]); // GL_CURRENT_NORMAL queried as signed normalized integers
+    equal(Array.from(words.subarray(0x6310 / 4, 0x631C / 4)), [0, 0, 0x80000000], "signed normal query");
+    gl1(67, [0x0900]); // treat the strip as back-facing
+    gl1(109, [0x0B52, 65536]); // GL_LIGHT_MODEL_TWO_SIDE
+    draw();
+    near_pixel(read_pixel(), [128, 64, 191, 128], "two-sided lighting reverses back-face normals");
+    gl1(67, [0x0901]);
+    gl1(134, [0, 0, 65536]);
+    vector(112, [0x4000, 0x1203], [0, 0, 1, 1]);
+    gl1(113, [0x4000, 0x1207, 131072]); // GL_LIGHT0, GL_CONSTANT_ATTENUATION, 2
+    draw();
+    near_pixel(read_pixel(), [37, 18, 55, 128], "positional light accounts for distance and the vertex normal");
+    gl1(111, [0x4000, 0x1206, glf(45)]);
+    draw();
+    near_pixel(read_pixel(), [0, 0, 0, 128], "spotlight cutoff rejects vertices outside the cone");
+    gl1(111, [0x4000, 0x1206, glf(75)]);
+    gl1(111, [0x4000, 0x1205, glf(2)]);
+    draw();
+    near_pixel(read_pixel(), [12, 6, 18, 128], "spot exponent attenuates the light inside the cone");
+    vector(112, [0x4000, 0x1203], [0, 0, 1, 0]);
+    gl1(111, [0x4000, 0x1206, glf(180)]);
+    gl1(57, [0x0B57]); // GL_COLOR_MATERIAL
+    gl1(24, [glf(.25), glf(.75), glf(.5), glf(.75)]);
+    draw();
+    near_pixel(read_pixel(), [64, 191, 128, 191], "color material tracks ambient and diffuse");
+    gl1(43, [0x0B57]);
+    gl1(43, [0x0B50]);
+
+    gl1(24, [glf(1), 0, 0, glf(.5)]);
+    gl1(185, [0, 0, glf(-.5)]);
+    gl1(57, [0x0B60]); // GL_FOG
+    new Int32Array(bytes.buffer).set([0, 0, 65536, 32768], 0x6300 / 4);
+    gl1(64, [0x0B66, 0x6300]); // blue fog, its alpha should have no effect
+    gl1(84, [0x0B66, 0x6310]);
+    equal(Array.from(words.subarray(0x6310 / 4, 0x6320 / 4)), [0, 0, 0x7FFFFFFF, 0x3FFFFFFF], "signed fog color query");
+    for(const [mode, expected] of [[0x2601, [120, 0, 135, 128]], [0x0800, [150, 0, 105, 128]],
+        [0x0801, [193, 0, 62, 128]]]) {
+        gl1(63, [0x0B65, mode]); // symbolic FOG_MODE is passed unscaled in the fixed API
+        draw();
+        near_pixel(read_pixel(), expected, "fog equation " + mode.toString(16));
+    }
+    gl1(43, [0x0B60]);
+
+    gl1(117);
+    gl1(186, [-32768, 0, 0]);
+    gl1(34, [0]);
+    gl1(120); // palette 0 from the modelview matrix
+    gl1(128, [0x8840]);
+    gl1(34, [31]);
+    gl1(117);
+    gl1(185, [glf(.5), 0, 0]); // palette 31, directly edited
+    gl1(84, [0x8842, 0x6310]);
+    equal(words[0x6310 / 4], 32, "palette capacity");
+    gl1(84, [0x86A4, 0x6310]);
+    equal(words[0x6310 / 4], 3, "palette vertex unit capacity");
+    gl1(34, [32]);
+    equal(gl1(80, [], 1), [0x0501], "out-of-range palette index is rejected");
+    gl1(128, [0x1700]);
+    gl1(117);
+    gl1(185, [glf(8), 0, 0]); // must be bypassed by the palette
+    float.set([-.25, -.25, .25, -.25, -.25, .25, .25, .25], 0x6200 / 4);
+    bytes.set([0, 31, 0, 31, 0, 31, 0, 31], 0x6360);
+    new Int32Array(bytes.buffer).set([16384, 49152, 16384, 49152, 16384, 49152, 16384, 49152], 0x6380 / 4);
+    gl1(24, [0, glf(1), 0, glf(1)]);
+    gl1(57, [0x8840]);
+    gl1(58, [0x8844]);
+    gl1(127, [2, 0x1401, 0, 0x6360]);
+    gl1(190, [2, 0x140C, 0, 0x6380]);
+    draw();
+    equal(read_pixel(), [0, 0, 0, 255], "enabled palette needs both client arrays");
+    gl1(58, [0x86AD]);
+    draw();
+    equal(read_pixel(), [0, 255, 0, 255], "client palette blends two transforms with fixed weights");
+    equal(read_pixel(6, 4), [0, 0, 0, 255], "picking either palette matrix alone would put the quad in the wrong place");
+    const palette_stride = 272;
+    const palette_vbo_data = new DataView(bytes.buffer, 0x6400);
+    for(let i = 0; i < 4; ++i) {
+        const offset = i * palette_stride;
+        bytes.set([0, 31], 0x6400 + offset);
+        palette_vbo_data.setInt32(offset + 8, 16384, true);
+        palette_vbo_data.setInt32(offset + 12, 49152, true);
+    }
+    gl1(4, [0x8892, 3]);
+    gl1(12, [0x8892, palette_stride * 4, 0x6400, 0x88E4]);
+    gl1(127, [2, 0x1401, palette_stride, 0]);
+    gl1(190, [2, 0x140C, palette_stride, 8]);
+    gl1(84, [0x889E, 0x6310]);
+    equal(words[0x6310 / 4], 3, "palette array reports its guest VBO name");
+    gl1(89, [0x86AC, 0x6310]);
+    equal(words[0x6310 / 4], 8, "palette pointer query preserves its VBO offset");
+    bytes.set([0, 1, 2, 3], 0x63C0);
+    gl1(4, [0x8893, 4]);
+    gl1(12, [0x8893, 4, 0x63C0, 0x88E4]);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    equal(read_pixel(), [0, 255, 0, 255], "palette and fixed weights from a VBO with indexed drawing");
+    gl1(57, [0x0B50]); // GL_LIGHTING
+    gl1(57, [0x0B57]); // GL_COLOR_MATERIAL
+    gl1(109, [0x0B52, 0]); // one-sided lighting
+    gl1(17, [65536, 0, 65536, 65536]);
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    equal(read_pixel(), [0, 255, 0, 255], "lighting uses the weighted palette normal");
+    gl1(128, [0x8840]);
+    gl1(34, [31]);
+    gl1(158, [65536, 65536, -65536]); // change the normal direction while preserving this quad's position
+    gl1(15, [0x4100]);
+    gl1(46, [5, 4, 0x1401, 0]);
+    equal(read_pixel(), [0, 0, 0, 255], "inverse transpose of the weighted palette reverses the normal");
+    equal(read_pixel(6, 4), [255, 0, 255, 255], "palette normal test still draws only within the quad");
+    equal(gl1(80, [], 1), [0], "fixed-function lighting, fog and palette report no GL error");
+
     backend.reset();
     words[0x3010 / 4] = 0x12345678;
     poke(7, 0x3000, true);
@@ -336,7 +496,7 @@ try
     {
         if(!/requires WebGL2/.test(error.message)) throw error;
     }
-    result.textContent = "PASS EGL/OpenVG and GLES window pixels, context isolation, GCE, authority and WebGL2 loss";
+    result.textContent = "PASS EGL/OpenVG, GLES lighting/fog/palette, context isolation, GCE, authority and WebGL2 loss";
 }
 catch(error)
 {

@@ -37,9 +37,14 @@ const components = pack_syborg_components(source, firmware.core, profile);
 assert.equal(components.length, 10337417);
 assert.equal(sha256_hex(components), "82787f1244e4639d180db246ef489b48a065d67c972ce23e067d2450a0c52a0e");
 const rebuilt = await compose_syborg_artifacts(components, firmware);
+assert.equal(parse_syborg_manifest(rebuilt.manifest, profile).c_seed, "factory");
+assert.equal(sha256_hex(rebuilt.c_seed), profile.c_seeds.factory.sha256);
+const blank = await compose_syborg_artifacts(components, { ...firmware, uda: undefined });
+assert.equal(parse_syborg_manifest(blank.manifest, profile).c_seed, "blank");
+assert.equal(blank.c_seed, undefined);
 for(const role of ["rom", "rofs", "devicetree", "composition"])
     assert.ok(source[role].equals(rebuilt[role]), role + " differs from S0");
-const info = await validate_syborg_artifacts(rebuilt.manifest, source, profile);
+const info = await validate_syborg_artifacts(blank.manifest, source, profile);
 assert.equal(info.layers.length, 3);
 assert.equal(info.xip.directory.files.size, 1730);
 assert.equal(audit_syborg_xip(source.rom, info.xip, firmware.core, source.composition, profile).user_files, 1689);

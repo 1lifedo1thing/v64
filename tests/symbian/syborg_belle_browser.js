@@ -317,6 +317,12 @@ async function setup_virtual_sim()
     const { syborg_network } = await vm.get_diagnostics();
     assert(syborg_network?.attached, "The N8 virtual SIM did not register");
     await artifact("sim-network.json", JSON.stringify(syborg_network, null, 2));
+    // Belle paints the wallpaper first, then loads the Store bag and green Maps compass.
+    await see("factory-home", data => home_controls(data) &&
+        pixels(data, [0, 215, 150, 135], (r, g, b) => r > 160 && g > 60 && b < 60) > 400 &&
+        pixels(data, [199, 496, 43, 40], white) > 120 &&
+        pixels(data, [281, 493, 39, 40], (r, g, b) => g > 80 && g > r * 1.45 && g > b * 1.4) > 200,
+        300000);
 }
 
 async function scan_key(scan, ms = 120)

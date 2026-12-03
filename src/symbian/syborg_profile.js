@@ -139,6 +139,11 @@ export const SYBORG_N8_FIRMWARE_FILES = {
         bytes: 25573,
         sha256: "0592dad6e39fcf58a627fdb26f9db964bbfa6f5cf7159265a15c0bdedf20bf0a",
     },
+    uda: {
+        name: "RM-596_111.040.1511_U01.01_79u.uda.fpsx",
+        bytes: 124131369,
+        sha256: "c0fef4866808eb276dd8e47c2445bfcb1bd0a78bb567f9cf994b119255228157",
+    },
 };
 
 const SYBORG_N8_ROFS_LAYERS = [
@@ -153,6 +158,11 @@ export const SYBORG_N8_C_SEEDS = {
         name: "C-blank-seed.img",
         bytes: 256 * SYBORG_MIB,
         sha256: "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484",
+    },
+    factory: {
+        name: "C-factory-seed.img",
+        bytes: 267845632,
+        sha256: "183fac69e52d850145801dbc2425d53af38936e1cda236331e04e49b961be9f8",
     },
 };
 

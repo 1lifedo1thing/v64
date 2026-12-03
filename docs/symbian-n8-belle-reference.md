@@ -19,15 +19,21 @@ v86 on your own computer, follow the [local setup instructions](../README.md#how
    At the Nokia account prompt, tap **Later**, then **Skip**. You can also skip
    the data transfer and email prompts.
 
-Press **Menu** below the phone screen to open the apps. A new phone can show
-a black home screen behind the clock and shortcuts. To change it, touch and
-hold an empty spot on the home screen and choose **Change wallpaper**.
+Press **Menu** below the phone screen to open the apps. The first home screen
+uses the parrot wallpaper. Its four shortcuts open **Contacts**, **Web**,
+**Store** (Ovi Store) and **Maps**, from left to right. The wallpaper and
+the last two apps come from the factory phone memory in the firmware archive
+(the `.uda.fpsx` file). Earlier VMs created with blank phone memory can show
+a black background and two question marks here. To keep that VM and try the factory layout,
+create a second N8 from the complete archive. To choose your own wallpaper,
+touch and hold an empty spot on the home screen and tap **Change wallpaper**.
 
 ## Get online
 
 **Internet via virtual SIM** is on by default for new N8s. The **3G** icon
-means the SIM has joined the network. If **Web** says it cannot connect, check
-whether the phone has an internet access point.
+means the SIM has joined the network. On a fresh N8, Belle already has an
+**Internet** destination, but its list of access points is empty. Add a mobile
+data access point once before opening **Web**.
 
 1. On the phone, open **Menu → Settings → Connectivity → Settings → Network
    destinations**.
@@ -51,6 +57,11 @@ powered off.
   use the [v86 Notes sample](../tests/symbian/fixtures/notes-belle-v1.sisx).
 - **Find a file.** Open **Files** on the phone. App packages go to
   `E:\INSTALL` and other files go to `E:\Transfer`.
+- **Play music.** Send an MP3 or WAV with **Send Files…**, then tap the track
+  in **Files → Mass memory → Transfer**. Use the center button to pause or resume.
+  If you resumed an N8 suspended in an older version of v86, save your work,
+  hold **Phone power** to shut down, then choose **Power on** in the library
+  to load the updated audio driver.
 - **Pick up where you left off.** Choose **Power → Suspend** before closing
   the tab. Next time, open the same v86 site in the same browser profile,
   select your N8 and click **Resume**. Each phone has its own saved files.

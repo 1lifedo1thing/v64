@@ -1,4 +1,4 @@
-// PCM ring interface used by qembian's AAMdaifDriver stand-in in the 5800 ROM.
+// PCM ring interface used by qembian's RAPIDO AAMdaifDriver stand-in.
 import { syborg_registers } from "./syborg_devices.js";
 
 const ID = 0xC51D0012, BASE = 0xC000E000;
@@ -7,6 +7,7 @@ const OUTPUT_RATE = 48000, PERIOD_MS = 10, PERIOD_FRAMES = OUTPUT_RATE * PERIOD_
 const FORMAT = 1, RATE = 2, CHANNELS = 3, ADDRESS = 4, SIZE = 5;
 const GAIN = 9, CLASS = 10, STATUS = 11, PLANAR = 14;
 const S16 = 0, S24 = 5, S32 = 6;
+const DSP_TICK = 9, GUEST_TICK = 10, DSP_CLOCK_VALID = 11;
 
 function new_slot()
 {
@@ -36,6 +37,7 @@ export function syborg_audio(cpu, bus)
 {
     const slots = Array.from({ length: SLOT_COUNT }, new_slot);
     let deadline = null, master = 256, route = 0, frames = 0, speaker = false;
+    let dsp_tick = 0, guest_tick = 0, clock_valid = false;
 
     function ready(slot)
     {
@@ -148,12 +150,23 @@ export function syborg_audio(cpu, bus)
             case 4: return master;
             case 5: return route;
             case 8: return SLOT_COUNT - 1;
+            case DSP_TICK: return dsp_tick;
+            case GUEST_TICK: return guest_tick;
+            case DSP_CLOCK_VALID: return Number(clock_valid);
             default: return 0;
         }
     }
 
     function write(index, value)
     {
+        if(index === GUEST_TICK)
+        {
+            // Sample both sides of Belle's DSP-to-NTickCount conversion together.
+            dsp_tick = Math.floor(cpu.clock.now()) >>> 0;
+            guest_tick = value;
+            clock_valid = true;
+            return;
+        }
         const now = cpu.clock.now();
         if(index === 4 || index === 5)
         {
@@ -210,12 +223,19 @@ export function syborg_audio(cpu, bus)
             const periods = Math.ceil(pending * 1000 / (frame_bytes * slot.regs[RATE] * PERIOD_MS));
             return periods && deadline !== null ? Math.max(1, deadline - now + (periods - 1) * PERIOD_MS) : PERIOD_MS;
         },
+        consumed_position(type)
+        {
+            const slot = slots[type];
+            return slot?.regs[STATUS] === 1 ? slot.read % slot.regs[SIZE] : null;
+        },
         reset()
         {
             for(let i = 0; i < slots.length; i++) slots[i] = new_slot();
             deadline = null;
             master = 256;
             route = frames = 0;
+            dsp_tick = guest_tick = 0;
+            clock_valid = false;
             if(speaker)
             {
                 bus.send("dac-reset");
@@ -225,13 +245,21 @@ export function syborg_audio(cpu, bus)
         },
         get_state()
         {
-            return [deadline, master, route, frames, slots.map(({ regs, read, written, phase }) => [regs.slice(), read, written, phase])];
+            const state = [deadline, master, route, frames,
+                slots.map(({ regs, read, written, phase }) => [regs.slice(), read, written, phase])];
+            if(clock_valid) state.push([dsp_tick, guest_tick]);
+            return state;
         },
         set_state(state)
         {
             this.reset();
             if(!state) return;
             [deadline, master, route, frames] = state;
+            if(state[5])
+            {
+                [dsp_tick, guest_tick] = state[5];
+                clock_valid = true;
+            }
             state[4].forEach(([regs, read, written, phase], i) => {
                 slots[i].regs.set(regs);
                 if(regs[STATUS] & 1) start(slots[i]);

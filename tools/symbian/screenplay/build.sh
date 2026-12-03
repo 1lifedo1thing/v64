@@ -24,12 +24,18 @@ cp "$headers"/{openvg,vgu}.h "$work/include/VG/"
 cp "$headers"/1.1/*.h "$work/include/VG/1.1/"
 cp "$headers"/1.0/*.h "$work/include/VG/1.0/"
 cp "$graphics"/egl/eglinterface/include/1.4/{egl,eglext}.h "$work/include/EGL/"
-python3 - "$work" "$qembian" <<'PY'
+python3 - "$work" "$qembian" "$here" <<'PY'
+import json
 from pathlib import Path
 import sys
 import tomllib
 
-work, qembian = map(Path, sys.argv[1:])
+work, qembian, here = map(Path, sys.argv[1:])
+with (work / 'hw/fixed_shaders.h').open('w') as out:
+    for filename, name in [('gles1.vert', 'vertex'), ('gles1.frag', 'fragment')]:
+        out.write(f'static const char fixed_{name}_source[] =\n')
+        out.writelines(json.dumps(line) + '\n' for line in (here / filename).read_text().splitlines(keepends=True))
+        out.write(';\n')
 def replace(path, before, after):
     text = path.read_bytes()
     assert text.count(before) == 1, (path, before)
@@ -86,13 +92,23 @@ gl1 = work / 'hw/syborg_gl1.h'
 replace(gl1, b'typedef struct Gl1State {', b'#include "gles1_state.h"\ntypedef struct Gl1State {\n    ScreenplayFixed fixed;')
 replace(gl1, b'c->g1 = g;', b'c->g1 = g;\n    fixed_init(&g->fixed);')
 replace_function(gl1, 'static void gl1_set_pointer', '''int attrib = fixed_attrib(slot);
-    if (attrib >= 0 && type != GL_FIXED) glVertexAttribPointer(attrib, size, type, slot == GL1_SLOT_COLOR, stride, p);''')
+    if (attrib >= 0 && !fixed_repack(type, stride, (uintptr_t)p))
+        glVertexAttribPointer(attrib, size, type, slot == GL1_SLOT_COLOR || slot == GL1_SLOT_NORMAL, stride, p);''')
 replace(gl1, b'static void gl1_set_pointer', b'''static int fixed_attrib(int slot)
 {
     if (slot == GL1_SLOT_VERTEX) return 0;
     if (slot == GL1_SLOT_COLOR) return 1;
     if (slot == GL1_SLOT_TEXCOORD0 || slot == GL1_SLOT_TEXCOORD0 + 1) return 2 + slot - GL1_SLOT_TEXCOORD0;
+    if (slot == GL1_SLOT_NORMAL) return 4;
+    if (slot == GL1_SLOT_MATRIX_INDEX) return 5;
+    if (slot == GL1_SLOT_WEIGHT) return 6;
     return -1;
+}
+
+static bool fixed_repack(GLenum type, int stride, uintptr_t offset)
+{
+    const unsigned width = type == GL_BYTE || type == GL_UNSIGNED_BYTE ? 1 : type == GL_SHORT ? 2 : 4;
+    return type == GL_FIXED || stride > 255 || (stride % width) || (offset % width);
 }
 
 static void gl1_set_pointer''')
@@ -116,7 +132,9 @@ replace_function(gles, 'static int gl1_call_1', 'return fixed_call(s, c, fn, a, 
 replace(gles, b'static int gles_draw_arrays', b'#include "gles_webgl_arrays.h"\nstatic int gles_draw_arrays')
 replace_function(gles, 'static int gles_draw_arrays', 'return screenplay_draw_arrays(s, c, lo, hi);')
 replace(gles, b'if (c->arr[i].enabled && c->arr[i].va) {',
-    b'if (c->arr[i].enabled && (c->arr[i].va || (c->api == 1 && c->arr[i].type == GL_FIXED))) {')
+    b'''const Gl1Array *array = &c->arr[i];
+        if (array->enabled && (array->va || (c->api == 1 && array->buf &&
+            fixed_repack(array->type, array->stride, array->off)))) {''')
 replace(gles, b'        size_t ib = (size_t)a[1] * isz;', b'''        if (a[2] != GL_UNSIGNED_BYTE && a[2] != GL_UNSIGNED_SHORT && a[2] != GL_UNSIGNED_INT) {
             if (!c->err) c->err = GL_INVALID_ENUM;
             return;
@@ -158,9 +176,8 @@ replace(work / 'include/VG/1.1/openvg.h', b'typedef VGuint VGHandle;', b'#includ
 
 model = tomllib.loads((qembian / 'models/nokia-n8-rm596/model.toml').read_text())
 identity = model['gl']['identity']
-# The stock fixed pipeline advertises hardware-specific image and compressed
-# texture formats. The WebGL2 route doesn't guarantee those extensions.
-identity['extensions'] = ''
+# Advertise the guest-facing extensions implemented by the WebGL2 adapter.
+identity['extensions'] = 'GL_OES_matrix_palette'
 (work / 'gl-identity.txt').write_text(''.join(f'{key}={value}\n' for key, value in sorted(identity.items())))
 PY
 

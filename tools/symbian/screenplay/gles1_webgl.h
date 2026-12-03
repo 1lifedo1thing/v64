@@ -1,37 +1,33 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* OpenGL ES 1.1's fixed vertex and texture pipeline, on the same context and
  * framebuffer as the shared GLES raster operations. */
+#include "fixed_shaders.h"
+
+_Static_assert(FIXED_LIGHTS == 8 && GL1_MAX_PALETTE_MATRICES == 32 && GL1_MAX_VERTEX_UNITS == 3,
+               "fixed-function shader limits must match the replay");
+
+#define FIXED_UNIFORMS(X) \
+    X(projection) X(modelview) X(textureMatrix0) X(textureMatrix1) X(palette) X(paletteUnits) \
+    X(lighting) X(twoSided) X(trackColor) X(normalizeNormal) X(enabledLights) X(sceneAmbient) \
+    X(materialAmbient) X(materialDiffuse) X(materialSpecular) X(materialEmission) X(shininess) \
+    X(lightAmbient) X(lightDiffuse) X(lightSpecular) X(lightPosition) X(lightSpot) X(lightAttenuation) \
+    X(mode0) X(mode1) X(alphaFunc) X(alphaRef) X(fogMode) X(fogParameters) X(fogColor) X(flatShading)
+
 static GLuint fixed_program;
-static GLint fixed_mvp, fixed_texture_matrix[2], fixed_mode[2], fixed_alpha_func, fixed_alpha_ref;
+static struct {
+#define LOCATION(name) GLint name;
+    FIXED_UNIFORMS(LOCATION)
+#undef LOCATION
+} fixed_uniform;
 
 static bool fixed_init_program(void)
 {
     if (fixed_program) return true;
-    const char *vs =
-        "attribute vec4 pos;attribute vec4 col;attribute vec4 uv0;attribute vec4 uv1;"
-        "uniform mat4 mvp,textureMatrix0,textureMatrix1;varying vec4 color,t0,t1;"
-        "void main(){gl_Position=mvp*pos;color=clamp(col,0.0,1.0);t0=textureMatrix0*uv0;t1=textureMatrix1*uv1;}";
-    const char *fs =
-        "precision mediump float;varying vec4 color,t0,t1;"
-        "uniform sampler2D unit0,unit1;uniform int mode0,mode1,alphaFunc;uniform float alphaRef;"
-        "vec4 combine(vec4 c,vec4 t,int m){"
-        "if(m==2)return t;if(m==3)return vec4(min(c.rgb+t.rgb,1.0),c.a*t.a);"
-        "if(m==4)return vec4(mix(c.rgb,t.rgb,t.a),c.a);return c*t;}"
-        "void main(){vec4 c=color;"
-        "if(mode0!=0)c=combine(c,texture2D(unit0,t0.xy/t0.w),mode0);"
-        "if(mode1!=0)c=combine(c,texture2D(unit1,t1.xy/t1.w),mode1);"
-        "float a=floor(c.a*255.0+.5),r=floor(alphaRef*255.0+.5);"
-        "if(alphaFunc==0||(alphaFunc==1&&a>=r)||(alphaFunc==2&&a!=r)||(alphaFunc==3&&a>r)||"
-        "(alphaFunc==4&&a<=r)||(alphaFunc==5&&a==r)||(alphaFunc==6&&a<r))discard;"
-        "gl_FragColor=c;}";
-    GLuint vertex = compile(GL_VERTEX_SHADER, vs), fragment = compile(GL_FRAGMENT_SHADER, fs);
+    GLuint vertex = compile(GL_VERTEX_SHADER, fixed_vertex_source);
+    GLuint fragment = compile(GL_FRAGMENT_SHADER, fixed_fragment_source);
     GLuint program = glCreateProgram();
     glAttachShader(program, vertex);
     glAttachShader(program, fragment);
-    glBindAttribLocation(program, 0, "pos");
-    glBindAttribLocation(program, 1, "col");
-    glBindAttribLocation(program, 2, "uv0");
-    glBindAttribLocation(program, 3, "uv1");
     glLinkProgram(program);
     glDeleteShader(vertex);
     glDeleteShader(fragment);
@@ -45,13 +41,9 @@ static bool fixed_init_program(void)
         return false;
     }
     fixed_program = program;
-    fixed_mvp = glGetUniformLocation(program, "mvp");
-    fixed_texture_matrix[0] = glGetUniformLocation(program, "textureMatrix0");
-    fixed_texture_matrix[1] = glGetUniformLocation(program, "textureMatrix1");
-    fixed_mode[0] = glGetUniformLocation(program, "mode0");
-    fixed_mode[1] = glGetUniformLocation(program, "mode1");
-    fixed_alpha_func = glGetUniformLocation(program, "alphaFunc");
-    fixed_alpha_ref = glGetUniformLocation(program, "alphaRef");
+#define LOAD(name) fixed_uniform.name = glGetUniformLocation(program, #name);
+    FIXED_UNIFORMS(LOAD)
+#undef LOAD
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "unit0"), 0);
     glUniform1i(glGetUniformLocation(program, "unit1"), 1);
@@ -66,23 +58,54 @@ static GLfloat *fixed_matrix(ScreenplayFixed *g, unsigned which)
 static void fixed_draw(SyborgGlState *s, Gl2HostCtx *c, bool indexed, const uint32_t *args, size_t n)
 {
     ScreenplayFixed *g = &c->g1->fixed;
+    const Gl1Array *indexes = &c->arr[GL1_SLOT_MATRIX_INDEX], *weights = &c->arr[GL1_SLOT_WEIGHT];
+    if (g->palette && (!indexes->enabled || !weights->enabled || indexes->size < 1 || weights->size < indexes->size))
+        return;
     if (!c->arr[GL1_SLOT_VERTEX].enabled || !fixed_init_program()) {
         if (!c->err) c->err = GL_INVALID_OPERATION;
         return;
     }
     glUseProgram(fixed_program);
-    GLfloat mvp[16];
-    memcpy(mvp, fixed_matrix(g, FIXED_PROJECTION), sizeof(mvp));
-    m4_mul(mvp, fixed_matrix(g, FIXED_MODELVIEW));
-    glUniformMatrix4fv(fixed_mvp, 1, GL_FALSE, mvp);
+    glUniformMatrix4fv(fixed_uniform.projection, 1, GL_FALSE, fixed_matrix(g, FIXED_PROJECTION));
+    glUniformMatrix4fv(fixed_uniform.modelview, 1, GL_FALSE, fixed_matrix(g, FIXED_MODELVIEW));
+    glUniform1i(fixed_uniform.paletteUnits, g->palette ? indexes->size : 0);
+    if (g->palette) glUniformMatrix4fv(fixed_uniform.palette, GL1_MAX_PALETTE_MATRICES, GL_FALSE, c->g1->pal[0]);
     glVertexAttrib4fv(1, g->color);
-    glUniform1i(fixed_alpha_func, g->alpha_test ? g->alpha_func - GL_NEVER : 7);
-    glUniform1f(fixed_alpha_ref, g->alpha_ref);
-    for (unsigned i = 0; i < 2; i++) {
+    glUniform1i(fixed_uniform.lighting, g->lighting);
+    glUniform1i(fixed_uniform.flatShading, g->shade_model == GL_FLAT);
+    if (g->lighting) {
+        glVertexAttrib3fv(4, g->normal);
+        glUniform1i(fixed_uniform.twoSided, g->two_sided);
+        glUniform1i(fixed_uniform.trackColor, g->color_material);
+        glUniform1i(fixed_uniform.normalizeNormal, g->normalize || g->rescale);
+        glUniform1i(fixed_uniform.enabledLights, g->lights);
+        glUniform4fv(fixed_uniform.sceneAmbient, 1, g->scene_ambient);
+        glUniform4fv(fixed_uniform.materialAmbient, 1, g->material_ambient);
+        glUniform4fv(fixed_uniform.materialDiffuse, 1, g->material_diffuse);
+        glUniform4fv(fixed_uniform.materialSpecular, 1, g->material_specular);
+        glUniform4fv(fixed_uniform.materialEmission, 1, g->material_emission);
+        glUniform1f(fixed_uniform.shininess, g->shininess);
+        glUniform4fv(fixed_uniform.lightAmbient, FIXED_LIGHTS, g->light_ambient[0]);
+        glUniform4fv(fixed_uniform.lightDiffuse, FIXED_LIGHTS, g->light_diffuse[0]);
+        glUniform4fv(fixed_uniform.lightSpecular, FIXED_LIGHTS, g->light_specular[0]);
+        glUniform4fv(fixed_uniform.lightPosition, FIXED_LIGHTS, g->light_position[0]);
+        glUniform4fv(fixed_uniform.lightSpot, FIXED_LIGHTS, g->light_spot[0]);
+        glUniform4fv(fixed_uniform.lightAttenuation, FIXED_LIGHTS, g->light_attenuation[0]);
+    }
+    const int fog_mode = g->fog_mode == GL_LINEAR ? 1 : g->fog_mode == GL_EXP ? 2 : 3;
+    glUniform1i(fixed_uniform.fogMode, g->fog ? fog_mode : 0);
+    if (g->fog) {
+        glUniform3f(fixed_uniform.fogParameters, g->fog_density, g->fog_start, g->fog_end);
+        glUniform4fv(fixed_uniform.fogColor, 1, g->fog_color);
+    }
+    glUniform1i(fixed_uniform.alphaFunc, g->alpha_test ? g->alpha_func - GL_NEVER : 7);
+    glUniform1f(fixed_uniform.alphaRef, g->alpha_ref);
+    for (unsigned i = 0; i < 2; ++i) {
         const GLenum env = g->env[i];
         const int mode = env == GL_REPLACE ? 2 : env == GL_ADD ? 3 : env == GL_DECAL ? 4 : 1;
-        glUniformMatrix4fv(fixed_texture_matrix[i], 1, GL_FALSE, fixed_matrix(g, FIXED_TEXTURE0 + i));
-        glUniform1i(fixed_mode[i], g->texture[i] ? mode : 0);
+        glUniformMatrix4fv(i ? fixed_uniform.textureMatrix1 : fixed_uniform.textureMatrix0,
+                          1, GL_FALSE, fixed_matrix(g, FIXED_TEXTURE0 + i));
+        glUniform1i(i ? fixed_uniform.mode1 : fixed_uniform.mode0, g->texture[i] ? mode : 0);
     }
     gles_draw(s, c, indexed, args, n);
 }
@@ -108,14 +131,113 @@ static int fixed_error(Gl2HostCtx *c, GLenum error)
     return 0;
 }
 
+#include "gles1_lighting.h"
+
 static int fixed_client_slot(const ScreenplayFixed *g, GLenum array)
 {
     switch (array) {
     case GL_VERTEX_ARRAY: return GL1_SLOT_VERTEX;
+    case GL_NORMAL_ARRAY: return GL1_SLOT_NORMAL;
     case GL_COLOR_ARRAY: return GL1_SLOT_COLOR;
+    case GL1_MATRIX_INDEX_ARRAY: return GL1_SLOT_MATRIX_INDEX;
+    case GL1_WEIGHT_ARRAY: return GL1_SLOT_WEIGHT;
     case GL_TEXTURE_COORD_ARRAY: return GL1_SLOT_TEXCOORD0 + g->client_texture;
     default: return -1;
     }
+}
+
+static GLboolean *fixed_cap(ScreenplayFixed *g, GLenum cap)
+{
+    switch (cap) {
+    case GL_TEXTURE_2D: return &g->texture[g->active_texture];
+    case GL_ALPHA_TEST: return &g->alpha_test;
+    case GL_LIGHTING: return &g->lighting;
+    case GL_COLOR_MATERIAL: return &g->color_material;
+    case GL_NORMALIZE: return &g->normalize;
+    case GL_RESCALE_NORMAL: return &g->rescale;
+    case GL_FOG: return &g->fog;
+    case GL1_MATRIX_PALETTE: return &g->palette;
+    default: return NULL;
+    }
+}
+
+static void fixed_track_color(ScreenplayFixed *g)
+{
+    memcpy(g->material_ambient, g->color, sizeof(g->color));
+    memcpy(g->material_diffuse, g->color, sizeof(g->color));
+}
+
+static bool fixed_enabled(Gl2HostCtx *c, GLenum name, GLboolean *value)
+{
+    ScreenplayFixed *g = &c->g1->fixed;
+    GLboolean *cap = fixed_cap(g, name);
+    const unsigned light = name - GL_LIGHT0;
+    const int slot = fixed_client_slot(g, name);
+    if (cap) *value = *cap;
+    else if (light < FIXED_LIGHTS) *value = (g->lights >> light) & 1;
+    else if (slot >= 0) *value = c->arr[slot].enabled;
+    else return false;
+    return true;
+}
+
+static bool fixed_query(SyborgGlState *s, Gl2HostCtx *c, GLenum name, uint32_t address, uint32_t fn)
+{
+    ScreenplayFixed *g = &c->g1->fixed;
+    GLfloat scalar = 0;
+    const GLfloat *values = &scalar;
+    unsigned count = 1;
+    FixedQuery type = FIXED_QUERY_NUMBER;
+    GLboolean enabled;
+    if (fixed_enabled(c, name, &enabled)) {
+        scalar = enabled;
+    } else switch (name) {
+    case GL_LIGHT_MODEL_TWO_SIDE: scalar = g->two_sided; break;
+    case GL_LIGHT_MODEL_AMBIENT: values = g->scene_ambient; count = 4; type = FIXED_QUERY_COMPONENT; break;
+    case GL_CURRENT_NORMAL: values = g->normal; count = 3; type = FIXED_QUERY_COMPONENT; break;
+    case GL_CURRENT_COLOR: values = g->color; count = 4; type = FIXED_QUERY_COMPONENT; break;
+    case GL_FOG_COLOR: values = g->fog_color; count = 4; type = FIXED_QUERY_COMPONENT; break;
+    case GL_FOG_DENSITY: scalar = g->fog_density; break;
+    case GL_FOG_START: scalar = g->fog_start; break;
+    case GL_FOG_END: scalar = g->fog_end; break;
+    case GL_FOG_MODE: scalar = g->fog_mode; type = FIXED_QUERY_ENUM; break;
+    case GL_FOG_HINT: scalar = g->fog_hint; type = FIXED_QUERY_ENUM; break;
+    case GL_SHADE_MODEL: scalar = g->shade_model; type = FIXED_QUERY_ENUM; break;
+    case GL_MATRIX_MODE: scalar = g->matrix_mode; type = FIXED_QUERY_ENUM; break;
+    case GL_MAX_LIGHTS: scalar = FIXED_LIGHTS; break;
+    case GL_MAX_TEXTURE_UNITS: scalar = 2; break;
+    case GL_CLIENT_ACTIVE_TEXTURE: scalar = GL_TEXTURE0 + g->client_texture; type = FIXED_QUERY_ENUM; break;
+    case GL1_MAX_PALETTE: scalar = GL1_MAX_PALETTE_MATRICES; break;
+    case GL1_MAX_UNITS: scalar = GL1_MAX_VERTEX_UNITS; break;
+    case GL1_CURRENT_PALETTE_MATRIX: scalar = c->g1->palCur; break;
+    case GL_MODELVIEW_MATRIX: values = fixed_matrix(g, FIXED_MODELVIEW); count = 16; break;
+    case GL_PROJECTION_MATRIX: values = fixed_matrix(g, FIXED_PROJECTION); count = 16; break;
+    case GL_TEXTURE_MATRIX: values = fixed_matrix(g, FIXED_TEXTURE0 + g->active_texture); count = 16; break;
+    default: {
+        // Both extension arrays and core normals expose their guest binding.
+        const GLenum attributes[3][4] = {
+            { GL_MATRIX_INDEX_ARRAY_SIZE_OES, GL_MATRIX_INDEX_ARRAY_TYPE_OES, GL_MATRIX_INDEX_ARRAY_STRIDE_OES,
+              GL_MATRIX_INDEX_ARRAY_BUFFER_BINDING_OES },
+            { GL_WEIGHT_ARRAY_SIZE_OES, GL_WEIGHT_ARRAY_TYPE_OES, GL_WEIGHT_ARRAY_STRIDE_OES, GL_WEIGHT_ARRAY_BUFFER_BINDING_OES },
+            { 0, GL_NORMAL_ARRAY_TYPE, GL_NORMAL_ARRAY_STRIDE, GL_NORMAL_ARRAY_BUFFER_BINDING },
+        };
+        const unsigned slots[] = { GL1_SLOT_MATRIX_INDEX, GL1_SLOT_WEIGHT, GL1_SLOT_NORMAL };
+        for (unsigned i = 0; i < G_N_ELEMENTS(slots); ++i) {
+            const Gl1Array *array = &c->arr[slots[i]];
+            if (name && name == attributes[i][0]) scalar = array->size;
+            else if (name == attributes[i][1]) {
+                scalar = array->type ? array->type : i == 0 ? GL_UNSIGNED_BYTE : GL_FLOAT;
+                type = FIXED_QUERY_ENUM;
+            } else if (name == attributes[i][2]) scalar = array->stride;
+            else if (name == attributes[i][3]) scalar = gl2_guest(c, GL2_N_BUF, array->buf);
+            else continue;
+            fixed_write_values(s, address, fn, &scalar, 1, type);
+            return true;
+        }
+        return false;
+    }
+    }
+    fixed_write_values(s, address, fn, values, count, type);
+    return true;
 }
 
 static int fixed_call(SyborgGlState *s, Gl2HostCtx *c, uint32_t fn, const uint32_t *a, size_t n)
@@ -123,7 +245,8 @@ static int fixed_call(SyborgGlState *s, Gl2HostCtx *c, uint32_t fn, const uint32
     ScreenplayFixed *g = &c->g1->fixed;
     const unsigned stack = g->matrix_mode == GL_MODELVIEW ? FIXED_MODELVIEW :
         g->matrix_mode == GL_PROJECTION ? FIXED_PROJECTION : FIXED_TEXTURE0 + g->active_texture;
-    GLfloat *m = fixed_matrix(g, stack);
+    const bool palette_mode = g->matrix_mode == GL1_MATRIX_PALETTE;
+    GLfloat *m = palette_mode ? c->g1->pal[c->g1->palCur] : fixed_matrix(g, stack);
     switch (fn) {
     case GL1_FN_glActiveTexture:
     case GL1_FN_glClientActiveTexture:
@@ -132,26 +255,49 @@ static int fixed_call(SyborgGlState *s, Gl2HostCtx *c, uint32_t fn, const uint32
         else { g->active_texture = a[0] - GL_TEXTURE0; glActiveTexture(a[0]); }
         return 0;
     case GL1_FN_glEnable:
-    case GL1_FN_glDisable:
+    case GL1_FN_glDisable: {
         if (n < 1) break;
-        if (a[0] == GL_TEXTURE_2D) g->texture[g->active_texture] = fn == GL1_FN_glEnable;
-        else if (a[0] == GL_ALPHA_TEST) g->alpha_test = fn == GL1_FN_glEnable;
+        GLboolean *cap = fixed_cap(g, a[0]);
+        const unsigned light = a[0] - GL_LIGHT0;
+        const bool enabled = fn == GL1_FN_glEnable;
+        if (cap) {
+            *cap = enabled;
+            if (a[0] == GL_COLOR_MATERIAL && enabled) fixed_track_color(g);
+        } else if (light < FIXED_LIGHTS) {
+            if (enabled) g->lights |= 1u << light;
+            else g->lights &= ~(1u << light);
+        }
         else return gl2_call_1(s, c, fn == GL1_FN_glEnable ? GL2_FN_glEnable : GL2_FN_glDisable, a, n);
         return 0;
-    case GL1_FN_glIsEnabled:
-    case GL1_FN_glGetBooleanv: {
-        const bool query = fn == GL1_FN_glGetBooleanv;
-        if (n < (query ? 2 : 1)) break;
-        const int slot = fixed_client_slot(g, a[0]);
-        GLboolean value;
-        if (a[0] == GL_TEXTURE_2D) value = g->texture[g->active_texture];
-        else if (a[0] == GL_ALPHA_TEST) value = g->alpha_test;
-        else if (slot >= 0) value = c->arr[slot].enabled;
-        else break;
-        if (!query) return gles_ret(s, value);
-        gles_put(s, a[1], &value, sizeof(value));
-        return 0;
     }
+    case GL1_FN_glIsEnabled: {
+        if (n < 1) break;
+        GLboolean value;
+        if (fixed_enabled(c, a[0], &value)) return gles_ret(s, value);
+        break;
+    }
+    case GL1_FN_glLightf: case GL1_FN_glLightx: case GL1_FN_glLightfv: case GL1_FN_glLightxv:
+    case GL1_FN_glGetLightfv: case GL1_FN_glGetLightxv:
+        return fixed_light(s, c, fn, a, n);
+    case GL1_FN_glMaterialf: case GL1_FN_glMaterialx: case GL1_FN_glMaterialfv: case GL1_FN_glMaterialxv:
+    case GL1_FN_glGetMaterialfv: case GL1_FN_glGetMaterialxv:
+        return fixed_material(s, c, fn, a, n);
+    case GL1_FN_glLightModelf: case GL1_FN_glLightModelx: case GL1_FN_glLightModelfv: case GL1_FN_glLightModelxv:
+        return fixed_light_model(s, c, fn, a, n);
+    case GL1_FN_glFogf: case GL1_FN_glFogx: case GL1_FN_glFogfv: case GL1_FN_glFogxv:
+        return fixed_fog(s, c, fn, a, n);
+    case GL1_FN_glHint:
+        if (n >= 2 && a[0] == GL_FOG_HINT) {
+            if (a[1] != GL_DONT_CARE && a[1] != GL_FASTEST && a[1] != GL_NICEST)
+                return fixed_error(c, GL_INVALID_ENUM);
+            g->fog_hint = a[1];
+            return 0;
+        }
+        break;
+    case GL1_FN_glShadeModel:
+        if (n < 1 || (a[0] != GL_FLAT && a[0] != GL_SMOOTH)) return fixed_error(c, GL_INVALID_ENUM);
+        g->shade_model = a[0];
+        return 0;
     case GL1_FN_glClearColorx:
         if (n >= 4) glClearColor(fx2f(a[0]), fx2f(a[1]), fx2f(a[2]), fx2f(a[3]));
         return 0;
@@ -183,6 +329,13 @@ static int fixed_call(SyborgGlState *s, Gl2HostCtx *c, uint32_t fn, const uint32
         for (unsigned i = 0; i < 4; i++)
             g->color[i] = fn == GL1_FN_glColor4ub ? (a[i] & 255) / 255.0f :
                 fminf(1, fmaxf(0, fn == GL1_FN_glColor4x ? fx2f(a[i]) : U2F(a[i])));
+        if (g->color_material) fixed_track_color(g);
+        return 0;
+    case GL1_FN_glNormal3f:
+    case GL1_FN_glNormal3x:
+        if (n < 3) break;
+        for (unsigned i = 0; i < 3; ++i)
+            g->normal[i] = fn == GL1_FN_glNormal3x ? fx2f(a[i]) : U2F(a[i]);
         return 0;
     case GL1_FN_glTexEnvi:
     case GL1_FN_glTexEnvx:
@@ -216,22 +369,65 @@ static int fixed_call(SyborgGlState *s, Gl2HostCtx *c, uint32_t fn, const uint32
         gles_pointer(c, slot, a[0], a[1], slot == GL1_SLOT_COLOR, a[2], a[3]);
         return 0;
     }
+    case GL1_FN_glNormalPointer:
+        if (n < 3) break;
+        if (a[0] != GL_FLOAT && a[0] != GL_FIXED && a[0] != GL_BYTE && a[0] != GL_SHORT)
+            return fixed_error(c, GL_INVALID_ENUM);
+        if ((int32_t)a[1] < 0) return fixed_error(c, GL_INVALID_VALUE);
+        gles_pointer(c, GL1_SLOT_NORMAL, 3, a[0], true, a[1], a[2]);
+        return 0;
+    case GL1_FN_glMatrixIndexPointerOES: case GL1_FN_glWeightPointerOES: {
+        if (n < 4) break;
+        const bool index = fn == GL1_FN_glMatrixIndexPointerOES;
+        if (index ? a[1] != GL_UNSIGNED_BYTE : a[1] != GL_FLOAT && a[1] != GL_FIXED)
+            return fixed_error(c, GL_INVALID_ENUM);
+        if (a[0] < 1 || a[0] > GL1_MAX_VERTEX_UNITS || (int32_t)a[2] < 0)
+            return fixed_error(c, GL_INVALID_VALUE);
+        gles_pointer(c, index ? GL1_SLOT_MATRIX_INDEX : GL1_SLOT_WEIGHT, a[0], a[1], false, a[2], a[3]);
+        return 0;
+    }
+    case GL1_FN_glGetPointerv: {
+        if (n < 2) break;
+        int slot;
+        switch (a[0]) {
+        case GL_VERTEX_ARRAY_POINTER: slot = GL1_SLOT_VERTEX; break;
+        case GL_NORMAL_ARRAY_POINTER: slot = GL1_SLOT_NORMAL; break;
+        case GL_COLOR_ARRAY_POINTER: slot = GL1_SLOT_COLOR; break;
+        case GL_TEXTURE_COORD_ARRAY_POINTER: slot = GL1_SLOT_TEXCOORD0 + g->client_texture; break;
+        case GL_MATRIX_INDEX_ARRAY_POINTER_OES: slot = GL1_SLOT_MATRIX_INDEX; break;
+        case GL_WEIGHT_ARRAY_POINTER_OES: slot = GL1_SLOT_WEIGHT; break;
+        default: return fixed_error(c, GL_INVALID_ENUM);
+        }
+        const Gl1Array *array = &c->arr[slot];
+        const uint32_t pointer = array->buf ? array->off : array->va;
+        gles_put(s, a[1], &pointer, sizeof(pointer));
+        return 0;
+    }
     case GL1_FN_glDrawArrays:
     case GL1_FN_glDrawElements:
         fixed_draw(s, c, fn == GL1_FN_glDrawElements, a, n);
         return 0;
     case GL1_FN_glMatrixMode:
-        if (n < 1 || (a[0] != GL_MODELVIEW && a[0] != GL_PROJECTION && a[0] != GL_TEXTURE))
+        if (n < 1 || (a[0] != GL_MODELVIEW && a[0] != GL_PROJECTION && a[0] != GL_TEXTURE && a[0] != GL1_MATRIX_PALETTE))
             return fixed_error(c, GL_INVALID_ENUM);
         g->matrix_mode = a[0];
         return 0;
     case GL1_FN_glLoadIdentity: m4_identity(m); return 0;
+    case GL1_FN_glCurrentPaletteMatrixOES:
+        if (n < 1 || a[0] >= GL1_MAX_PALETTE_MATRICES) return fixed_error(c, GL_INVALID_VALUE);
+        c->g1->palCur = a[0];
+        return 0;
+    case GL1_FN_glLoadPaletteFromModelViewMatrixOES:
+        memcpy(c->g1->pal[c->g1->palCur], fixed_matrix(g, FIXED_MODELVIEW), 16 * sizeof(GLfloat));
+        return 0;
     case GL1_FN_glPushMatrix:
+        if (palette_mode) return fixed_error(c, GL_INVALID_OPERATION);
         if (g->top[stack] + 1 == FIXED_STACK_DEPTH) return fixed_error(c, GL_STACK_OVERFLOW);
         ++g->top[stack];
         memcpy(fixed_matrix(g, stack), m, 16 * sizeof(GLfloat));
         return 0;
     case GL1_FN_glPopMatrix:
+        if (palette_mode) return fixed_error(c, GL_INVALID_OPERATION);
         if (!g->top[stack]) return fixed_error(c, GL_STACK_UNDERFLOW);
         --g->top[stack];
         return 0;
@@ -263,21 +459,8 @@ static int fixed_call(SyborgGlState *s, Gl2HostCtx *c, uint32_t fn, const uint32
         if (n >= 6 && (fn == GL1_FN_glOrthof || fn == GL1_FN_glOrthox)) m4_ortho(m, v[0], v[1], v[2], v[3], v[4], v[5]);
         return 0;
     }
-    case GL1_FN_glGetIntegerv:
-        if (n >= 2 && (a[0] == GL_MAX_TEXTURE_UNITS || a[0] == GL_CLIENT_ACTIVE_TEXTURE || a[0] == GL_MATRIX_MODE)) {
-            const GLint value = a[0] == GL_MAX_TEXTURE_UNITS ? 2 : a[0] == GL_CLIENT_ACTIVE_TEXTURE ?
-                GL_TEXTURE0 + g->client_texture : g->matrix_mode;
-            gles_put(s, a[1], &value, sizeof(value));
-            return 0;
-        }
-        break;
-    case GL1_FN_glGetFloatv:
-        if (n >= 2 && (a[0] == GL_MODELVIEW_MATRIX || a[0] == GL_PROJECTION_MATRIX || a[0] == GL_TEXTURE_MATRIX)) {
-            const unsigned which = a[0] == GL_MODELVIEW_MATRIX ? FIXED_MODELVIEW :
-                a[0] == GL_PROJECTION_MATRIX ? FIXED_PROJECTION : FIXED_TEXTURE0 + g->active_texture;
-            gles_put(s, a[1], fixed_matrix(g, which), 16 * sizeof(GLfloat));
-            return 0;
-        }
+    case GL1_FN_glGetBooleanv: case GL1_FN_glGetIntegerv: case GL1_FN_glGetFloatv: case GL1_FN_glGetFixedv:
+        if (n >= 2 && fixed_query(s, c, a[0], a[1], fn)) return 0;
         break;
     }
     if (fn < GL1_FN_COUNT && fixed_common[fn]) return gl2_call_1(s, c, fixed_common[fn], a, n);

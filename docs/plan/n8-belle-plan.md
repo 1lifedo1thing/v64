@@ -12,7 +12,7 @@ S4 已从原厂安装器取消并重新安装 Notes 1.0，在原生菜单中打�
 
 S5 已从发布版建机向导用原包与预构建包分别建立 N8。实测两台的 C、E 卷隔离，库入口可完成 S3、S4，并能挂起展开的通知面板、刷新后恢复并继续触摸。程序化恢复另验证了错误固件和磁盘的拒绝，以及旧 5800 快照的兼容性。[S5 快照](n8-belle-validation.md#s5-belle-活动快照) · [建机向导](n8-belle-validation.md#s5-从-vm-库创建-n8)
 
-S6 已用原厂 NokiaBrowser 通过虚拟 SIM 取回带随机标记的 HTTP 页面，切换 Offline 后两端收发停止。原生 Audio Lab 经 MMF 播放固定 997 Hz WAV，浏览器输出在暂停期间静音，恢复后再次检出测试音。原厂 Music player 的进度仍停在 00:00。原生 3D Lab 在 Chrome 上通过 GLES 1.1、2.0 纹理和深度读回、触摸旋转、退出和重开。QEMU 的 GLES 2.0 和独立 Mesa 固定管线给出相同的六个参考像素。[联网](n8-belle-validation.md#s6-虚拟-sim-和原厂浏览器) · [3D](n8-belle-validation.md#s6-原生-3d-lab) · [音频](n8-belle-validation.md#s6-客体音频)
+S6 已用原厂 NokiaBrowser 通过虚拟 SIM 取回带随机标记的 HTTP 页面，切换 Offline 后两端收发停止。原厂 Music player 已验证 MP3 和 WAV 播放、暂停及恢复，浏览器输出与客体进度条同步。原生 3D Lab 在 Chrome 上通过 GLES 1.1、2.0 纹理和深度读回、触摸旋转、退出和重开。QEMU 的 GLES 2.0 和独立 Mesa 固定管线给出相同的六个参考像素。[联网](n8-belle-validation.md#s6-虚拟-sim-和原厂浏览器) · [3D](n8-belle-validation.md#s6-原生-3d-lab) · [音频](n8-belle-validation.md#s6-客体音频)
 
 S7 的本地静态发布包包含 N8 固件组装组件与 ScreenPlay 运行库。N8 与 5800 均已在发布目录完成建机、原厂安装和跨会话读回。5800 的旧库与快照也已恢复。三轮 N8 配置盘冷启到主屏的中位数为 68.492 秒，菜单接受触摸并打开 Settings 的中位数为 71.142 秒。[S7 发布构建](n8-belle-validation.md#s7-发布构建与兼容性) · [N8 性能](../perf/symbian-n8-belle-performance.md) · [5800 回归](../symbian-5800-release-regression.md)
 

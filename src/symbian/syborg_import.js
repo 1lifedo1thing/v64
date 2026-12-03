@@ -230,7 +230,8 @@ export function make_syborg_manifest({ rom, rofs, devicetree, c_seed, compositio
             "rom": describe(SYBORG_READ_ONLY_FILES.rom, rom),
             "rofs": describe(SYBORG_READ_ONLY_FILES.rofs, rofs),
             "devicetree": describe(SYBORG_READ_ONLY_FILES.devicetree, devicetree),
-            "c_seed": profile === SYBORG_N8_PROFILE && !c_seed ? seed_record : describe(seed_record.name, c_seed),
+            "c_seed": profile === SYBORG_N8_PROFILE && seed === "blank" && !c_seed ?
+                seed_record : describe(seed_record.name, c_seed),
         },
     };
     return new TextEncoder().encode(JSON.stringify(manifest, null, 2) + "\n");

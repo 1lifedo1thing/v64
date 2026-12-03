@@ -53,7 +53,7 @@ async function read_artifacts(directory, seed, profile, manifest)
         ["composition", SYBORG_COMPOSITION_NAME, manifest?.["build"]?.["composition"]?.["bytes"] ?? 1024 * 1024],
     ];
     const seed_record = profile.c_seeds[seed];
-    if(profile !== SYBORG_N8_PROFILE || (await readdir(directory)).includes(seed_record.name))
+    if(profile !== SYBORG_N8_PROFILE || seed !== "blank" || (await readdir(directory)).includes(seed_record.name))
         specs.push(["c_seed", seed_record.name, seed_record.bytes]);
     return Object.fromEntries(await Promise.all(specs.map(async ([role, name, size]) => [
         role, await read_sized(directory, name, size, !!manifest || role === "c_seed"),
@@ -99,7 +99,7 @@ async function main([command, first, second, flag, ...rest])
         const { core, rofs, uda, profile } = await read_firmware(first);
         console.log(`Verified ${profile.name} ${profile.model} ${profile.firmware_version} CORE (${core.bytes.length} unpaged bytes), ROFS drives 9/10/11 (${rofs.map(layer => layer.length).join("/")} bytes)`);
         if(profile.firmware_files.uda)
-            console.log(uda ? `Verified optional factory UDA (${uda.logical_size}-byte FAT16)` : "Optional factory UDA absent");
+            console.log(uda ? `Verified optional factory UDA (${uda.logical_size}-byte ${uda.format})` : "Optional factory UDA absent");
         return;
     }
     if(command === "manifest" && second && (!flag || flag === "--factory-seed"))
@@ -154,7 +154,7 @@ async function main([command, first, second, flag, ...rest])
         const artifacts = await compose_syborg_artifacts(components, firmware);
         const files = {
             ...SYBORG_READ_ONLY_FILES, composition: SYBORG_COMPOSITION_NAME,
-            c_seed: profile.c_seeds.blank.name, manifest: SYBORG_MANIFEST_NAME,
+            c_seed: parse_syborg_manifest(artifacts.manifest, profile)["files"]["c_seed"]["name"], manifest: SYBORG_MANIFEST_NAME,
         };
         const temporary = await mkdtemp(join(dirname(flag), ".syborg-"));
         try

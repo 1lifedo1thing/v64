@@ -133,9 +133,10 @@ export async function compose_syborg_artifacts(components, firmware)
         layers[0] = compose_belle_rofs(layers[0], replacements);
     }
     const rofs = compose_rofs(layers, profile);
-    const c_seed = belle ? undefined : new Uint8Array(profile.c_seeds.blank.bytes);
+    const factory = belle && !!firmware.uda;
+    const c_seed = belle ? firmware.uda?.bytes : new Uint8Array(profile.c_seeds.blank.bytes);
     const artifacts = { rom, rofs, devicetree, composition, c_seed };
-    const manifest = make_syborg_manifest(artifacts, "blank", !!firmware.uda, profile);
+    const manifest = make_syborg_manifest(artifacts, factory ? "factory" : "blank", !!firmware.uda, profile);
     const { xip } = await validate_syborg_artifacts(manifest, artifacts);
     audit_syborg_xip(rom, xip, core, composition, profile);
     return { ...artifacts, manifest };
