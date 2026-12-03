@@ -1,7 +1,7 @@
 import { delete_disk, disk_path, finish_disk, make_room } from "./browser_disks.js";
 import { new_symbian_config } from "./vm_config.js";
 import { query_append } from "./emulator_bridge.js";
-import { SYMBIAN_DEVICES, SYBORG_N8_DEVICE, SYBORG_N8_MEDIA } from "../symbian/catalog.js";
+import { SYMBIAN_DEVICES, SYBORG_N8_MEDIA } from "../symbian/catalog.js";
 import { SYBORG_PROFILE } from "../symbian/syborg_profile.js";
 
 const IMPORT_LOCK = "v86-symbian-firmware-import";
@@ -136,7 +136,7 @@ export async function import_syborg_package(file, expected, name, notes, options
             }
             options.signal?.throwIfAborted();
             config.symbian = { device: device.id, model: device.model, sw_version: expected.firmware_version,
-                manifest, manifest_sha256: media.manifest.sha256, media, webgpu: true, network: device !== SYBORG_N8_DEVICE };
+                manifest, manifest_sha256: media.manifest.sha256, media, webgpu: true, network: true };
             options.signal?.throwIfAborted();
             stored = await options.store.put(config);
         }

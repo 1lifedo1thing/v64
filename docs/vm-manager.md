@@ -15,7 +15,7 @@ settings, rename, export, delete.
 
 - **New virtual machine…** opens the wizard: where the system comes from (a
   CD or floppy image, an installed hard disk image, a kernel and initrd, an
-  Android image package (below), [iPhone firmware](ios.md), or later), the system (a preset: DOS, Windows 3.x to 8.1, Linux 32-bit,
+  Android image package (below), [iPhone firmware](ios.md), [Nokia N8 firmware](symbian-n8-belle-reference.md), or later), the system (a preset: DOS, Windows 3.x to 8.1, Linux 32-bit,
   x86_64, arm64 and ARM 32-bit, Android arm64, ARM 32-bit, x86_64 and x86 (the last two not verified: Android-x86's
   ISOs, never tried here), or other), the name, the hard disk, and a
   summary. A preset sets all the hardware; it says whether that setting was

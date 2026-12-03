@@ -130,7 +130,10 @@ function symbian_panel(ctx)
         h("label.check", null, h("span", null, "WebGPU acceleration"), webgpu),
         h("label.check", null, h("span", null, "Internet via virtual SIM"), network),
         h("label.field", null, h("span", null, "Wisp relay URL"), relay),
-        firmware.network && h("p.note", null, "Set up a packet data access point in the phone's Internet destination the first time you connect."),
+        firmware.network && h("p.note", null, firmware.device === SYBORG_N8_DEVICE.id ?
+            "On the phone, go to Settings → Connectivity → Settings → Network destinations → Access point. " +
+            "Skip automatic setup, choose Mobile data, and add the internet access point to the Internet destination." :
+            "Set up a packet data access point in the phone's Internet destination the first time you connect."),
         firmware.sd && !suspended && (ctx.eject_card ?
             h("p.note", null, "The transfer card will be ejected when you save. Its image stays in Browser disks.") :
             h("button", { type: "button", onclick: ctx.stage_card_ejection }, "Eject transfer card")),

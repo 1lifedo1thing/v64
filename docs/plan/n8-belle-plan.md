@@ -2,19 +2,19 @@
 
 首个目标是在 v86 发布版浏览器中，从用户提供的 **RM-596 原厂 Belle Refresh `111.040.1511`** 冷启动，操作原厂桌面、通知面板和应用菜单，用原生安装器安装 SISX，并在关机、刷新页面后读回应用数据。沿用 5800 的分工：v86 执行 ARM 代码、模拟 Syborg 设备，开源 EKA2 与板级驱动承载诺基亚固件中的系统服务、Qt 桌面和应用。[S60v5 实施计划](n97-plan.md) · [5800 构建与使用说明](../symbian-syborg-reference.md)
 
-**状态（2026-12-02）**　S0 的 QEMU 对照通过。两次组装的 ROM、ROFS、DTB 和清单逐字节一致，原厂系统已完成向导、打开设置、保存笔记并在冷启动后读回。N8 首发 Symbian^3 `011.012` 可在定位两代系统的差异时用作对照。[本地 S0 验收记录](../symbian-n8-belle-reference.md) · [上游设备实测矩阵][matrix]
+**状态（2026-12-02）**　S0 的 QEMU 对照通过。两次组装的 ROM、ROFS、DTB 和清单逐字节一致，原厂系统已完成向导、打开设置、保存笔记并在冷启动后读回。N8 首发 Symbian^3 `011.012` 可在定位两代系统的差异时用作对照。[本地 S0 验收记录](n8-belle-validation.md) · [上游设备实测矩阵][matrix]
 
-S1 已验证 RM-596 原包组装和预构建归档导入。四件只读产物与 S0 参考文件逐字节相同，浏览器 Worker 可预检并写入 OPFS，5800 的旧清单及磁盘通过回归。S2 已在 ARM1176 解释器和 JIT 上从空白盘启动 Belle，挂载三层系统卷并运行到窗口服务器打开显示驱动。[S1、S2 复现记录](../symbian-n8-belle-reference.md)
+S1 已验证 RM-596 原包组装和预构建归档导入。四件只读产物与 S0 参考文件逐字节相同，浏览器 Worker 可预检并写入 OPFS，5800 的旧清单及磁盘通过回归。S2 已在 ARM1176 解释器和 JIT 上从空白盘启动 Belle，挂载三层系统卷并运行到窗口服务器打开显示驱动。[S1、S2 复现记录](n8-belle-validation.md)
 
-S3 已在发布版 Chrome 的 CPU Worker 中完成原厂首次设置、主屏滑动、通知面板、菜单与设置，并观察到时钟更新。客体 EGL/OpenVG 和 GCE 在 Worker 的 WebGL2 上执行，DisplayHub 将合成帧交给页面的 WebGPU 呈现器。[S3 构建与验收记录](../symbian-n8-belle-reference.md#s3-screenplay-宿主与原厂窗口服务器)
+S3 已在发布版 Chrome 的 CPU Worker 中完成原厂首次设置、主屏滑动、通知面板、菜单与设置，并观察到时钟更新。客体 EGL/OpenVG 和 GCE 在 Worker 的 WebGL2 上执行，DisplayHub 将合成帧交给页面的 WebGPU 呈现器。[S3 构建与验收记录](n8-belle-validation.md#s3-screenplay-宿主与原厂窗口服务器)
 
-S4 已从原厂安装器取消并重新安装 Notes 1.0，在原生菜单中打开应用并保存笔记。客体关机、刷新浏览器后仍可读回，同 UID 的 2.0 升级保留笔记，卸载清除了 C 盘的应用和注册记录，E 盘的已有文件保留。[S4 构建与验收记录](../symbian-n8-belle-reference.md#s4-原厂安装器与-v86-notes)
+S4 已从原厂安装器取消并重新安装 Notes 1.0，在原生菜单中打开应用并保存笔记。客体关机、刷新浏览器后仍可读回，同 UID 的 2.0 升级保留笔记，卸载清除了 C 盘的应用和注册记录，E 盘的已有文件保留。[S4 构建与验收记录](n8-belle-validation.md#s4-原厂安装器与-v86-notes)
 
-S5 已从发布版建机向导用原包与预构建包分别建立 N8。实测两台的 C、E 卷隔离，库入口可完成 S3、S4，并能挂起展开的通知面板、刷新后恢复并继续触摸。程序化恢复另验证了错误固件和磁盘的拒绝，以及旧 5800 快照的兼容性。[S5 快照](../symbian-n8-belle-reference.md#s5-belle-活动快照) · [建机向导](../symbian-n8-belle-reference.md#s5-从-vm-库创建-n8)
+S5 已从发布版建机向导用原包与预构建包分别建立 N8。实测两台的 C、E 卷隔离，库入口可完成 S3、S4，并能挂起展开的通知面板、刷新后恢复并继续触摸。程序化恢复另验证了错误固件和磁盘的拒绝，以及旧 5800 快照的兼容性。[S5 快照](n8-belle-validation.md#s5-belle-活动快照) · [建机向导](n8-belle-validation.md#s5-从-vm-库创建-n8)
 
-S6 已用原厂 NokiaBrowser 通过虚拟 SIM 取回带随机标记的 HTTP 页面，切换 Offline 后两端收发停止。原生 Audio Lab 经 MMF 播放固定 997 Hz WAV，浏览器输出在暂停期间静音，恢复后再次检出测试音。原厂 Music player 的进度仍停在 00:00。原生 3D Lab 在 Chrome 上通过 GLES 1.1、2.0 纹理和深度读回、触摸旋转、退出和重开。QEMU 的 GLES 2.0 和独立 Mesa 固定管线给出相同的六个参考像素。[联网](../symbian-n8-belle-reference.md#s6-虚拟-sim-和原厂浏览器) · [3D](../symbian-n8-belle-reference.md#s6-原生-3d-lab) · [音频](../symbian-n8-belle-reference.md#s6-客体音频)
+S6 已用原厂 NokiaBrowser 通过虚拟 SIM 取回带随机标记的 HTTP 页面，切换 Offline 后两端收发停止。原生 Audio Lab 经 MMF 播放固定 997 Hz WAV，浏览器输出在暂停期间静音，恢复后再次检出测试音。原厂 Music player 的进度仍停在 00:00。原生 3D Lab 在 Chrome 上通过 GLES 1.1、2.0 纹理和深度读回、触摸旋转、退出和重开。QEMU 的 GLES 2.0 和独立 Mesa 固定管线给出相同的六个参考像素。[联网](n8-belle-validation.md#s6-虚拟-sim-和原厂浏览器) · [3D](n8-belle-validation.md#s6-原生-3d-lab) · [音频](n8-belle-validation.md#s6-客体音频)
 
-S7 的本地静态发布包包含 N8 固件组装组件与 ScreenPlay 运行库。N8 与 5800 均已在发布目录完成建机、原厂安装和跨会话读回。5800 的旧库与快照也已恢复。三轮 N8 配置盘冷启到主屏的中位数为 68.492 秒，菜单接受触摸并打开 Settings 的中位数为 71.142 秒。[S7 发布构建](../symbian-n8-belle-reference.md#s7-发布构建与兼容性) · [N8 性能](../symbian-n8-belle-performance.md) · [5800 回归](../symbian-5800-release-regression.md)
+S7 的本地静态发布包包含 N8 固件组装组件与 ScreenPlay 运行库。N8 与 5800 均已在发布目录完成建机、原厂安装和跨会话读回。5800 的旧库与快照也已恢复。三轮 N8 配置盘冷启到主屏的中位数为 68.492 秒，菜单接受触摸并打开 Settings 的中位数为 71.142 秒。[S7 发布构建](n8-belle-validation.md#s7-发布构建与兼容性) · [N8 性能](../perf/symbian-n8-belle-performance.md) · [5800 回归](../symbian-5800-release-regression.md)
 
 ## 固件与 QEMU 对照环境
 
@@ -28,7 +28,7 @@ S7 的本地静态发布包包含 N8 固件组装组件与 ScreenPlay 运行库�
 
 S0 选择产品代码 `0598998`。本地提取的 CORE、ROFS2 和 ROFS3 与该产品的原厂 VPL、存档摘要以及上游指定的语言和客户变体相符。CORE 的 SHA-256 也与 qembian 公开的值一致。上表是原始 FPSX 容器的摘要，解包后的分区和生成的镜像另在 S0 记录。原厂归档另含 `RM-596_111.040.1511_U01.01_79u.uda.fpsx` 供工厂盘对照，基线使用空白用户盘。正式导入核对摘要和固件内 `Resource/versions/sw.txt` 的机型及版本。用户在本地提供固件和构建所需 SDK。仓库保存配方、来源、许可记录及可分发组件，浏览器从原包组装含原厂内容的镜像。[原厂固件存档](https://archive.org/details/rm-596-firmware) · [qembian 固件摘要][flash] · [版本识别规则][firmware]
 
-按固定提交准备工具链、内核与 N8 图形组件。编译客体 EGL/OpenVG/GLES 转发库时，将 `S3SDK` 指向 Nokia Symbian^3 SDK 1.0 的 `epoc32` 目录。实际采用 x86-64 构建镜像、ARM64 验证 QEMU，构建选项、首次空白盘引导和后续冷启动的命令以 S0 实测记录为准。[N8 构建与运行步骤](../symbian-n8-belle-reference.md) · [N8 图形库构建脚本][khr-build]
+按固定提交准备工具链、内核与 N8 图形组件。编译客体 EGL/OpenVG/GLES 转发库时，将 `S3SDK` 指向 Nokia Symbian^3 SDK 1.0 的 `epoc32` 目录。实际采用 x86-64 构建镜像、ARM64 验证 QEMU，构建选项、首次空白盘引导和后续冷启动的命令以 S0 实测记录为准。[N8 构建与运行步骤](n8-belle-validation.md) · [N8 图形库构建脚本][khr-build]
 
 ## 机器设计与仓库落点
 
@@ -43,7 +43,7 @@ S0 选择产品代码 `0598998`。本地提取的 CORE、ROFS2 和 ROFS3 与该�
 
 ### 浏览器启动调用约定 `new V86(...)`
 
-下面是 N8 适配完成后的离线冷启动示例。页面从站点根目录加载发布构建，先载入 `./build/glbridge/libv86-webgpu.js`，并准备含 `<canvas>` 的 `#screen` 容器。假设 S1 导入器已将校验过的只读产物放在 `./firmware/n8-belle/`，并已在本站的 OPFS 中为实例 `n8-01` 创建两块可写盘。[现有发布版构造入口](../../src/app/vm_config.js) · [Syborg API 类型声明](../../v86.d.ts)
+下面是启用虚拟 SIM 的 N8 冷启动示例。页面从站点根目录加载发布构建，先载入 `./build/glbridge/libv86-webgpu.js`，并准备含 `<canvas>` 的 `#screen` 容器。假设 S1 导入器已将校验过的只读产物放在 `./firmware/n8-belle/`，并已在本站的 OPFS 中为实例 `n8-01` 创建两块可写盘。[现有发布版构造入口](../../src/app/vm_config.js) · [Syborg API 类型声明](../../v86.d.ts)
 
 ```js
 import { V86 } from "./build/libv86.mjs";
@@ -60,6 +60,7 @@ const vm = new V86({
     screen: { container: document.getElementById("screen") },
     graphics_adapter: "none",
     net_device: { type: "none" },
+    network_relay_url: "wisps://wisp.mercurywork.shop/v86/",
     autostart: false,
     symbian: {
         manifest: { url: "./firmware/n8-belle/manifest.json" },
@@ -70,7 +71,7 @@ const vm = new V86({
         nvmemory2: { url: "opfs:v86/disks/n8-01-e.img", disk_option: "read_write" },
         install_bridge: true,
         webgpu: true,
-        network: false,
+        network: true,
     },
 });
 
@@ -79,7 +80,7 @@ vm.add_listener("emulator-loaded", () => vm.run());
 
 - **机型选择。** `symbian.manifest` 标识 RM-596 和固件 `111.040.1511`。启动器据此选择 `sym101`、板级参数与镜像布局，在首次取指前核对显式传入的 CPU、RAM 和四件只读产物的身份。文件夹导入也可用 `{ buffer: arrayBuffer }` 传入各只读文件。S2 支持显式传入 `cpu_profile: "arm1176"`，也支持从 N8 清单选择该值。ARM32 和 ARM64 执行器共用示例中的 WASM 构建。[Syborg 启动流程](../../src/browser/starter.js)
 - **持久盘。** 首次建机从已验证的种子初始化 `nvmemory`（`C:`），并为 `nvmemory2`（`E:`）准备 N8 数据盘。重开同一实例时传回原有的两个 URL，新建第二台 N8 时分配新的实例路径。只读固件可由多台 VM 共享。
-- **图形与网络。** `symbian.webgpu` 选择 Syborg 的图形通道，合成结果显示在 `screen.container`。S6 测试虚拟 SIM 时将 `symbian.network` 设为 `true`，并在构造参数顶层传入 `network_relay_url`；HTTPS 页面使用 `wisps://` 中继。
+- **图形与网络。** `symbian.webgpu` 选择 Syborg 的图形通道，合成结果显示在 `screen.container`。库中新建的 N8 默认启用虚拟 SIM。程序化启动按示例传入 `symbian.network: true` 和顶层的 `network_relay_url`。HTTPS 页面使用 `wisps://` 中继。
 - **就绪时机。** `emulator-loaded` 表示模拟器已完成初始化。示例在该事件中调用 `run()` 开始执行客体。S3 另以原厂主屏已出图且能响应菜单键作为 Belle 就绪条件。
 - **递送文件。** 在 Belle 已开机且 `install_bridge: true` 时，调用 `await vm.symbian_send_file(file, signal)`，返回值是客体文件路径。SIS/SISX 进入 `E:\INSTALL`，其他文件进入 `E:\Transfer`。对安装包再调用 `await vm.symbian_install_package(file.name)`，返回 0 表示原厂安装器已受理打开请求。用户在手机界面确认安装位置及权限。
 

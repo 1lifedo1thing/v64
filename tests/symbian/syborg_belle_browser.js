@@ -146,13 +146,15 @@ async function drag(x1, y1, x2, y2)
 const home = [23, 480, 315, 85];
 const menu = [10, 38, 340, 242];
 
+async function choose_language()
+{
+    await match("first-setup", [36, 130, 159, 356], 300000);
+    await advance("first-setup", () => tap(85, 190), "first-welcome", [11, 225, 332, 108]);
+}
+
 async function setup(from_welcome = false)
 {
-    if(!from_welcome)
-    {
-        await match("first-setup", [36, 130, 159, 356], 300000);
-        await advance("first-setup", () => tap(85, 190), "first-welcome", [11, 225, 332, 108]);
-    }
+    if(!from_welcome) await choose_language();
     await advance("first-welcome", () => tap(90, 399), "first-home-or-region", [18, 177, 194, 229], 300000);
     await advance("first-home-or-region", () => tap(90, 190), "first-date-time", [15, 173, 51, 35]);
     await advance("first-date-time", () => tap(85, 385), "first-time-entry", [15, 173, 51, 35]);
@@ -246,8 +248,9 @@ const lock_clock = data => pixels(data, [20, 75, 220, 82], white) > 140 &&
     pixels(data, [25, 181, 135, 29], white) > 15 && pixels(data, [8, 240, 340, 388], black) > 32950;
 const offline_label = data => pixels(data, [5, 3, 57, 20], white) > 30;
 const phone_button = data => pixels(data, [162, 589, 45, 44], white);
-const apps_home = data => offline_label(data) && phone_button(data) > 35 &&
+const home_controls = data => phone_button(data) > 35 &&
     pixels(data, [18, 590, 35, 39], white) > 55 && pixels(data, [310, 589, 39, 40], white) > 55;
+const apps_home = data => offline_label(data) && home_controls(data);
 const locked_home = data => offline_label(data) && phone_button(data) < 5 &&
     pixels(data, [181, 5, 21, 15], white) > 5;
 
@@ -287,6 +290,33 @@ function app_advance(name, source, target, action, timeout)
         }
         return false;
     }, timeout);
+}
+
+async function setup_virtual_sim()
+{
+    await choose_language();
+    const dark_background = data => pixels(data, [0, 0, 22, 104], black) > 400;
+    const account = data => dark_background(data) &&
+        [360, 417, 475].every(y => pixels(data, [48, y, 264, 29], white) > 20);
+    const confirmation = data => dark_background(data) && pixels(data, [20, 139, 245, 28], white) > 200 &&
+        pixels(data, [65, 482, 55, 28], white) > 40;
+    // Phone switch and email have the same softkeys. Only the phone switch
+    // icon has a bright horizontal edge near the top of the screen.
+    const setup_page = data => dark_background(data) && pixels(data, [126, 12, 102, 132], white) > 900 &&
+        pixels(data, [15, 589, 30, 34], white) > 50 && pixels(data, [318, 598, 24, 24], white) > 25;
+    const icon_top = data => pixels(data, [155, 11, 51, 9], white);
+    const phone_switch = data => setup_page(data) && icon_top(data) > 70;
+    const email = data => setup_page(data) && icon_top(data) < 10;
+    const welcome = samples.get("first-welcome");
+    await app_advance("sim-nokia-account", data => distance(data, welcome) < 32, account, () => tap(90, 399), 300000);
+    await app_advance("sim-skip-account", account, confirmation, () => tap(180, 486));
+    await app_advance("sim-phone-switch", confirmation, phone_switch, () => tap(90, 495));
+    await app_advance("sim-email-setup", phone_switch, email, () => tap(31, 610));
+    await app_advance("sim-registered-home", email, data => home_controls(data) && !offline_label(data) &&
+        pixels(data, [235, 3, 25, 19], white) > 10, () => tap(31, 610));
+    const { syborg_network } = await vm.get_diagnostics();
+    assert(syborg_network?.attached, "The N8 virtual SIM did not register");
+    await artifact("sim-network.json", JSON.stringify(syborg_network, null, 2));
 }
 
 async function scan_key(scan, ms = 120)
@@ -736,7 +766,7 @@ async function boot(start = true, disk_id, manifest = media("manifest.json"))
     {
         const { open_belle_library } = await import("../app/syborg_belle_library.js");
         screen.hidden = true;
-        library = await open_belle_library(log);
+        library = await open_belle_library(log, args.get("library") === "network");
         vm = library.vm;
         screen = library.screen;
         watch_guest();
@@ -766,7 +796,7 @@ async function boot(start = true, disk_id, manifest = media("manifest.json"))
         machine_type: "symbian-syborg", cpu_type: "arm32", cpu_profile: "arm1176", memory_size: 300 * 1048576,
         cpu_worker: true, cpu_worker_url: "/build/cpu-worker.js", wasm_path: "/build/v86-arm64.wasm",
         screen: { container: screen }, graphics_adapter: "none",
-        net_device: { type: "none", dns_method: args.has("relay") ? "static" : undefined },
+        net_device: { type: "none", dns_method: args.get("dns") || (args.has("relay") ? "static" : undefined) },
         network_relay_url: args.get("relay") || undefined,
         autostart: false, disable_keyboard: true, disable_mouse: true,
         symbian: { manifest, rom: media("ROM.img"), rofs: media("ROM.rofs"),
@@ -810,6 +840,11 @@ try
                 matches_home: apps_home, gesture: drag, key: scan_key, tap, sleep, lab_lifecycle,
                 resume: args.get("metrics") === "resume",
             });
+        }
+        else if(args.get("library") === "network")
+        {
+            await setup_virtual_sim();
+            success = "PASS new N8 enables the virtual SIM and reaches the stock desktop";
         }
         else if(args.has("observe"))
         {

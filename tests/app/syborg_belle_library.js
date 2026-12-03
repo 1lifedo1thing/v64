@@ -1,7 +1,7 @@
 // Drive the release VM manager, retaining the library and both OPFS volumes across reloads.
 import { VMStore, config_images } from "../../src/app/vm_store.js";
 import { disk_file, disk_id } from "../../src/app/browser_disks.js";
-import { config_to_options, validate_config } from "../../src/app/vm_config.js";
+import { config_to_options, SYMBIAN_NETWORK_RELAY, validate_config } from "../../src/app/vm_config.js";
 import { SYBORG_N8_PROFILE } from "../../src/symbian/syborg_profile.js";
 
 const assert = (condition, message) => { if(!condition) throw new Error(message); };
@@ -73,9 +73,11 @@ async function create(store, name, url, retry)
     assert(options.cpu_profile === "arm1176" && options.memory_size === 300 * 1048576 &&
         options.symbian.install_bridge && options.symbian.webgpu && options.symbian.nvmemory2.size === 8 * 1024 ** 3,
         "Library and programmatic Belle configuration disagree");
+    assert(config.symbian.network === true && options.symbian.network &&
+        options.network_relay_url === SYMBIAN_NETWORK_RELAY, "New N8 did not enable the virtual SIM and default Wisp relay");
     return config;
 }
-export async function open_belle_library(log)
+export async function open_belle_library(log, online = false)
 {
     frame.style.cssText = "width:100%;height:850px;border:0";
     document.body.prepend(frame);
@@ -104,7 +106,7 @@ export async function open_belle_library(log)
         sessionStorage.setItem("n8-s5-other-id", other.id);
         log("Created separate stock and prebuilt N8 VMs through the release wizard");
     }
-    const config = await store.get(id);
+    let config = await store.get(id);
     doc().querySelector('[data-id="' + id + '"]').click();
     const summary = doc().querySelector(".summary");
     assert(summary.textContent.includes("Nokia N8 (RM-596)") && summary.textContent.includes("arm1176"), "Incorrect library details");
@@ -112,7 +114,25 @@ export async function open_belle_library(log)
     const edit = doc().querySelector("dialog[open]");
     edit.querySelector('[data-item="symbian"]').click();
     assert(edit.textContent.includes("Mass memory (E:)") && !button(edit, "Eject transfer card"), "Wrong volume controls");
-    button(edit, "Cancel").click();
+    const network = () => edit.querySelector('[name="symbian-network"]');
+    const relay = () => edit.querySelector('[name="symbian-network-relay"]');
+    assert(network().checked === config.symbian.network && relay().disabled === !config.symbian.network &&
+        relay().value === SYMBIAN_NETWORK_RELAY, "Symbian firmware settings do not reflect the saved virtual SIM configuration");
+    if(online || !config.symbian.network)
+    {
+        button(edit, "Cancel").click();
+    }
+    else
+    {
+        // The desktop and Notes tests use the offline QEMU references.
+        network().click();
+        assert(!network().checked && relay().disabled, "Turning off the virtual SIM did not disable the relay field");
+        button(edit, "Save").click();
+        await until("saved offline configuration", () => !edit.isConnected);
+        config = await store.get(id);
+        assert(config.symbian.network === false && config.symbian.network_relay === SYMBIAN_NETWORK_RELAY,
+            "Turning off the virtual SIM did not preserve the relay address");
+    }
     let target;
     frame.contentWindow.open = url => { target = url; };
     doc().querySelector("#power_on").click();

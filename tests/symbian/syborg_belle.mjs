@@ -1,4 +1,4 @@
-// Local regression using the stock package and S0 reference in docs/symbian-n8-belle-reference.md.
+// Local regression using the stock package and S0 reference in docs/plan/n8-belle-validation.md.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
