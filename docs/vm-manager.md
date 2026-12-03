@@ -225,7 +225,7 @@ For Nokia 5800 and N8 firmware, the workflow runs
 `node tools/symbian/check-pages.mjs build/pages` before upload. It checks the
 component requested by each original-firmware importer, the archive decoder,
 the import worker and the Belle ScreenPlay runtime. After upload it downloads
-the same files from the deployment URL and checks their contents. A production
+the same files using the version from the published homepage and checks their contents. A production
 release also checks the public site at `https://v64-2ys.pages.dev`.
 
 The site holds no disk images: the library's machines use the images their

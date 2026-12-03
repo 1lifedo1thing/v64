@@ -15,6 +15,36 @@ export function symbian_worker_asset(name)
     return asset.href;
 }
 
+export class SymbianDownloadError extends Error {}
+
+/** A connection can drop after the headers arrive, while the body is still being read. */
+export async function download_symbian_asset(name, max_bytes = Infinity)
+{
+    const url = symbian_worker_asset(name);
+    // The Pages version in the query identifies the contents across preflight and Finish.
+    const cache = /^\?[0-9a-f]{20}$/.test(new URL(url).search) ? "force-cache" : "default";
+    for(let attempt = 0; ; attempt++)
+    {
+        try
+        {
+            const response = await fetch(url, { cache: attempt ? "reload" : cache });
+            if(!response.ok) throw new Error("HTTP " + response.status);
+            if(response.headers.get("Content-Type")?.startsWith("text/html")) throw new Error("received an HTML page");
+            if(Number(response.headers.get("Content-Length")) > max_bytes)
+                throw new SymbianDownloadError(url + " exceeds the download size limit");
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            if(bytes.length > max_bytes) throw new SymbianDownloadError(url + " exceeds the download size limit");
+            return bytes;
+        }
+        catch(error)
+        {
+            if(error instanceof SymbianDownloadError) throw error;
+            if(attempt) throw new SymbianDownloadError(`Could not download ${url} (${error.message})`);
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+    }
+}
+
 /** Read only selected, bounded entries inside the archive worker's virtual filesystem. */
 export async function open_symbian_archive(file)
 {
@@ -30,9 +60,12 @@ export async function open_symbian_archive(file)
         if(stdout.length === MAX_LISTING_LINES) throw new Error("The firmware archive contains too many entries");
         stdout.push(line);
     };
-    const { default: create_decoder } = await import(symbian_worker_asset("symbian-archive.js"));
+    const decoder_url = symbian_worker_asset("symbian-archive.js");
+    const { default: create_decoder } = await import(decoder_url).catch(error => {
+        throw new SymbianDownloadError(`Could not load ${decoder_url} (${error.message})`);
+    });
     const decoder = await create_decoder({
-        locateFile: () => symbian_worker_asset("symbian-archive.wasm"),
+        wasmBinary: await download_symbian_asset("symbian-archive.wasm"),
         print, printErr: print,
         stdin: () => null,
     });

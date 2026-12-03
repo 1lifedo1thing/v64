@@ -23,6 +23,30 @@ F.expandRowToGPU(23, packed, 0, 65536, rgba, 0);
 // R=4, G=16, B=4: exact widened bytes, including the replicated low bits.
 assert.deepEqual([...rgba.subarray(0x2204 * 4, 0x2204 * 4 + 4)], [33, 65, 33, 255]);
 F.packGPUReadbackRow(23, "rgba8unorm", rgba, 0, 65536, roundtrip, 0);assert.deepEqual(roundtrip, packed);
+// Exercise each 8-bit channel value, including values between the widened
+// RGB565 levels. Row offsets and typed-array offsets need not be aligned.
+const colors = new Uint8Array(4 * 256 + 7).subarray(1);
+const words = new Uint8Array(2 * 256 + 8).fill(0xaa).subarray(2);
+for (let i = 0; i < 256; ++i)
+    colors.set([i, 255 - i, i ^ 0x55, 0], 3 + i * 4);
+F.packGPUReadbackRow(23, "rgba8unorm", colors, 3, 256, words, 1);
+const wordView = new DataView(words.buffer, words.byteOffset, words.byteLength);
+for (let i = 0; i < 256; ++i) {
+    const quantize = (value, max) => Math.round(value / 255 * max);
+    const expected = quantize(i, 31) << 11 | quantize(255 - i, 63) << 5 | quantize(i ^ 0x55, 31);
+    assert.equal(wordView.getUint16(1 + i * 2, true), expected);
+}
+assert.equal(words[0], 0xaa);
+assert(words.subarray(513).every(v => v === 0xaa));
+const offsetRgba = new Uint8Array(1024 + 7).fill(0xcc).subarray(2);
+F.expandRowToGPU(23, words, 1, 256, offsetRgba, 3);
+for (let i = 0; i < 256; ++i) {
+    const pixel = wordView.getUint16(1 + i * 2, true);
+    assert.deepEqual(offsetRgba.subarray(3 + i * 4, 7 + i * 4),
+        rgba.subarray(pixel * 4, pixel * 4 + 4));
+}
+assert(offsetRgba.subarray(0, 3).every(v => v === 0xcc));
+assert(offsetRgba.subarray(1027).every(v => v === 0xcc));
 const rg16 = new Uint8Array(8);F.expandRowToGPU(34, Uint8Array.of(0xff, 0xff, 0, 0), 0, 1, rg16, 0);
 assert.deepEqual([...rg16], [0, 0x3c, 0, 0, 0, 0x3c, 0, 0x3c]);
 // Read back exact binary16 channel values with nonzero source/destination

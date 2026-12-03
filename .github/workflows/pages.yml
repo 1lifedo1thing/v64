@@ -65,7 +65,7 @@ jobs:
           node tests/app/machine_rules.mjs
           node --test tests/ios/graphics-assets.mjs
           node --test tests/ios/pages-assets.mjs
-          node --test tests/symbian/pages-assets.mjs
+          node --test tests/symbian/pages-assets.mjs tests/symbian/import-download.mjs
 
       - name: Build the site
         run: |

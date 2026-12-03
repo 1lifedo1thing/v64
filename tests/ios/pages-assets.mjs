@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { IOS_RESTORES } from "../../src/ios/catalog.js";
 import { ios_import_assets } from "../../src/ios/import_assets.js";
 import { IOS_PAGES_RUNTIME, ios_pages_release_assets, check_ios_pages } from "../../tools/ios/check-pages.mjs";
+import { check_pages_assets } from "../../tools/check-pages-assets.mjs";
 
 async function fixture(t)
 {
@@ -73,4 +74,29 @@ test("a healthy home page cannot hide a 404 or HTML fallback at a helper URL", a
     await assert.rejects(check_ios_pages(url, root), /v86-n94-platform-ios6: HTTP 404/);
     mode = "html";
     await assert.rejects(check_ios_pages(url, root), /v86-n94-platform-ios6: content differs/);
+});
+
+test("Pages retries HTTP 500 at the iOS 9 helper URL and still requires the release bytes", async t => {
+    const name = "build/ios-install-fixtures/libv86install-ios9.dylib";
+    const expected = ios_pages_release_assets().get(name);
+    const assets = new Map([[name, expected]]);
+    const base = "https://example.test/";
+    let replies;
+    t.mock.method(globalThis, "fetch", async url => {
+        assert.equal(url.href, base + name);
+        assert.ok(replies.length, "unexpected extra download");
+        return replies.shift();
+    });
+    const unavailable = () => new Response(null, { status: 500 });
+    replies = [unavailable(), new Response(expected)];
+    await check_pages_assets(base, assets);
+    assert.equal(replies.length, 0);
+
+    replies = [unavailable(), new Response("<html>")];
+    await assert.rejects(check_pages_assets(base, assets), /content differs/);
+    assert.equal(replies.length, 0);
+
+    replies = [unavailable(), unavailable(), unavailable(), new Response(expected)];
+    await assert.rejects(check_pages_assets(base, assets), { message: name + ": HTTP 500" });
+    assert.equal(replies.length, 1);
 });

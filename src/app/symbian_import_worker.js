@@ -1,6 +1,6 @@
 // Verify build artifacts and write them to OPFS without blocking the page.
 import { SHA256, sha256_hex } from "../image/sha256.js";
-import { open_symbian_archive, symbian_worker_asset } from "./symbian_archive.js";
+import { download_symbian_asset, open_symbian_archive, SymbianDownloadError } from "./symbian_archive.js";
 import { compose_syborg_artifacts, syborg_components_limit, syborg_components_name } from "../symbian/syborg_compose.js";
 import { identify_syborg_firmware, verify_syborg_firmware } from "../symbian/syborg_firmware.js";
 import {
@@ -74,12 +74,10 @@ async function read_original_firmware(archive, expected)
     const inputs = Object.fromEntries(roles.map((role, index) => [role, { name: entries[index].name, bytes: files[index] }]));
     progress("Verifying the original firmware…");
     const firmware = verify_syborg_firmware(inputs, profile);
+    progress(`Downloading the ${profile.name} assembly components…`);
+    const components = await download_symbian_asset(syborg_components_name(profile), syborg_components_limit(profile));
     progress(`Preparing the ${profile.name} system images…`);
-    const response = await fetch(symbian_worker_asset(syborg_components_name(profile)));
-    if(!response.ok) throw new Error(`This v86 installation is missing the ${profile.name} assembly components`);
-    if(Number(response.headers.get("Content-Length")) > syborg_components_limit(profile))
-        throw new Error(`The ${profile.name} assembly components are too large`);
-    return compose_syborg_artifacts(new Uint8Array(await response.arrayBuffer()), firmware);
+    return compose_syborg_artifacts(components, firmware);
 }
 
 async function read_syborg_package(file, expected)
@@ -170,6 +168,6 @@ globalThis.onmessage = async ({ data }) =>
     }
     catch(error)
     {
-        globalThis.postMessage({ error: String(error.message || error) });
+        globalThis.postMessage({ error: String(error.message || error), retryable: error instanceof SymbianDownloadError });
     }
 };
