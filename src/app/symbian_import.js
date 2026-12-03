@@ -11,7 +11,8 @@ const VM_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function worker_request(message, options)
 {
     options.signal?.throwIfAborted();
-    const worker = new Worker("build/symbian-import-worker.js" + query_append(), { type: "module" });
+    const url = new URL("build/symbian-import-worker.js" + query_append(), document.baseURI);
+    const worker = new Worker(url, { type: "module" });
     return new Promise((resolve, reject) => {
         const close = () => {
             worker.terminate();
@@ -26,10 +27,12 @@ function worker_request(message, options)
         worker.onmessage = ({ data }) => {
             if(data.progress) { options.progress?.(data.progress); return; }
             close();
-            if(data.error) reject(new Error(data.error));
+            if(data.error) reject(Object.assign(new Error(data.error), { retryable: data.retryable }));
             else resolve(data.result);
         };
-        worker.onerror = event => fail(new Error(event.message || "The Symbian firmware worker could not start"));
+        worker.onerror = event => fail(Object.assign(
+            new Error(`Could not run the Symbian importer at ${url}` + (event.message ? ` (${event.message})` : "")),
+            { retryable: true }));
         worker.onmessageerror = () => fail(new Error("The Symbian firmware worker returned unreadable data"));
         try
         {

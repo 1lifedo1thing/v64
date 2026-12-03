@@ -19,9 +19,22 @@ export async function symbian_pages_assets(build = path.join(root, "build"))
     return assets;
 }
 
+export async function check_symbian_pages(target, assets)
+{
+    if(/^https?:\/\//.test(target))
+    {
+        const home = await fetch(target, { signal: AbortSignal.timeout(30000) });
+        if(!home.ok) throw Error("Nokia import homepage: HTTP " + home.status);
+        const version = (await home.text()).match(/<a id="version" href="[^"]*">([0-9a-f]{20})<\/a>/)?.[1];
+        if(!version) throw Error("The published homepage has no Pages asset version");
+        assets = new Map([...assets].map(([name, bytes]) => [name + "?" + version, bytes]));
+    }
+    await check_pages_assets(target, assets);
+}
+
 if(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
 {
     if(process.argv.length !== 3) throw Error("usage: check-pages.mjs <directory|deployment URL>");
-    await check_pages_assets(process.argv[2], await symbian_pages_assets());
+    await check_symbian_pages(process.argv[2], await symbian_pages_assets());
     console.log("Nokia 5800 and N8 firmware import and ScreenPlay assets verified at " + process.argv[2]);
 }

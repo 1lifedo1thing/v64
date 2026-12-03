@@ -398,7 +398,7 @@ export function open_wizard(options)
             {
                 if(s.checking === checking)
                 {
-                    s.file = null;
+                    if(!error.retryable) s.file = null;
                     state.error = error.message;
                 }
             }
@@ -432,6 +432,8 @@ export function open_wizard(options)
             if(!s.device) return device;
             const phone = syborg_device(s.device);
             return [device, symbian_archive,
+                s.file && state.error && !s.checking && !s.report ?
+                    h("button", { type: "button", onclick: () => check_symbian_archive(s.file) }, "Retry download") : null,
                 s.report ? h("p.note", null, "Verified firmware " + s.report.firmware_version) :
                     h("p.note", null, "Choose the " + phone.name + " " + phone.model + " " + phone.profile.firmware_version +
                         " ZIP, RAR or 7z. v86 extracts and prepares it in this browser.")];
