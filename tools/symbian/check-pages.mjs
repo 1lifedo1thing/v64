@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { syborg_components_name } from "../../src/symbian/syborg_compose.js";
 import { SYBORG_PROFILE, SYBORG_N8_PROFILE } from "../../src/symbian/syborg_profile.js";
-import { check_pages_assets } from "../check-pages-assets.mjs";
+import { check_pages_assets, read_pages_file } from "../check-pages-assets.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 
@@ -23,9 +23,8 @@ export async function check_symbian_pages(target, assets)
 {
     if(/^https?:\/\//.test(target))
     {
-        const home = await fetch(target, { signal: AbortSignal.timeout(30000) });
-        if(!home.ok) throw Error("Nokia import homepage: HTTP " + home.status);
-        const version = (await home.text()).match(/<a id="version" href="[^"]*">([0-9a-f]{20})<\/a>/)?.[1];
+        const home = await read_pages_file(target, "Nokia import homepage");
+        const version = home.bytes.toString("utf8").match(/<a id="version" href="[^"]*">([0-9a-f]{20})<\/a>/)?.[1];
         if(!version) throw Error("The published homepage has no Pages asset version");
         assets = new Map([...assets].map(([name, bytes]) => [name + "?" + version, bytes]));
     }
