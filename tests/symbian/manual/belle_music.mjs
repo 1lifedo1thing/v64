@@ -1,4 +1,6 @@
 // Run from the original Files app with S6tone.mp3 and S6wave.wav in E:\Transfer.
+import { save_audio_evidence } from "./belle_audio.mjs";
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function verify_belle_music({ vm, tap, capture, serial }, format)
@@ -101,6 +103,7 @@ export async function verify_belle_music({ vm, tap, capture, serial }, format)
         throw new Error("The original WAV player did not reach the end and stop");
     }
 
+    let playback_error;
     try
     {
         await tap(105, format === "wav" ? 150 : 100);
@@ -118,24 +121,21 @@ export async function verify_belle_music({ vm, tap, capture, serial }, format)
         await sample("resumed", 5300, true);
         if(format === "wav") await finish_wav();
         report.pass = true;
-        return Object.fromEntries(Object.entries(report.stages).map(([phase, { before, after, samples, max_rms, tone_windows }]) =>
-            [phase, { progress_px: [before.progress_px, after.progress_px], windows: samples.length, max_rms, tone_windows }]));
     }
     catch(error)
     {
         report.pass = false;
         report.error = error.message;
-        throw error;
+        playback_error = error;
     }
     finally
     {
         output.disconnect(analyser);
-        const measurements = await fetch("/__artifact?name=" + format + "-destination.json", {
-            method: "POST", body: JSON.stringify(report, null, 2),
-        });
-        const trace = await fetch("/__artifact?name=" + format + "-serial.txt", {
-            method: "POST", body: serial.slice(serial_start).join("\n"),
-        });
-        if(!measurements.ok || !trace.ok) throw new Error("Could not save the Music player evidence");
     }
+    await save_audio_evidence({
+        [format + "-destination.json"]: JSON.stringify(report, null, 2),
+        [format + "-serial.txt"]: serial.slice(serial_start).join("\n"),
+    }, playback_error);
+    return Object.fromEntries(Object.entries(report.stages).map(([phase, { before, after, samples, max_rms, tone_windows }]) =>
+        [phase, { progress_px: [before.progress_px, after.progress_px], windows: samples.length, max_rms, tone_windows }]));
 }

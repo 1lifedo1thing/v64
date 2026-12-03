@@ -64,7 +64,7 @@ export async function send_belle_file(file, send, signal)
     catch(error)
     {
         // A fresh begin also discards an interrupted transfer after restart.
-        try { await send(command(4)); } catch { /* Keep the original error. */ }
+        try { await send(command(4)); } catch{ /* Keep the original error. */ }
         throw error;
     }
 }

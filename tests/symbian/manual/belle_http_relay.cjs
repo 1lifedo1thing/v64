@@ -1,8 +1,9 @@
 // Optional local acceptance fixture. Requires Node and the ws package.
 // The virtual SIM sees a single HTTP origin at 192.0.2.1.
-const { randomInt } = require("node:crypto");
+"use strict";
+const { randomInt: random_int } = require("node:crypto");
 const { WebSocketServer } = require("ws");
-const marker = "N8 " + randomInt(100000, 1000000);
+const marker = "N8 " + random_int(100000, 1000000);
 const server = new WebSocketServer({ host: "127.0.0.1", port: Number(process.argv[2] || 19496), maxPayload: 65536 });
 server.on("listening", () => console.log("Guest URL http://192.0.2.1/  Expected " + marker));
 server.on("connection", ws => {

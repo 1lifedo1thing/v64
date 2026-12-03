@@ -46,7 +46,7 @@ test("Belle releases its WebGPU host and opens a new device on the same canvas",
     try
     {
         await first.attach_belle_display(true);
-        const old_host = V86GPUHost.acquire(canvas);
+        const old_host = globalThis.V86GPUHost.acquire(canvas);
         const old_device = old_host.device;
         assert.equal(configured, old_device);
         old_device.destroy();
@@ -59,7 +59,7 @@ test("Belle releases its WebGPU host and opens a new device on the same canvas",
         assert.equal(unconfigured, 1);
         assert.equal(old_host.deviceLostHandlers.size, 0);
         await second.attach_belle_display(true);
-        const new_host = V86GPUHost.acquire(canvas);
+        const new_host = globalThis.V86GPUHost.acquire(canvas);
         assert.notEqual(new_host, old_host);
         assert.notEqual(configured, old_device);
         assert.equal(configured, new_host.device);

@@ -13,7 +13,7 @@ const media = name => ({ url: new URL("/build/n8-s1/assembled/" + name, location
 const serial = [];
 const apps_key = args.has("library") ? "n8-belle-library-apps" : "n8-belle-apps";
 const apps = args.has("apps") && !args.has("observe") ?
-    JSON.parse(sessionStorage.getItem(apps_key) || "null") || { id: crypto.randomUUID() } : null;
+    JSON.parse(window.sessionStorage.getItem(apps_key) || "null") || { id: crypto.randomUUID() } : null;
 const snapshot_id = args.has("snapshot") && !args.has("reuse") ? crypto.randomUUID() : null;
 let vm, failure;
 async function artifact(name, body)
@@ -123,7 +123,7 @@ async function advance(source, action, name, box, timeout = 45000)
 function pointer(type, x, y)
 {
     const r = screen.getBoundingClientRect();
-    screen.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: "touch", button: 0,
+    screen.dispatchEvent(new window.PointerEvent(type, { pointerId: 1, pointerType: "touch", button: 0,
         isPrimary: true, buttons: type === "pointerup" ? 0 : 1, bubbles: true, cancelable: true,
         clientX: r.left + (x + 0.5) * r.width / 360, clientY: r.top + (y + 0.5) * r.height / 640 }));
 }
@@ -481,7 +481,7 @@ async function prepare_apps_boot()
     await wait_until("Belle file bridge ready", () => serial.some(line => bridge_ready.test(line)), 170000);
     await apps_power_off();
     await artifact("apps-setup-serial.txt", serial.join("\n"));
-    sessionStorage.setItem(apps_key, JSON.stringify({ ...apps, prepared: true }));
+    window.sessionStorage.setItem(apps_key, JSON.stringify({ ...apps, prepared: true }));
 }
 
 async function first_apps_boot()
@@ -520,7 +520,7 @@ async function first_apps_boot()
     await apps_power_off();
     await app_disk_check(1, [existing_file, file]);
     await artifact("apps-before-reload-serial.txt", serial.join("\n"));
-    sessionStorage.setItem(apps_key, JSON.stringify({ ...apps, saved }));
+    window.sessionStorage.setItem(apps_key, JSON.stringify({ ...apps, saved }));
 }
 
 async function second_apps_boot()
@@ -737,7 +737,7 @@ async function suspend_library_desktop()
     page.querySelector("#menu_suspend").click();
     await library.until("suspended machine", async () => (await library.store.get(library.config.id)).suspended?.size > 0 &&
         page.querySelector(".console-notice")?.textContent.includes("Suspended ("));
-    sessionStorage.setItem(apps_key, JSON.stringify({ ...apps, suspended_frames: frames }));
+    window.sessionStorage.setItem(apps_key, JSON.stringify({ ...apps, suspended_frames: frames }));
 }
 
 async function check_library_resume()
@@ -869,9 +869,9 @@ try
             if(library && apps.suspended_frames)
             {
                 await check_library_resume();
-                sessionStorage.removeItem(apps_key);
-                sessionStorage.removeItem("n8-s5-library-id");
-                sessionStorage.removeItem("n8-s5-other-id");
+                window.sessionStorage.removeItem(apps_key);
+                window.sessionStorage.removeItem("n8-s5-library-id");
+                window.sessionStorage.removeItem("n8-s5-other-id");
                 success = "PASS release wizard, isolated N8 disks, stock desktop and Notes lifecycle, active library suspend and resume";
             }
             else if(apps.saved)
@@ -884,7 +884,7 @@ try
                 }
                 else
                 {
-                    sessionStorage.removeItem(apps_key);
+                    window.sessionStorage.removeItem(apps_key);
                     success = "PASS Belle cancelled, installed, saved, cold reopened, upgraded and uninstalled Notes";
                 }
             }
@@ -921,12 +921,12 @@ try
             await restore_active_desktop(state);
             success = "PASS active Belle desktop restored in a new CPU Worker; touch and composition continued";
         }
-        else if(args.has("loss") && sessionStorage.getItem("n8-loss-reopen"))
+        else if(args.has("loss") && window.sessionStorage.getItem("n8-loss-reopen"))
         {
             await match("cold-home-return", [23, 480, 315, 85], 240000);
             screen.ownerDocument.querySelector('[data-key="menu"]').click();
             await match("first-menu", [10, 38, 340, 242]);
-            sessionStorage.removeItem("n8-loss-reopen");
+            window.sessionStorage.removeItem("n8-loss-reopen");
             success = "PASS WebGPU device loss stopped the VM, flushed both disks and allowed cold reopening to the English desktop";
         }
         else
@@ -936,7 +936,7 @@ try
             {
                 const lost = new Promise(resolve => vm.add_listener("emulator-error", resolve));
                 const canvas = screen.querySelector("canvas");
-                V86GPUHost.acquire(canvas).device.destroy();
+                globalThis.V86GPUHost.acquire(canvas).device.destroy();
                 const error = await lost;
                 if(!/graphics device lost/.test(error.message) || vm.is_running())
                     throw new Error("The guest did not stop on presenter loss");
@@ -954,7 +954,7 @@ try
                 }
                 else
                 {
-                    sessionStorage.setItem("n8-loss-reopen", "1");
+                    window.sessionStorage.setItem("n8-loss-reopen", "1");
                     reload = true;
                 }
             }
@@ -963,7 +963,7 @@ try
     }
     catch(error)
     {
-        if(apps) sessionStorage.removeItem(apps_key);
+        if(apps) window.sessionStorage.removeItem(apps_key);
         if(!args.has("metrics"))
         {
             await artifact("serial.txt", serial.join("\n"));

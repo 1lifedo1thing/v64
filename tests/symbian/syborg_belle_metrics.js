@@ -117,7 +117,7 @@ async function deployment_id()
 {
     const response = await fetch("/index.html");
     if(!response.ok) throw new Error("The packaged release page is unavailable");
-    const document = new DOMParser().parseFromString(await response.text(), "text/html");
+    const document = new window.DOMParser().parseFromString(await response.text(), "text/html");
     const version = document.querySelector("#version")?.textContent.trim();
     if(!/^[0-9a-f]{20}$/.test(version || "")) throw new Error("Expected the published site version");
     return version;
@@ -137,7 +137,7 @@ export async function benchmark_environment()
     gl.getExtension("WEBGL_lose_context")?.loseContext();
     return {
         release_assets: await release_fingerprint(), gpu, user_agent: navigator.userAgent, platform: navigator.platform,
-        cross_origin_isolated: crossOriginIsolated,
+        cross_origin_isolated: window.crossOriginIsolated,
         chrome: await navigator.userAgentData?.getHighEntropyValues(["architecture", "fullVersionList", "platformVersion"]),
     };
 }
@@ -165,7 +165,7 @@ export async function measure_belle(test)
     const environment = await benchmark_environment();
     const { release_assets, gpu } = environment;
     const checkpoint_key = "n8-belle-metrics-checkpoint";
-    const saved = test.resume ? JSON.parse(localStorage.getItem(checkpoint_key) || "null") : null;
+    const saved = test.resume ? JSON.parse(window.localStorage.getItem(checkpoint_key) || "null") : null;
     if(test.resume && (!saved || JSON.stringify(saved.environment) !== JSON.stringify(environment)))
         throw new Error("The timing checkpoint requires identical release assets, Chrome, GPU and isolation");
     const checkpoint = saved || {
@@ -174,7 +174,7 @@ export async function measure_belle(test)
     };
     const monitor = monitor_scanout(screen);
     const { configured, results } = checkpoint;
-    const save_progress = () => localStorage.setItem(checkpoint_key, JSON.stringify(checkpoint));
+    const save_progress = () => window.localStorage.setItem(checkpoint_key, JSON.stringify(checkpoint));
 
     async function open(id)
     {

@@ -3,6 +3,23 @@
 const TONE_HZ = 997;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+export async function save_audio_evidence(files, playback_error)
+{
+    try
+    {
+        await Promise.all(Object.entries(files).map(async ([name, body]) => {
+            const response = await fetch("/__artifact?name=" + name, { method: "POST", body });
+            if(!response.ok) throw new Error("Could not save " + name + ": HTTP " + response.status);
+        }));
+    }
+    catch(error)
+    {
+        if(!playback_error) throw error;
+        throw new AggregateError([playback_error, error], playback_error.message + " (saving evidence also failed)");
+    }
+    if(playback_error) throw playback_error;
+}
+
 export async function verify_belle_audio({ vm, tap, capture, serial }, x, y)
 {
     // The stereo mix keeps its existing connection to the destination.
@@ -55,6 +72,7 @@ export async function verify_belle_audio({ vm, tap, capture, serial }, x, y)
             throw new Error(name + (playing ? " did not sustain the tone" : " was not silent"));
     }
 
+    let playback_error;
     try
     {
         await capture("audio-native-icon");
@@ -78,20 +96,17 @@ export async function verify_belle_audio({ vm, tap, capture, serial }, x, y)
         check_interval("resumed", resumed.ms + 800, stopped.ms - 200, true);
         check_interval("stopped", stopped.ms + 600, Infinity, false);
         report.pass = true;
-        return report;
     }
     catch(error)
     {
         report.pass = false;
         report.error = error.message;
-        throw error;
+        playback_error = error;
     }
     finally
     {
         output.disconnect(analyser);
-        const response = await fetch("/__artifact?name=audio-destination.json", {
-            method: "POST", body: JSON.stringify(report, null, 2),
-        });
-        if(!response.ok) throw new Error("Could not save the destination measurements");
     }
+    await save_audio_evidence({ "audio-destination.json": JSON.stringify(report, null, 2) }, playback_error);
+    return report;
 }

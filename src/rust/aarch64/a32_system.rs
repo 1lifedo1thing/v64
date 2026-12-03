@@ -645,7 +645,16 @@ const ARM1136_ID: [[u32; 8]; 2] = [
 // reported by the pinned QEMU reference (with its cache-type override below).
 const ARM1176_ID: [[u32; 8]; 2] = [
     [0x111, 1, 3, 0, 0x0113_0003, 0x1003_0302, 0x0122_2100, 0],
-    [0x0014_0011, 0x1200_2111, 0x1123_1121, 0x0110_2131, 0x1141, 0, 0, 0],
+    [
+        0x0014_0011,
+        0x1200_2111,
+        0x1123_1121,
+        0x0110_2131,
+        0x1141,
+        0,
+        0,
+        0,
+    ],
 ];
 
 /// MRC (read, Rt := the value) or MCR (`value`) of CP15 at PL1
@@ -722,9 +731,7 @@ pub fn cp15(
         (0, 0, 1..=2, n) if arm1136 => constant(ARM1136_ID[crm as usize - 1][n as usize]),
         // The pinned QEMU keeps VBAR available to the ARM1176 with EL3 off.
         (0, 12, 0, 0) if arm1176 => half(vbar_el1, false),
-        (1..=2, 0, _, _) | (0, 12 | 14, _, _) | (0, 4, 6, 0) if armv6 => {
-            Err(Exception::Undefined)
-        },
+        (1..=2, 0, _, _) | (0, 12 | 14, _, _) | (0, 4, 6, 0) if armv6 => Err(Exception::Undefined),
         (0, 1, 0, 1) if armv6 => half(actlr_el1, false),
         (0, 7, 0, 4) if armv6 && !read => Ok(Flow::Wait(1)),
         // Invalidates both caches. Memory is coherent here.

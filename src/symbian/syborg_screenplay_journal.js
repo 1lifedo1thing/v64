@@ -16,7 +16,7 @@ function invalid_journal()
 
 function byte_stream(bytes)
 {
-    return new ReadableStream({ "start": controller => {
+    return new globalThis.ReadableStream({ "start": controller => {
         controller.enqueue(bytes);
         controller.close();
     } });

@@ -3022,6 +3022,7 @@ V86.prototype.symbian_send_file = async function(file, signal)
     try { return await send_belle_file(file, bytes => this.symbian_command(bytes), signal); }
     finally { this.symbian_delivery = false; }
 };
+// eslint-disable-next-line no-self-assign -- Keep the public name through Closure compilation.
 V86.prototype["symbian_send_file"] = V86.prototype.symbian_send_file;
 
 /**

@@ -51,7 +51,7 @@ async function create(store, name, url, retry)
     assert([...selector.options].some(o => o.textContent === "Belle Refresh → Nokia N8 (RM-596)"), "Missing Belle device");
     selector.value = SYBORG_N8_PROFILE.id;
     selector.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
-    const file = () => dialog.querySelector('input[type=file]');
+    const file = () => dialog.querySelector("input[type=file]");
     if(retry)
     {
         await select_files(file(), [await archive("/build/n8-s1/prebuilt-5800.zip")]);
@@ -85,7 +85,7 @@ export async function open_belle_library(log, online = false)
     await load("/index.html");
     await until("release VM library", () => doc().querySelector("#new_vm"));
     const store = await VMStore.open();
-    let id = sessionStorage.getItem("n8-s5-library-id");
+    let id = window.sessionStorage.getItem("n8-s5-library-id");
     if(!id)
     {
         const suffix = crypto.randomUUID().slice(0, 8);
@@ -114,8 +114,8 @@ export async function open_belle_library(log, online = false)
         wrong.symbian.sw_version = "31.0.101";
         assert(validate_config(wrong).some(error => error.path === "symbian"), "Accepted a mixed N8/5800 configuration");
         id = primary.id;
-        sessionStorage.setItem("n8-s5-library-id", id);
-        sessionStorage.setItem("n8-s5-other-id", other.id);
+        window.sessionStorage.setItem("n8-s5-library-id", id);
+        window.sessionStorage.setItem("n8-s5-other-id", other.id);
         log("Created separate stock and prebuilt N8 VMs through the release wizard");
     }
     let config = await store.get(id);
@@ -165,7 +165,7 @@ export async function open_belle_library(log, online = false)
     }
     async function isolated()
     {
-        const other = await store.get(sessionStorage.getItem("n8-s5-other-id"));
+        const other = await store.get(window.sessionStorage.getItem("n8-s5-other-id"));
         const phone = await disk_file(disk_id(other.symbian.media.phone.path));
         const hash = await crypto.subtle.digest("SHA-256", await phone.arrayBuffer());
         const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
