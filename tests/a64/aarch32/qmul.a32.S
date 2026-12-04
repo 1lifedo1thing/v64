@@ -1,10 +1,9 @@
-// Long multiply destinations may overlap sources. Check both instruction
-// sets, signedness, accumulation overflow, N/Z and preserved C/V against
-// the interpreter and QEMU through aarch32_page.mjs / aarch32_el0.mjs.
+// Check multiply signedness, overlapping registers, and flags against the
+// interpreter and QEMU through aarch32_page.mjs / aarch32_el0.mjs.
     .syntax unified
     .arm
 base:
-    .word 14
+    .word 17
     .word au - base, 0, 3
     .word aa - base, 0, 3
     .word as - base, 0, 3
@@ -19,6 +18,9 @@ base:
     .word ts - base + 1, 0, 3
     .word tsa - base + 1, 0, 3
     .word tua - base + 1, 0, 3
+    .word word_positive - base, 0, 3
+    .word word_negative - base, 0, 3
+    .word word_condition - base, 0, 3
 
     .macro product name, instruction
 \name:
@@ -58,6 +60,34 @@ negative:
     mvn r0, #0
     mov r1, #1
     smulls r2, r3, r0, r1
+    svc #0
+word_positive:
+    mov r0, #0x80000000
+    movw r1, #0x8000
+    movt r1, #0x7fff
+    mvn r2, #0x80000000
+    smlawb r2, r0, r1, r2
+    mrs r3, apsr
+    smulwt r0, r0, r1
+    mrs r4, apsr
+    svc #0
+word_negative:
+    mov r0, #0x80000000
+    movw r1, #0xffff
+    movt r1, #0x7fff
+    smlawt r0, r0, r1, r0
+    mrs r3, apsr
+    smulwb r1, r0, r1
+    svc #0
+word_condition:
+    mov r0, #0x80000000
+    movw r1, #0x8000
+    mvn r2, #0x80000000
+    cmp r0, #0
+    smlawbeq r2, r0, r1, r2
+    mrs r3, apsr
+    smlawbne r4, r0, r1, r3
+    mrs r5, apsr
     svc #0
     .thumb
     product tu, umull
