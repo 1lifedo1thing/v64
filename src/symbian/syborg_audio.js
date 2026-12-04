@@ -7,7 +7,8 @@ const OUTPUT_RATE = 48000, PERIOD_MS = 10, PERIOD_FRAMES = OUTPUT_RATE * PERIOD_
 const FORMAT = 1, RATE = 2, CHANNELS = 3, ADDRESS = 4, SIZE = 5;
 const GAIN = 9, CLASS = 10, STATUS = 11, PLANAR = 14;
 const S16 = 0, S24 = 5, S32 = 6;
-const DSP_TICK = 9, GUEST_TICK = 10, DSP_CLOCK_VALID = 11;
+export const BELLE_AUDIO_SYNC_PERIOD_MS = 40;
+const DSP_TICK = 9, GUEST_TICK = 10, DSP_CLOCK_VALID = 11, DSP_CLOCK_FRESH = 12;
 
 function new_slot()
 {
@@ -153,6 +154,10 @@ export function syborg_audio(cpu, bus)
             case DSP_TICK: return dsp_tick;
             case GUEST_TICK: return guest_tick;
             case DSP_CLOCK_VALID: return Number(clock_valid);
+            case DSP_CLOCK_FRESH:
+                // The two clocks advance independently under guest CPU load.
+                // Helix polls without enabling periodic PN_AUDIO sync events.
+                return Number(clock_valid && ((Math.floor(cpu.clock.now()) - dsp_tick) >>> 0) < BELLE_AUDIO_SYNC_PERIOD_MS);
             default: return 0;
         }
     }

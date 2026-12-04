@@ -3808,7 +3808,7 @@ impl Emitter<'_> {
         // RN, IXC already set, and zero/normal inputs. FZ/DN cannot affect
         // these inputs or a non-tiny normal/exact-zero result.
         self.load32(state::fpcr as u32);
-        self.c32(0x00C0_0000);
+        self.c32(0x00C0_0000 | crate::aarch64::a32_fp::VECTOR_LENGTH as i32);
         self.b.and_i32();
         self.b.eqz_i32();
         self.load32(state::fpsr as u32);
@@ -3921,7 +3921,10 @@ impl Emitter<'_> {
                 self.c32(0xF800_009Fu32 as i32);
                 self.b.and_i32();
                 self.load32(state::fpcr as u32);
-                self.c32(crate::aarch64::fp::FPCR_WRITABLE as i32);
+                self.c32(
+                    (crate::aarch64::fp::FPCR_WRITABLE | crate::aarch64::a32_fp::VECTOR_CONTROL)
+                        as i32,
+                );
                 self.b.and_i32();
                 self.b.or_i32();
                 self.si(A0);
@@ -4802,7 +4805,21 @@ impl Emitter<'_> {
                 n,
                 m,
                 cond,
-            } => self.when(cond, |e| e.fp_move(kind, double, d, n, m, offset)),
+            } => self.when(cond, |e| {
+                if kind <= 2 && d >= (if double { 4 } else { 8 }) && crate::aarch64::cpu::armv6() {
+                    e.load32(state::fpcr as u32);
+                    e.c32(crate::aarch64::a32_fp::VECTOR_LENGTH as i32);
+                    e.b.and_i32();
+                    e.b.if_void();
+                    e.a32_fp_helper(i.word, i.length, offset);
+                    e.b.else_();
+                    e.fp_move(kind, double, d, n, m, offset);
+                    e.b.block_end();
+                }
+                else {
+                    e.fp_move(kind, double, d, n, m, offset);
+                }
+            }),
             Kind::It | Kind::Nop => {},
             Kind::Barrier { dsb } => {
                 if crate::parallel::active() {

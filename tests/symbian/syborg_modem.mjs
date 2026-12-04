@@ -47,6 +47,20 @@ function fixture(network = false, belle = false)
 const request = (resource, transaction, id, ...payload) =>
     [0, 0, 0, resource, payload.length + 4, 0, 0, 0, transaction, id, ...payload];
 
+test("Belle completes dial-pad number checks on each edit with and without a SIM", () => {
+    for(const online of [true, false])
+    {
+        const { first } = fixture(online, true);
+        const channel = 0x0107;
+        first.send(channel, 3);
+        for(const [transaction, digit] of [[6, 0x31], [7, 0x32]])
+        {
+            first.send(channel, 1, request(0xC9, transaction, 0x28, 0, 1, 3, 8, 0, 0, 0, 1, 0, digit));
+            assert.deepEqual(first.take(channel).slice(8), [transaction, 0x29, 0, 0]);
+        }
+    }
+});
+
 test("Belle sends DSP synchronization indications until the client disables or closes them", () => {
     const { modem, second, advance } = fixture(false, true);
     const channel = 0x0A24;

@@ -1,10 +1,10 @@
 //! AArch32's floating point at EL0 (docs/plan/aarch32-plan.md Q4.1, Q4.4):
-//! VFPv4 as ARMv8 has it (no short vectors, no half-precision arithmetic),
+//! VFPv4 as ARMv8 has it, and VFPv2 short vectors on ARM11,
 //! on fp.rs's SoftFloat environment. S0-S31, D0-D31 and Q0-Q15 are views
 //! of V0-V15 (S n: bits 32(n%4) of V n/4; D n: half n%2 of V n/2), and an
 //! AArch32 write leaves the rest of the V register as it was. FPSCR is
 //! FPSR's NZCV, QC and cumulative flags with FPCR's AHP, DN, FZ and RMode;
-//! Len and Stride read as zero and are ignored (as FPCR's), the trap
+//! Len and Stride are writable on ARM11 only. The trap
 //! enables are RAZ/WI. At EL0 VMRS and VMSR reach FPSCR alone, the ID
 //! registers and FPEXC are UNDEFINED. CPACR_EL1.FPEN traps (EC 0x07, CV 1
 //! and COND 0xE, as A64's FP trap); FPEXC.EN is FPEXC32_EL2's, which needs
@@ -47,12 +47,18 @@ pub fn set_dreg(n: u32, value: u64) {
 /// FPSR's bits FPSCR has: NZCV, QC, the cumulative flags
 const FPSR_KEPT: u32 = 0xF800_009F;
 
-pub fn fpscr() -> u32 { unsafe { *fpsr & FPSR_KEPT | *fpcr & fp::FPCR_WRITABLE } }
+pub const VECTOR_LENGTH: u32 = 7 << 16;
+pub const VECTOR_CONTROL: u32 = VECTOR_LENGTH | 3 << 20;
+
+pub fn fpscr() -> u32 {
+    unsafe { *fpsr & FPSR_KEPT | *fpcr & (fp::FPCR_WRITABLE | VECTOR_CONTROL) }
+}
 
 pub fn set_fpscr(value: u32) {
     unsafe {
         *fpsr = value & FPSR_KEPT;
-        *fpcr = value & fp::FPCR_WRITABLE;
+        let vector = if armv6() { VECTOR_CONTROL } else { 0 };
+        *fpcr = value & (fp::FPCR_WRITABLE | vector);
     }
 }
 
@@ -171,10 +177,41 @@ fn three_operands(word: u32, op: Three) -> Result<Flow, Exception> {
     fp::check_access()?;
     let double = word & 1 << 8 != 0;
     let (d, n, m) = (vd(word, double), vn(word, double), vm(word, double));
-    let (a, b, c) = (read(d, double), read(n, double), read(m, double));
-    let r = if double { three_op::<F64>(op, a, b, c) } else { three_op::<F32>(op, a, b, c) };
-    write(d, double, r);
+    vfp_lanes(double, d, n, m, |d, n, m| {
+        let (a, b, c) = (read(d, double), read(n, double), read(m, double));
+        let r = if double { three_op::<F64>(op, a, b, c) } else { three_op::<F32>(op, a, b, c) };
+        write(d, double, r);
+    });
     Ok(Flow::Next)
+}
+
+/// Each VFPv2 vector bank holds eight S registers or four D registers.
+/// A scalar destination selects a single operation. A scalar last operand
+/// broadcasts to all lanes, while the first operand advances with the result.
+fn vfp_lanes(
+    double: bool,
+    mut d: u32,
+    mut n: u32,
+    mut m: u32,
+    mut lane: impl FnMut(u32, u32, u32),
+) {
+    let control = unsafe { *fpcr };
+    let mask = if double { 3 } else { 7 };
+    lane(d, n, m);
+    if control & VECTOR_LENGTH == 0 || d <= mask {
+        return;
+    }
+    // VFP11 FPSCR.STRIDE encodes step two as 0b11 for both precisions.
+    let stride = if control >> 20 & 3 == 3 { 2 } else { 1 };
+    let advance = |r| (r & !mask) | ((r + stride) & mask);
+    for _ in 0..(control >> 16 & 7) {
+        d = advance(d);
+        n = advance(n);
+        if m > mask {
+            m = advance(m);
+        }
+        lane(d, n, m);
+    }
 }
 
 /// The operation on D, N, M (FPNeg flips the sign, a NaN's too)
@@ -238,20 +275,22 @@ fn other(word: u32) -> Result<Flow, Exception> {
         0b0000 | 0b0001 => {
             fp::check_access()?;
             let (d, m) = (vd(word, double), vm(word, double));
-            let x = read(m, double);
             let sign = if double { F64::SIGN } else { F32::SIGN };
-            let r = match (opc2, bit7) {
-                (0, false) => x,
-                (0, true) => x & !sign,
-                (_, false) => x ^ sign,
-                (_, true) => {
-                    let mut fp = Fp::new();
-                    let r = if double { fp.sqrt::<F64>(x) } else { fp.sqrt::<F32>(x) };
-                    fp.finish();
-                    r
-                },
-            };
-            write(d, double, r);
+            vfp_lanes(double, d, 0, m, |d, _, m| {
+                let x = read(m, double);
+                let r = match (opc2, bit7) {
+                    (0, false) => x,
+                    (0, true) => x & !sign,
+                    (_, false) => x ^ sign,
+                    (_, true) => {
+                        let mut fp = Fp::new();
+                        let r = if double { fp.sqrt::<F64>(x) } else { fp.sqrt::<F32>(x) };
+                        fp.finish();
+                        r
+                    },
+                };
+                write(d, double, r);
+            });
             Ok(Flow::Next)
         },
         0b0010 => {

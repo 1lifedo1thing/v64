@@ -7,6 +7,9 @@ _LIT(KTransferInstallDirectory, "E:\\INSTALL\\");
 _LIT(KTransferPrivate, "E:\\private\\e0860531\\");
 _LIT(KTransferTemp, "E:\\private\\e0860531\\transfer.tmp");
 
+_LIT(KTransferWindow, "Z:\\resource\\v86_transfer.bin");
+const TInt KWindowBytes = 256 * 1024;
+
 class TTransfer {
 public:
     explicit TTransfer(RFs& files) : iFiles(files), iActive(EFalse), iNew(EFalse), iSize(0), iAt(0) {}
@@ -17,7 +20,13 @@ public:
         const TUint8* p = packet.Ptr();
         const TUint32 pos = p[4] | (TUint32(p[5]) << 8) | (TUint32(p[6]) << 16) | (TUint32(p[7]) << 24);
         const TInt count = p[8] | (p[9] << 8);
-        if (p[2] == 1) return Begin(p, pos, count);
+        if (p[2] == 1) {
+            const TInt error = Begin(p, pos, count);
+            if (!error && p[508] == 'V' && p[509] == '8' && p[510] == '6' && p[511] == 'B' &&
+                iWindow.Open(iFiles, KTransferWindow, EFileRead | EFileShareReadersOnly) == KErrNone)
+                return KWindowBytes;
+            return error;
+        }
         if (p[2] == 4) { Cancel(); return KErrNone; }
         if (!iActive) return KErrNotReady;
         TInt error = KErrArgument;
@@ -30,6 +39,24 @@ public:
                 if (!error && saved.Compare(data)) error = KErrAlreadyExists;
             }
             if (!error) iAt += count;
+        } else if (p[2] == 5 && iWindow.SubSessionHandle() && pos == TUint32(iAt)) {
+            const TUint32 n = count | (TUint32(p[10]) << 16) | (TUint32(p[11]) << 24);
+            if (n && n <= KWindowBytes && n <= TUint32(iSize - iAt)) {
+                RBuf8 data;
+                error = data.Create(n);
+                if (!error) error = iWindow.Read(0, data, n);
+                if (!error && data.Length() != TInt(n)) error = KErrCorrupt;
+                if (!error && iNew) error = iFile.Write(data);
+                else if (!error) {
+                    RBuf8 saved;
+                    error = saved.Create(n);
+                    if (!error) error = iFile.Read(saved);
+                    if (!error && saved.Compare(data)) error = KErrAlreadyExists;
+                    saved.Close();
+                }
+                data.Close();
+                if (!error) iAt += n;
+            }
         } else if (p[2] == 3 && iAt == iSize) {
             error = iNew ? iFile.Flush() : KErrNone;
             iFile.Close();
@@ -48,6 +75,7 @@ private:
     void Cancel() {
         iFile.Close();
         if (iNew) iFiles.Delete(KTransferTemp);
+        iWindow.Close();
         iActive = iNew = EFalse;
     }
     TInt Begin(const TUint8* p, TUint32 size, TInt units) {
@@ -83,6 +111,7 @@ private:
         return error;
     }
     RFs& iFiles;
+    RFile iWindow;
     RFile iFile;
     TFileName iPath;
     TBool iActive, iNew;

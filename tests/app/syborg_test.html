@@ -29,6 +29,7 @@ const doc = () => frame.contentDocument;
 const canvas = () => doc().querySelector("#vga");
 const screen = () => doc().querySelector(".syborg-touch-screen");
 let guest_home_ready = false;
+const cold_boot_rtc = [];
 
 function check(condition, message)
 {
@@ -148,6 +149,8 @@ async function open_console(url, profile)
         if(byte === 13) return;
         if(byte === 10)
         {
+            if(part === "boot" && line.startsWith("SYBRTC: initial time "))
+                cold_boot_rtc.push(Number(line.match(/^SYBRTC: initial time (\d+) s from 2000$/)?.[1]));
             guest_home_ready ||= line === "SYBPROP: Home screen::Home screen sets 101f8766/43 = 101";
             if(profile)
             {
@@ -561,8 +564,12 @@ async function run()
         let dialog = open_settings();
         const network = () => dialog.querySelector('[name="symbian-network"]');
         const relay = () => dialog.querySelector('[name="symbian-network-relay"]');
+        const boot_date = () => dialog.querySelector('[name="symbian-boot-date"]');
         const set_relay = value => { relay().value = value; emit(relay(), "change"); };
         const defaults = config_to_options(config, option_env);
+        check(boot_date().value === "" && !defaults.cpu_clock, "a new 5800 uses the current date");
+        boot_date().value = "2012-02-29";
+        emit(boot_date(), "change");
         check(network().checked && !relay().disabled && relay().value === SYMBIAN_NETWORK_RELAY &&
             defaults.symbian.network && defaults.network_relay_url === SYMBIAN_NETWORK_RELAY,
             "new 5800 VMs start with the virtual SIM and the default Wisp relay");
@@ -577,15 +584,20 @@ async function run()
         button(dialog, "Save").click();
         await until("saved network settings", () => !dialog.isConnected);
         const enabled = config_to_options(await store.get(config.id), option_env);
+        check(enabled.cpu_clock.wall_epoch_ms === Date.UTC(2012, 1, 29), "Power on uses the saved 5800 date");
         check(enabled.symbian.network && enabled.network_relay_url === url, "Power on uses the saved SIM and Wisp relay");
 
         dialog = open_settings();
+        check(boot_date().value === "2012-02-29", "settings reopen with the saved date");
+        boot_date().value = "";
+        emit(boot_date(), "change");
         check(network().checked && relay().value === url, "settings reopen with the saved address");
         network().click();
         button(dialog, "Save").click();
         await until("disabled network settings", () => !dialog.isConnected);
         const disabled = await store.get(config.id);
         const options = config_to_options(disabled, option_env);
+        check(!options.cpu_clock, "clearing the 5800 date restores the host clock");
         check(!options.symbian.network && !options.network_relay_url && disabled.symbian.network_relay === url,
             "disabling the SIM disconnects the relay and preserves its address");
         result.textContent = "PASS Nokia 5800 virtual SIM and Wisp settings";
@@ -614,6 +626,7 @@ async function run()
         log("Using the S4 C: copy with first-run setup complete.");
     }
     first.symbian.network = false;
+    if(part === "boot") first.symbian.boot_date = "2012-02-29";
     await store.put(first);
     await open_machine(first);
     await until("running 5800", () => status("Running"), 90000);
@@ -637,6 +650,9 @@ async function run()
     await wait_screen("home", 165000);
     if(part === "boot")
     {
+        const seconds = (Date.UTC(2012, 1, 29) - Date.UTC(2000, 0, 1)) / 1000;
+        check(cold_boot_rtc.length === 2 && cold_boot_rtc.every(time => time >= seconds && time < seconds + 86400),
+            "the 5800 kernel reads the saved date both before and after first-run setup");
         await menu();
         doc().querySelector("#drawer_terminal").click();
         await until("Symbian boot output in the serial terminal",

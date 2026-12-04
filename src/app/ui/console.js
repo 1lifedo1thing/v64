@@ -801,8 +801,11 @@ function console_ui(layout, emulator, ctx)
         if(phone_device === SYBORG_N8_DEVICE)
         {
             let packages = [];
-            await show_file_transfer((files, signal) => while_available(async () => {
-                for(const { file } of files) await emulator.symbian_send_file(file, signal);
+            await show_file_transfer((files, signal, progress) => while_available(async () => {
+                for(const { file } of files)
+                {
+                    await emulator.symbian_send_file(file, signal, written => progress(file.name, written, file.size));
+                }
                 signal.throwIfAborted();
                 packages = files.filter(entry => entry.folder === "INSTALL").map(entry => entry.file.name);
             }), phone_device.name, true);

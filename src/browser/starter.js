@@ -3013,13 +3013,13 @@ V86.prototype.symbian_command = function(packet)
 // eslint-disable-next-line no-self-assign -- Keep the public name through Closure compilation.
 V86.prototype["symbian_install_package"] = V86.prototype.symbian_install_package;
 
-/** Send one file through the N8 guest file server. @param {!File} file @param {AbortSignal=} signal */
-V86.prototype.symbian_send_file = async function(file, signal)
+/** Send one file through the N8 guest file server. @param {!File} file @param {AbortSignal=} signal @param {function(number):void=} progress */
+V86.prototype.symbian_send_file = async function(file, signal, progress)
 {
     if(this.machine_type !== SYBORG_MACHINE || !this.is_running()) throw new Error("Start the Nokia N8 before sending files");
     if(this.symbian_delivery) throw new Error("A Symbian file transfer is already in progress");
     this.symbian_delivery = true;
-    try { return await send_belle_file(file, bytes => this.symbian_command(bytes), signal); }
+    try { return await send_belle_file(file, bytes => this.symbian_command(bytes), signal, progress); }
     finally { this.symbian_delivery = false; }
 };
 // eslint-disable-next-line no-self-assign -- Keep the public name through Closure compilation.

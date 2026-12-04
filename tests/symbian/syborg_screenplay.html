@@ -484,6 +484,21 @@ try
     poke(10, 41);
     compose([base]);
     equal(frames, 6, "a reopened device composes a new frame");
+    // Two pixels share chroma. Each padded row ends in half a visible pair.
+    bytes.set([128, 16, 128, 235, 90, 81, 240, 0, 0, 0, 0, 0,
+               240, 41, 110, 41, 128, 235, 128, 0], 0x1200);
+    const video = [51, 0, 0, 0, 0, 0, 3, 2, 0, 0, 3, 2, 255, 7, 0x1200, 12, 3, 2, 1];
+    compose([video]);
+    equal(frame.pixels, [0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255,
+        0, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255, 255], "UYVY movie color, stride and odd width");
+    // Belle renders into an uploaded image, then gives its pixels to a fresh texture.
+    const color = 0xff445566;
+    kick([3, 12, 60, 1, 2, 2, 0, 2, color, color, color, color]);
+    kick([1, 6, 61, 2, 2, 14]); // Stencil, multisampling, adopt image 60.
+    equal(kick([16, 6, 60, 0, 0, 2], 4), Array(4).fill(color), "adopted multisampled image");
+    kick([12, 5, 61, 62, 1]);
+    kick([2, 3, 61]);
+    equal(kick([16, 6, 62, 0, 0, 2], 4), Array(4).fill(color), "returned image survives surface destruction");
     backend.destroy();
     globalThis.OffscreenCanvas = class extends Canvas { getContext() { return null; } };
     try

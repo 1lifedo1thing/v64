@@ -12,7 +12,9 @@ const AUDIO = 0xE1, BSP = 0xE2, AWD = 0xE4;
 // Stock CommCenter opens these services as part of its bring-up. Each
 // service still reports unsupported commands individually.
 const ADDITIONAL_CLIENT_SERVICES = new Set([QOS, WMS, VOICE, CAT, PBM, AUDIO, BSP, AWD]);
-const VERSIONS = [[CTL, 1, 5], [WDS, 1, 4], [DMS, 1, 3], [NAS, 1, 8], [PDS, 1, 0], [UIM, 1, 0]];
+const PDS_VERSION = [1, 0];
+const DEFAULT_XTRA_OPTIONS = [[0x10, [0, 0, 0]], [0x14, [0, 0]]];
+const VERSIONS = [[CTL, 1, 5], [WDS, 1, 4], [DMS, 1, 3], [NAS, 1, 8], [PDS, ...PDS_VERSION], [UIM, 1, 0]];
 const ONLINE = 0, LOW_POWER = 1, OFFLINE = 3, SHUTTING_DOWN = 5, PERSISTENT_LOW_POWER = 6, MODE_ONLY_LOW_POWER = 7;
 const INVALID_ARGUMENT = 48, INVALID_CLIENT = 7, UNSUPPORTED = 94, NO_NETWORK = 13, OUT_OF_CALL = 15, NOT_PROVISIONED = 16, NO_FREE_CLIENT = 5;
 const RAW_IP = 2, IPV4 = 4, UMTS = 5;
@@ -140,6 +142,15 @@ export class N94QMI
         /** @type {number} */ this.mode;
         /** @type {number} */ this.power_save_mode;
         /** @type {number} */ this.data_client;
+        /** @type {number} */ this.pds_enabled;
+        /** @type {!Array<number>} */ this.pds_nmea;
+        /** @type {number} */ this.pds_auto_tracking;
+        /** @type {!Map<number, number>} */ this.xtra_clients;
+        /** @type {boolean} */ this.xtra_pending;
+        /** @type {!Map<number, !Array<number>>} */ this.xtra_options;
+        /** @type {!Map<number, !Array<number>>} */ this.navigation_options;
+        /** @type {number} */ this.dpo_default = 0;
+        /** @type {number} */ this.dpo;
         this.reset();
     }
 
@@ -155,6 +166,14 @@ export class N94QMI
         this.power_save_mode = 0;
         this.manual_network_selection = false;
         this.data_client = 0;
+        this.pds_enabled = 0;
+        this.pds_nmea = [0, 0, 0];
+        this.pds_auto_tracking = 0;
+        this.xtra_clients = new Map();
+        this.xtra_pending = false;
+        this.xtra_options = new Map(DEFAULT_XTRA_OPTIONS);
+        this.navigation_options = new Map();
+        this.dpo = this.dpo_default;
     }
 
     request(packet, link = N94_PRIMARY_QMUX, transport = 0)
@@ -200,6 +219,7 @@ export class N94QMI
                 this.clients.delete(key);
                 if(argument[0] === NAS) this.clear_nas_reports(argument[1]);
                 if(argument[0] === DMS) this.mode_reports.delete(argument[1]);
+                if(argument[0] === PDS) this.xtra_clients.delete(argument[1]);
                 if(argument[0] === WDS)
                 {
                     this.bearer_reports.delete(argument[1]);
@@ -216,6 +236,7 @@ export class N94QMI
                     if(client_link !== link) continue;
                     this.clients.delete(key);
                     if(key >>> 8 === NAS) this.clear_nas_reports(key & 255);
+                    if(key >>> 8 === PDS) this.xtra_clients.delete(key & 255);
                     if(key >>> 8 === DMS) this.mode_reports.delete(key & 255);
                     if(key >>> 8 === WDS) this.bearer_reports.delete(key & 255);
                 }
@@ -244,21 +265,7 @@ export class N94QMI
             // and use the MDM6610 chip ID from the Trek manifest.
             if(id === 0xB001) return [[1, [...u32(0), ...u32(0x5A00E1)]]];
         }
-        if(service === PDS)
-        {
-            switch(id)
-            {
-                case 0x00: return []; // No position reports or tracking to clear.
-                case 0x20: return [[1, [0, 1]]]; // GPS disabled, tracking inactive.
-                case 0x21:
-                {
-                    const state = fields.get(1);
-                    if(state?.length !== 1 || state[0] > 1) return INVALID_ARGUMENT;
-                    return state[0] ? UNSUPPORTED : [];
-                }
-                default: return UNSUPPORTED;
-            }
-        }
+        if(service === PDS) return this.position_service(client, id, fields, transport);
         if(service === UIM)
         {
             switch(id)
@@ -557,11 +564,123 @@ export class N94QMI
         }
     }
 
+    position_service(client, id, fields, transport)
+    {
+        switch(id)
+        {
+            case 0x00:
+                this.xtra_clients.delete(client);
+                return [];
+            case 0x01:
+                // The idle receiver has no fixes or satellite events to report.
+                // 10B329 also sends vendor-specific optional TLVs.
+                for(const [type, flag] of fields)
+                    if(type < 0x10 || type <= 0x2B && (flag.length !== 1 || flag[0] > 1)) return INVALID_ARGUMENT;
+                if(fields.has(0x13))
+                {
+                    if(fields.get(0x13)[0]) this.xtra_clients.set(client, transport);
+                    else this.xtra_clients.delete(client);
+                }
+                return [];
+            case 0x20: return [[1, [this.pds_enabled, 1]]]; // No active tracking session.
+            case 0x21:
+            case 0x31:
+            {
+                const state = fields.get(1);
+                if(state?.length !== 1 || state[0] > 1) return INVALID_ARGUMENT;
+                if(id === 0x21) this.pds_enabled = state[0];
+                else this.pds_auto_tracking = state[0];
+                return [];
+            }
+            case 0x26: return [[1, this.pds_nmea]];
+            case 0x27:
+            {
+                const nmea = fields.get(1);
+                if(fields.size !== 1 || nmea?.length !== 3 || nmea[1] > 4 || nmea[2] > 1) return INVALID_ARGUMENT;
+                this.pds_nmea = Array.from(nmea);
+                return [];
+            }
+            case 0x2B:
+                // No assistance data has been injected. Report an empty validity interval.
+                return [...this.xtra_options, [0x13, [0, 0, 0, 0, 0, 0]]];
+            case 0x2C:
+                for(const [type, bytes] of fields)
+                {
+                    if(type === 0x10 && bytes.length === 3 && bytes[0] <= 1) continue;
+                    if(type === 0x11 && bytes.length === bytes[0] + 1 && bytes.subarray(1).every(medium => medium === 0)) continue;
+                    if(type === 0x12 && bytes.length === 1 && bytes[0] <= 2) continue;
+                    if(type === 0x14 && bytes.length === 2 && bytes.every(flag => flag <= 1)) continue;
+                    return INVALID_ARGUMENT;
+                }
+                for(const [type, bytes] of fields) this.xtra_options.set(type, Array.from(bytes));
+                return [];
+            case 0x2D:
+                if(fields.size) return INVALID_ARGUMENT;
+                // Acceptance starts an asynchronous refresh. An external client can
+                // subscribe after this command, before any assistance is available.
+                this.xtra_pending = true;
+                return [];
+            case 0x30: return [[1, [this.pds_auto_tracking]]];
+            // locationd performs this query even with GPS disabled.
+            // Its recovery path resets the whole modem on an error.
+            case 0x36: return fields.size ? INVALID_ARGUMENT : [[1, PDS_VERSION]];
+            case 0x34:
+                // Both satellite and cell assistance caches are empty at startup.
+                for(const [type, mask] of fields)
+                    if((type !== 0x10 && type !== 0x11) || mask.length !== 4) return INVALID_ARGUMENT;
+                return [];
+            case 0x3F: return [[0x10, [this.dpo]]];
+            case 0x40:
+            {
+                const config = fields.get(0x10);
+                if(config?.length !== 1 || ![0, 1, 240, 241].includes(config[0])) return INVALID_ARGUMENT;
+                this.dpo = config[0] & 1;
+                if(config[0] < 2) this.dpo_default = this.dpo;
+                return [];
+            }
+            case 0x49:
+            {
+                // Force Receiver Off overrides tracking. The virtual
+                // receiver is idle with and without the override.
+                const force = fields.get(1);
+                return force?.length === 1 && force[0] <= 1 ? [] : INVALID_ARGUMENT;
+            }
+            case 0x56: return [...this.navigation_options];
+            case 0x57:
+                for(const [type, bytes] of fields)
+                {
+                    // Heading filter and cross-check thresholds are bytes.
+                    // The vehicle sensor mask is 64 bits. Other parameters are words.
+                    const size = type === 0x1E ? 8 : [0x13, 0x1C, 0x1D].includes(type) ? 1 : 4;
+                    if(type < 0x10 || type > 0x24 || bytes.length !== size) return INVALID_ARGUMENT;
+                }
+                for(const [type, bytes] of fields) this.navigation_options.set(type, Array.from(bytes));
+                return [];
+            case 0x5F:
+            {
+                // Storage policy for position and time records in the idle cell database.
+                const mask = fields.get(0x10);
+                return mask?.length === 4 && mask[0] <= 3 && !mask.subarray(1).some(Boolean) ? [] : INVALID_ARGUMENT;
+            }
+            default: return UNSUPPORTED;
+        }
+    }
+
+    xtra_request_indication()
+    {
+        if(!this.xtra_pending || !this.xtra_clients.size) return null;
+        const [client, port] = this.xtra_clients.entries().next().value;
+        // No provisioned server URLs. The external client can use its own source.
+        return [port, write_qmux(PDS, client, 0, 1, [[0x14, [255, 255, 0]]], true)];
+    }
+
     pdp_link() { return this.clients.get(WDS << 8 | this.data_client); }
     get_state()
     {
         return [this.mode, this.data_client, [...this.clients], [...this.serving_reports], this.power_save_mode,
-            [...this.mode_reports], [...this.signal_reports], [...this.bearer_reports], [...this.system_reports], this.manual_network_selection];
+            [...this.mode_reports], [...this.signal_reports], [...this.bearer_reports], [...this.system_reports], this.manual_network_selection,
+            this.pds_enabled, this.pds_nmea.slice(), this.pds_auto_tracking,
+            [...this.xtra_clients], this.xtra_pending, [...this.xtra_options], [...this.navigation_options], this.dpo_default, this.dpo];
     }
     set_state(state)
     {
@@ -574,5 +693,14 @@ export class N94QMI
         this.bearer_reports = new Map(state[7]);
         this.system_reports = new Map(state[8]);
         this.manual_network_selection = state[9] ?? false;
+        this.pds_enabled = state[10] ?? 0;
+        this.pds_nmea = state[11]?.slice() ?? [0, 0, 0];
+        this.pds_auto_tracking = state[12] ?? 0;
+        this.xtra_clients = new Map(state[13]);
+        this.xtra_pending = state[14] ?? false;
+        this.xtra_options = new Map(state[15] ?? DEFAULT_XTRA_OPTIONS);
+        this.navigation_options = new Map(state[16]);
+        this.dpo_default = state[17] ?? 0;
+        this.dpo = state[18] ?? this.dpo_default;
     }
 }

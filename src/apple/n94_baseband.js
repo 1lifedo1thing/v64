@@ -27,6 +27,21 @@ const MAX_QMUX_MESSAGE = 0x10000;
 const MAX_QUEUED_PACKETS = 64;
 const GUEST_MAC = Uint8Array.of(0x52, 0x54, 0, 0x86, 0x94, 3);
 
+// Before AMSS is loaded, the iOS 6 updater opens the Qualcomm download
+// device. Publishing the composite modem here lets CommCenter open QMI
+// clients and reset the chip while the updater is still looking for it.
+const DOWNLOAD_USB = {
+    device: device_descriptor({ usb: 0x0200, class: 0, subclass: 0, protocol: 0, max_packet0: 64,
+        vendor: 0x05C6, product: 0x9008, release: 0, manufacturer: 1, product_string: 2, serial: 0, configurations: 1 }),
+    configurations: [configuration_descriptor({ value: 1, attributes: 0x80, max_power: 50, interfaces: 1 }, [
+        interface_descriptor({ number: 0, alternate: 0, endpoints: 2, class: 0xFF, subclass: 0xFF, protocol: 0xFF }),
+        ...[DLOAD_ENDPOINT, 0x80 | DLOAD_ENDPOINT].map(address =>
+            endpoint_descriptor({ address, type: ENDPOINT_BULK, max_packet: USB_PACKET_BYTES, interval: 0 })),
+    ])],
+    strings: ["Qualcomm, Incorporated", "QHSUSB_DLOAD"],
+    endpoints: [DLOAD_ENDPOINT, 0x80 | DLOAD_ENDPOINT],
+};
+
 // Both N94 kernels match the Qualcomm composite device and bind one raw-IP
 // PDP driver to each of these four interfaces.
 export class N94Baseband extends USBDevice
@@ -82,6 +97,9 @@ export class N94Baseband extends USBDevice
         this.dload = new N94Dload();
         this.qmi = new N94QMI(wall_time, () => this.dload.sahara?.build === "13G37" ? "6.7.00" : "3.4.03");
         this.cdc_qmux = cdc_qmux;
+        this.runtime_usb = this.descriptors;
+        this.download_usb = { ...this.runtime_usb, ...DOWNLOAD_USB };
+        this.select_usb_mode(cdc_qmux);
         this.notify_links = notify_links;
         this.sent = this.received = 0;
         /** @type {!Map<number, !Array<!Uint8Array>>} */ this.output;
@@ -92,6 +110,22 @@ export class N94Baseband extends USBDevice
         /** @type {!Map<number, number>} */ this.notification_sequences;
         /** @type {!Map<number, number>} */ this.qmux_idle_at;
         bus.register("net0-receive", frame => this.receive_frame(frame));
+    }
+
+    select_usb_mode(download)
+    {
+        this.descriptors = download ? this.download_usb : this.runtime_usb;
+        this.endpoint_addresses = this.descriptors.endpoints;
+    }
+
+    finish_download()
+    {
+        // The final Sahara DONE response must reach the updater on endpoint
+        // 1 before the HSIC port disconnects the bootloader.
+        if(this.descriptors !== this.download_usb || !this.dload.sahara?.ready() ||
+            this.output.get(DLOAD_ENDPOINT)?.length) return false;
+        this.select_usb_mode(false);
+        return true;
     }
 
     reset()
@@ -114,6 +148,7 @@ export class N94Baseband extends USBDevice
         this.reset();
         this.qmi.reset();
         this.dload.reset();
+        this.select_usb_mode(this.cdc_qmux);
         this.sent = this.received = 0;
     }
 
@@ -229,7 +264,8 @@ export class N94Baseband extends USBDevice
     class_request(setup, data)
     {
         const link = setup.index;
-        if(!this.configuration || !QMUX_INTERFACES.includes(link) || !this.cdc_qmux && link !== N94_PRIMARY_QMUX)
+        if(this.descriptors === this.download_usb || !this.configuration || !QMUX_INTERFACES.includes(link) ||
+            !this.cdc_qmux && link !== N94_PRIMARY_QMUX)
             return USB_STALL;
         const queue = this.control_responses.get(link);
         if(setup.type === CDC_INTERFACE_OUT)
@@ -241,7 +277,8 @@ export class N94Baseband extends USBDevice
         }
         if(setup.type === CDC_INTERFACE_IN && setup.request === CDC_GET_RESPONSE && !setup.value)
         {
-            if(!queue?.length) return Uint8Array.of(0);
+            // A poll can race the notification. An empty CDC reply has no QMUX header.
+            if(!queue?.length) return new Uint8Array(0);
             this.notifications.set(link, Math.min(this.notifications.get(link) || 0, queue.length - 1));
             return queue.shift();
         }
@@ -274,6 +311,8 @@ export class N94Baseband extends USBDevice
         const queued = this.queue_qmi(transport, reply);
         if(previous !== this.qmi.data_client)
             for(const [port, report] of this.qmi.bearer_indications(previous)) this.queue_qmi(port, report);
+        const xtra = this.qmi.xtra_request_indication();
+        if(queued && xtra && this.queue_qmi(xtra[0], xtra[1])) this.qmi.xtra_pending = false;
         const signal_report = this.qmi.signal_subscription_indication(reply);
         if(signal_report) this.queue_qmi(signal_report[0], signal_report[1]);
         if(mode !== this.qmi.mode)
@@ -303,11 +342,14 @@ export class N94Baseband extends USBDevice
             Array.from(this.pending, ([ep, bytes]) => [ep, bytes.slice()]), this.pdp_endpoint, this.sent, this.received,
             Array.from(this.control_responses, ([link, queue]) => [link, queue.map(packet => packet.slice())]),
             Array.from(this.notifications), Array.from(this.notification_sequences), this.dload.get_state(),
-            Array.from(this.qmux_idle_at, ([endpoint, at]) => [endpoint, at - this.monotonic_time()])];
+            Array.from(this.qmux_idle_at, ([endpoint, at]) => [endpoint, at - this.monotonic_time()]),
+            this.descriptors === this.download_usb];
     }
 
     set_state(state)
     {
+        // Older snapshots enumerated the composite device from power-on.
+        this.select_usb_mode(state[12] === true);
         super.set_state(state[0]);
         this.qmi.set_state(state[1]);
         this.dload.set_state(state[10]);

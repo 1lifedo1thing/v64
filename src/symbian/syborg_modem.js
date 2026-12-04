@@ -1,5 +1,6 @@
 // BB5 mailbox used by the 5800 and N8 ISC drivers. Register and ISI wire
 // formats follow the Syborg reference in docs/symbian-syborg-reference.md.
+import { BELLE_AUDIO_SYNC_PERIOD_MS } from "./syborg_audio.js";
 import { syborg_packet_data } from "./syborg_packet_data.js";
 
 const TX_BUFFER = 0x1000;
@@ -9,9 +10,6 @@ const ISC_MESSAGE_SIZE = 256;
 const QUEUE_LIMIT = 64;
 const DELAYED_LIMIT = 16;
 const SUBSCRIPTION_LIMIT = 128;
-// Belle's audio stack waits for PN_AUDIO 0x6A to sample the DSP clock
-// and produce its next group of PCM frames.
-const AUDIO_SYNC_PERIOD_MS = 40;
 
 function fixed_replies(entries)
 {
@@ -73,6 +71,9 @@ const BELLE_REPLIES = fixed_replies([
     [0xC836, [0x37, "00012c040100"]],                // GSM radio access
     [0xC840, [0x41, "010000"]],
     [0xC924, [0x25, "0000"]],
+    // Belle checks the accumulated digits synchronously on every keypad edit.
+    // The data-only modem has no provisioned emergency numbers (no match, no subblocks).
+    [0xC928, [0x29, "0000"]],
 ]);
 
 const EM_BLOCKS = new Map([
@@ -197,7 +198,7 @@ function create_port(cpu, address, set_irq, respond, send_data, channel_changed,
         if(kind === 1 && length >= 10 && length <= ISC_MESSAGE_SIZE)
             respond(channel, tx.subarray(0, length), reply, enable_sync => {
                 if(enable_sync && subscribed(channel, 0x0B, 0x6A))
-                    audio_sync.set(channel_number, cpu.clock.now() + AUDIO_SYNC_PERIOD_MS);
+                    audio_sync.set(channel_number, cpu.clock.now() + BELLE_AUDIO_SYNC_PERIOD_MS);
                 else
                     audio_sync.delete(channel_number);
             });
@@ -277,8 +278,8 @@ function create_port(cpu, address, set_irq, respond, send_data, channel_changed,
                 {
                     if(!rx.some(([channel, frame]) => channel === key && frame[3] === 0x0B && frame[9] === 0x6A))
                         deliver(key, encode_reply(key, 0x0B, 0, 0x6A, [0, 0]), 1);
-                    audio_sync.set(key, now + AUDIO_SYNC_PERIOD_MS);
-                    next = Math.min(next, AUDIO_SYNC_PERIOD_MS);
+                    audio_sync.set(key, now + BELLE_AUDIO_SYNC_PERIOD_MS);
+                    next = Math.min(next, BELLE_AUDIO_SYNC_PERIOD_MS);
                 }
                 else next = Math.min(next, deadline - now);
             }

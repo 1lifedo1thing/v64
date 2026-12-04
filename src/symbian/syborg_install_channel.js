@@ -1,13 +1,24 @@
+import { BELLE_TRANSFER_WINDOW } from "./syborg_file_transfer.js";
+
 const SIGNATURE = [86, 56, 73]; // V8I
 
-export function syborg_install_channel(bus, queue_packet, available, belle = false)
+export function syborg_install_channel(bus, queue_packet, available, belle = false, stage = null)
 {
     let ready = false, request = null, reply = [];
     const complete = (id, status) => bus.send("symbian-install-result", [id, status]);
     bus.register("symbian-install-package", ([id, bytes]) => {
         if(!available || bytes?.[0] === 255 && bytes?.[1] === 255 && !belle) return complete(id, -5);
         if(!ready || request !== null) return complete(id, -18);
-        if(!(bytes instanceof Uint8Array) || bytes.length !== 512 || !queue_packet(bytes)) return complete(id, -6);
+        if(!(bytes instanceof Uint8Array) || bytes.length < 512) return complete(id, -6);
+        if(bytes.length > 512 || bytes[0] === 255 && bytes[1] === 255 && bytes[2] === 5)
+        {
+            const length = bytes.length - 512;
+            if(!belle || !stage || !length || length > BELLE_TRANSFER_WINDOW || bytes[0] !== 255 || bytes[1] !== 255 ||
+                bytes[2] !== 5 || new DataView(bytes.buffer, bytes.byteOffset).getUint32(8, true) !== length)
+                return complete(id, -6);
+            stage(bytes.subarray(512));
+        }
+        if(!queue_packet(bytes.subarray(0, 512))) return complete(id, -6);
         request = id;
         ready = false;
     });

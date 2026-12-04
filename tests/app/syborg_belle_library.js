@@ -77,6 +77,16 @@ async function create(store, name, url, retry)
         "Library and programmatic Belle configuration disagree");
     assert(config.symbian.network === true && options.symbian.network &&
         options.network_relay_url === SYMBIAN_NETWORK_RELAY, "New N8 did not enable the virtual SIM and default Wisp relay");
+    assert(!options.cpu_clock, "New N8 should use the current date");
+    const historical = structuredClone(config);
+    historical.symbian.boot_date = "2014-12-04";
+    assert(!validate_config(historical).length && config_to_options(historical, { query_append: "" }).cpu_clock.wall_epoch_ms === Date.UTC(2014, 11, 4),
+        "The N8 boot date did not reach the machine clock");
+    for(const date of ["2014-02-30", "1999-12-31", "2068-01-20"])
+    {
+        historical.symbian.boot_date = date;
+        assert(validate_config(historical).some(error => error.path === "symbian.boot_date"), "Accepted invalid phone date " + date);
+    }
     return config;
 }
 export async function open_belle_library(log, online = false)
