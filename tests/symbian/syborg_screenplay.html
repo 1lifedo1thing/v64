@@ -285,10 +285,27 @@ try
     gl2(87, [0, 0x8626, 0x5F10]);
     equal(Array.from(words.subarray(0x5F10 / 4, 0x5F20 / 4)), [0, 2, 0, 1], "current vertex attribute as integers");
     gl2(17, [0, 0, 0, 0x3F800000]);
+    gl2(1, [0x84C3]); // GL_TEXTURE3
+    gl2(7, [0x0DE1, 41]);
+    gl2(7, [0x8513, 42]);
+    float.set([0.25, 0.5, 0.75], 0x5F20 / 4);
+    gl2(149, [7, 0x5F20]); // glVertexAttrib3fv
     const [shared_programmable] = egl(21, [1, 1, programmable, 0x5210]);
     current(shared_programmable, "make shared GLES 2.0 context current");
+    gl2(1, [0x84C3]);
+    gl2(71, [0x8069, 0x5F04]);
+    equal(words[0x5F04 / 4], 0, "shared context starts with its own empty texture unit");
+    gl2(86, [7, 0x8626, 0x5F10]);
+    equal(Array.from(float.subarray(0x5F10 / 4, 0x5F20 / 4)), [0, 0, 0, 1], "shared context has default vertex attributes");
+    gl2(7, [0x0DE1, 43]);
     gl2(142, [program]);
     current(programmable, "return to the program's original context");
+    gl2(71, [0x8069, 0x5F04]);
+    equal(words[0x5F04 / 4], 41, "context switch restores 2D texture and active unit");
+    gl2(71, [0x8514, 0x5F04]);
+    equal(words[0x5F04 / 4], 42, "context switch restores cube-map binding");
+    gl2(86, [7, 0x8626, 0x5F10]);
+    equal(Array.from(float.subarray(0x5F10 / 4, 0x5F20 / 4)), [0.25, 0.5, 0.75, 1], "context switch restores vector vertex attributes");
     gl2(34, [program]); // retain the GL program while either logical context uses it
     gl2(73, [program, 0x8B80, 0x5F04]);
     equal(words[0x5F04 / 4], 1, "GLES 2.0 reports a deferred program deletion");

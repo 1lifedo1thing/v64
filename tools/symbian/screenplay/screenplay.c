@@ -2,6 +2,7 @@
 #include "qemu_shim.h"
 #include <emscripten.h>
 #include <emscripten/html5_webgl.h>
+#include <epoxy/gl.h>
 static unsigned screenplay_context_error(void);
 static unsigned screenplay_draw_buffer(unsigned slot);
 
@@ -17,7 +18,29 @@ EM_JS(void, screenplay_current_attribs, (unsigned first, unsigned count, void *o
     }
 });
 
+// Track state set by both GLES front ends, including the fixed-function shim.
+static void screenplay_active_texture(GLenum texture);
+static void screenplay_vertex_attrib(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w);
+static void screenplay_vertex_attrib_vector(GLuint index, const GLfloat *value, unsigned components);
+#define glActiveTexture screenplay_active_texture
+#define glVertexAttrib1f(i, x) screenplay_vertex_attrib(i, x, 0, 0, 1)
+#define glVertexAttrib2f(i, x, y) screenplay_vertex_attrib(i, x, y, 0, 1)
+#define glVertexAttrib3f(i, x, y, z) screenplay_vertex_attrib(i, x, y, z, 1)
+#define glVertexAttrib4f screenplay_vertex_attrib
+#define glVertexAttrib1fv(i, v) screenplay_vertex_attrib_vector(i, v, 1)
+#define glVertexAttrib2fv(i, v) screenplay_vertex_attrib_vector(i, v, 2)
+#define glVertexAttrib3fv(i, v) screenplay_vertex_attrib_vector(i, v, 3)
+#define glVertexAttrib4fv(i, v) screenplay_vertex_attrib_vector(i, v, 4)
 #include "syborg_gl.c"
+#undef glActiveTexture
+#undef glVertexAttrib1f
+#undef glVertexAttrib2f
+#undef glVertexAttrib3f
+#undef glVertexAttrib4f
+#undef glVertexAttrib1fv
+#undef glVertexAttrib2fv
+#undef glVertexAttrib3fv
+#undef glVertexAttrib4fv
 #include "egl_state.h"
 
 AddressSpace address_space_memory = { 0 };
@@ -29,6 +52,34 @@ static SyborgGlState renderer;
 static EMSCRIPTEN_WEBGL_CONTEXT_HANDLE webgl;
 static EGLContext current_context;
 static ScreenplayContext *bound_context;
+
+static void screenplay_active_texture(GLenum texture)
+{
+    unsigned unit = texture - GL_TEXTURE0;
+    if (bound_context && unit < context_texture_units) {
+        bound_context->texture_units = MAX(bound_context->texture_units, unit + 1);
+    }
+    glActiveTexture(texture);
+}
+
+static void screenplay_vertex_attrib(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w)
+{
+    if (bound_context && index < CONTEXT_VERTEX_ATTRIBUTES) {
+        GLfloat *value = bound_context->constant_attrib[index];
+        value[0] = x;
+        value[1] = y;
+        value[2] = z;
+        value[3] = w;
+    }
+    glVertexAttrib4f(index, x, y, z, w);
+}
+
+static void screenplay_vertex_attrib_vector(GLuint index, const GLfloat *value, unsigned components)
+{
+    if (!value) return;
+    screenplay_vertex_attrib(index, value[0], components >= 2 ? value[1] : 0,
+        components >= 3 ? value[2] : 0, components >= 4 ? value[3] : 1);
+}
 
 static const GLenum context_errors[] = {
     GL_INVALID_ENUM, GL_INVALID_VALUE, GL_INVALID_OPERATION,
@@ -102,7 +153,7 @@ static EGLBoolean eglMakeCurrent(EGLDisplay display, EGLSurface draw, EGLSurface
             glGenVertexArrays(1, &next->initial_vao);
             next->vao = next->initial_vao;
         }
-        context_apply(next);
+        context_apply(next, bound_context);
         GLenum error;
         while ((error = glGetError()) != GL_NO_ERROR)
             warn_report("syborg-gl: WebGL context switch error %#x", error);
