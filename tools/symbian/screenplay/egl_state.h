@@ -12,6 +12,7 @@ typedef struct {
 typedef struct {
     GLint program, vao, array, element, draw_fb, read_fb, rb, pack_buffer, unpack_buffer;
     GLint pack, unpack, active_texture, texture_2d[CONTEXT_TEXTURE_UNITS], texture_cube[CONTEXT_TEXTURE_UNITS];
+    unsigned texture_units;
     GLint viewport[4], scissor[4], depth_func, cull_face, front_face;
     GLint blend_src_rgb, blend_dst_rgb, blend_src_alpha, blend_dst_alpha, blend_eq_rgb, blend_eq_alpha;
     GLint clear_stencil;
@@ -38,7 +39,7 @@ static void context_read(ScreenplayContext *s)
     INT(GL_PACK_ALIGNMENT, pack); INT(GL_UNPACK_ALIGNMENT, unpack);
     INT(GL_PIXEL_PACK_BUFFER_BINDING, pack_buffer); INT(GL_PIXEL_UNPACK_BUFFER_BINDING, unpack_buffer);
     INT(GL_ACTIVE_TEXTURE, active_texture);
-    for (unsigned i = 0; i < context_texture_units; i++) {
+    for (unsigned i = 0; i < s->texture_units; i++) {
         glActiveTexture(GL_TEXTURE0 + i);
         INT(GL_TEXTURE_BINDING_2D, texture_2d[i]); INT(GL_TEXTURE_BINDING_CUBE_MAP, texture_cube[i]);
     }
@@ -65,13 +66,11 @@ static void context_read(ScreenplayContext *s)
     FLOAT(GL_DEPTH_CLEAR_VALUE, clear_depth); FLOAT(GL_POLYGON_OFFSET_FACTOR, offset_factor);
     FLOAT(GL_POLYGON_OFFSET_UNITS, offset_units); FLOAT(GL_SAMPLE_COVERAGE_VALUE, sample_value);
     FLOAT(GL_LINE_WIDTH, line_width);
-    for (unsigned i = 0; i < CONTEXT_VERTEX_ATTRIBUTES; ++i)
-        glGetVertexAttribfv(i, GL_CURRENT_VERTEX_ATTRIB, s->constant_attrib[i]);
 #undef FLOAT
 #undef INT
 }
 
-static void context_apply(const ScreenplayContext *s)
+static void context_apply(const ScreenplayContext *s, const ScreenplayContext *old)
 {
     glUseProgram(s->program);
     glBindVertexArray(s->vao);
@@ -80,9 +79,15 @@ static void context_apply(const ScreenplayContext *s)
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s->draw_fb); glBindFramebuffer(GL_READ_FRAMEBUFFER, s->read_fb);
     glBindRenderbuffer(GL_RENDERBUFFER, s->rb);
     glPixelStorei(GL_PACK_ALIGNMENT, s->pack); glPixelStorei(GL_UNPACK_ALIGNMENT, s->unpack);
-    for (unsigned i = 0; i < context_texture_units; i++) {
-        glActiveTexture(GL_TEXTURE0 + i);
-        glBindTexture(GL_TEXTURE_2D, s->texture_2d[i]); glBindTexture(GL_TEXTURE_CUBE_MAP, s->texture_cube[i]);
+    // Most contexts only touch a few texture units. Restore the union so
+    // unused bindings are cleared when switching away from a busy context.
+    unsigned units = old ? MAX(s->texture_units, old->texture_units) : context_texture_units;
+    for (unsigned i = 0; i < units; i++) {
+        bool tex2d = !old || old->texture_2d[i] != s->texture_2d[i];
+        bool cube = !old || old->texture_cube[i] != s->texture_cube[i];
+        if (tex2d || cube) glActiveTexture(GL_TEXTURE0 + i);
+        if (tex2d) glBindTexture(GL_TEXTURE_2D, s->texture_2d[i]);
+        if (cube) glBindTexture(GL_TEXTURE_CUBE_MAP, s->texture_cube[i]);
     }
     glActiveTexture(s->active_texture);
     glViewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
@@ -110,8 +115,10 @@ static void context_apply(const ScreenplayContext *s)
     glPolygonOffset(s->offset_factor, s->offset_units);
     glSampleCoverage(s->sample_value, s->sample_invert);
     glLineWidth(s->line_width);
-    for (unsigned i = 0; i < CONTEXT_VERTEX_ATTRIBUTES; ++i)
-        glVertexAttrib4fv(i, s->constant_attrib[i]);
+    for (unsigned i = 0; i < CONTEXT_VERTEX_ATTRIBUTES; ++i) {
+        if (!old || memcmp(s->constant_attrib[i], old->constant_attrib[i], sizeof(s->constant_attrib[i])))
+            glVertexAttrib4fv(i, s->constant_attrib[i]);
+    }
 }
 
 static ScreenplayContext *context_new(void)
@@ -119,6 +126,7 @@ static ScreenplayContext *context_new(void)
     ScreenplayContext *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
     s->active_texture = GL_TEXTURE0;
+    s->texture_units = 1;
     s->pack = s->unpack = 4;
     s->viewport[2] = s->viewport[3] = s->scissor[2] = s->scissor[3] = 1;
     s->caps[3] = GL_TRUE; /* DITHER */

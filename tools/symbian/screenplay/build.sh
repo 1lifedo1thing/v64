@@ -53,6 +53,35 @@ replace(gl, b'static size_t gl_tmp_mark', b'static uint64_t gl_tmp_mark')
 replace(gl, b'(size_t)s->tmpcur << 40', b'(uint64_t)s->tmpcur << 40')
 replace(gl, b'gl_tmp_release(SyborgGlState *s, size_t mark)', b'gl_tmp_release(SyborgGlState *s, uint64_t mark)')
 replace(gl, b'((size_t)1 << 40)', b'((uint64_t)1 << 40)')
+# WebGL2 can resolve samples into a texture, but cannot blit a texture into
+# a multisampled framebuffer. Use the existing textured draw on adoption.
+replace(gl, b'if (adopt && adopt->w == w', b'if (adopt && !g->msfbo && adopt->w == w')
+# SURF2TEX transfers the color attachment to the image. The outgoing FBO is
+# about to be freed. Its replacement texture name may never have been bound.
+replace(gl, b'g->color = old;\n        glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);\n'
+    b'        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->color, 0);',
+    b'g->color = old;\n        glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);\n'
+    b'        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);')
+# The Belle postprocessor submits UYVY layers (SYGL format 7). Capture the
+# guest bytes as usual so replay can perform the same conversion. The RGB
+# scratch buffer and the guest-memory staging buffer have separate lifetimes.
+replace(gl, b'static int scan_upload(SyborgGlState', b'#include "uyvy.h"\nstatic int scan_upload(SyborgGlState')
+replace(gl, b'uint32_t bpp = l->fmt == 3 ? 2 : 4;', b'''uint32_t bpp = l->fmt == 3 || l->fmt == 7 ? 2 : 4;
+    uint32_t row_width = l->fmt == 7 ? (l->w + 1u) & ~1u : l->w;''')
+replace(gl, b'l->stride < l->w * bpp', b'l->stride < row_width * bpp')
+replace(gl, b'(l->h - 1) + l->w * bpp', b'(l->h - 1) + row_width * bpp')
+replace(gl, b'    GLenum fmt = bpp == 2', b'''    uint32_t stride = l->stride;
+    if (l->fmt == 7) {
+        if (GL_ROOM(s->pix, s->pixcap, (size_t)l->w * l->h * 4)) return -1;
+        uyvy_to_rgba(px, stride, s->pix, l->w, l->h);
+        px = s->pix;
+        bpp = 4;
+        stride = l->w * bpp;
+    }
+    GLenum fmt = bpp == 2''')
+replace(gl, b'l->stride % bpp', b'stride % bpp')
+replace(gl, b'l->stride / bpp', b'stride / bpp')
+replace(gl, b'px + (size_t)y * l->stride', b'px + (size_t)y * stride')
 # The browser bridge translates and validates the whole guest range in one
 # call. Its VM memory and this renderer's WebAssembly have separate buffers.
 replace_function(gl, 'static int user_rw', '''if (gl_rp.on) return write ? 0 : -1;
@@ -68,6 +97,15 @@ replace(gl, b'if (!gl_init(s) || gl_ex->len < 8 || gl_ex->len > 64 * 1024 * 1024
     b'if (!gl_init(s) || gl_ex->len < 8 || gl_ex->len > 64 * 1024 * 1024 ||\n'
     b'        (uint64_t)gl_ex->out + gl_ex->outlen > 0x100000000ull) {')
 gles = work / 'hw/syborg_gles.h'
+replace(gles, b'            } else if (fl) {\n                glGetVertexAttribfv', b'''            } else if (a[1] == GL_CURRENT_VERTEX_ATTRIB) {
+                if (!r) {
+                    if (!c->err) c->err = GL_INVALID_VALUE;
+                    break;
+                }
+                screenplay_current_attribs(a[0], 1, v, !fl);
+                cnt = 4;
+            } else if (fl) {
+                glGetVertexAttribfv''')
 replace(gles, b'size_t mark = gl_tmp_mark', b'uint64_t mark = gl_tmp_mark')
 replace(gles, b'uint32_t e = c->err ? c->err : glGetError();',
     b'uint32_t e = c->err ? c->err : screenplay_context_error();')

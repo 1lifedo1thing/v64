@@ -23,7 +23,7 @@ export async function choose_install_package(names)
 }
 
 /**
- * @param {(files: Awaited<ReturnType<typeof transfer_card_files>>, signal: AbortSignal) => Promise<void>} attach
+ * @param {(files: Awaited<ReturnType<typeof transfer_card_files>>, signal: AbortSignal, progress: (name: string, written: number, total: number) => void) => Promise<void>} attach
  * @param {string} device_name
  * @param {boolean} [existing_volume]
  */
@@ -42,10 +42,13 @@ export function show_file_transfer(attach, device_name, existing_volume = false)
             if(busy || !selected.length) return;
             busy = input.disabled = use.disabled = true;
             cancel.disabled = !existing_volume;
-            status.textContent = existing_volume ? "Sending files to E:…" : "Writing the transfer card…";
+            status.textContent = existing_volume ? "Waiting for the phone’s file service…" : "Writing the transfer card…";
             try
             {
-                await attach(selected, controller.signal);
+                await attach(selected, controller.signal, (name, written, total) => {
+                    status.textContent = name + " — " + (written / 1048576).toFixed(1) + " of " +
+                        (total / 1048576).toFixed(1) + " MiB";
+                });
                 close();
             }
             catch(error)

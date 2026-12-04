@@ -1,6 +1,6 @@
 import { syborg_registers } from "./syborg_devices.js";
 
-export const syborg_orientation = angle => angle === 0 || angle === 90;
+export const syborg_orientation = angle => angle === 0 || angle === 90 || angle === 270;
 
 // qembian syborg-sensor register interface and the RM-356 accssy driver info.
 export function syborg_accelerometer(cpu, bus)
@@ -22,8 +22,8 @@ export function syborg_accelerometer(cpu, bus)
         switch(index)
         {
             case 0: return 0xC51D0030;
-            case 1: return angle === 90 ? -1000 : 0;
-            case 2: return angle === 90 ? 0 : 1000;
+            case 1: return angle === 90 ? -1000 : angle === 270 ? 1000 : 0;
+            case 2: return angle === 0 ? 1000 : 0;
             case 4: return sequence;
             case 5: return info.byteLength;
             default: return 0;

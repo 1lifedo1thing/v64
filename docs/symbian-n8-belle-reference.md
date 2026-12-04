@@ -60,6 +60,16 @@ powered off.
   toolbar, select a Belle `.sis` or `.sisx` package and click **Send files**.
   Choose **Open Installer** and follow the prompts on the phone. To try it,
   use the [v86 Notes sample](../tests/symbian/fixtures/notes-belle-v1.sisx).
+- **If Belle says “Expired certificate”.** Power off the N8. In the library,
+  open **Edit settings… → Symbian firmware → Date at power on (UTC)**. Choose
+  a date when the app's certificate was valid, then power on and install again.
+  For Asphalt 6 version 1.01(2), December 4, 2014 works. Choose **E: Mass memory**
+  when the installer asks where to put the game. Clear the date field to use
+  today's date again on the next cold boot.
+- **Start a race in Asphalt 6.** The two opening movies play before the title screen. In the
+  garage, tap **Free Race → Nassau → Normal Race**, choose the MINI, then tap
+  **Race**. The default controls accelerate automatically. Tap the right side
+  of the screen for nitro, or the left side to brake.
 - **Find a file.** Open **Files** on the phone. App packages go to
   `E:\INSTALL` and other files go to `E:\Transfer`.
 - **Play music.** Send an MP3 or WAV with **Send Files…**, then tap the track

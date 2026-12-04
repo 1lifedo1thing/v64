@@ -3,7 +3,7 @@ import { N94Baseband } from "../../src/apple/n94_baseband.js";
 import { N94USBHost } from "../../src/apple/n94_usb_host.js";
 import { PDP_ADDRESS, PDP_GATEWAY } from "../../src/apple/cellular_ipv4.js";
 import { TEST_ICCID, TEST_IMEI, TEST_IMSI, TEST_SIM_FILES } from "../../src/apple/cellular_sim.js";
-import { USB_NAK } from "../../src/usb/usb.js";
+import { PID_IN, USB_NAK, USB_STALL } from "../../src/usb/usb.js";
 
 const handlers = new Map(), frames = [];
 const bus = {
@@ -103,8 +103,50 @@ query(0, 0, 0x2A, [[1, [0, 0, 0, 0]]]);
 assert.deepEqual(query(0, 0, 0x22, [[1, [6]]]).get(1), [6, 1]);
 query(6, 1, 0x00);
 assert.deepEqual(query(6, 1, 0x20).get(1), [0, 1]);
+assert.deepEqual(query(6, 1, 0x36).get(1), [1, 0]);
+query(6, 1, 0x36, [[1, [0]]], false);
+query(6, 1, 0x49, [[1, [1]]]);
+query(6, 1, 0x49, [[1, [0]]]);
+query(6, 1, 0x49, [[1, [2]]], false);
 query(6, 1, 0x21, [[1, [0]]]);
-query(6, 1, 0x21, [[1, [1]]], false);
+query(6, 1, 0x21, [[1, [1]]]);
+query(6, 1, 0x01, [[0x10, [1]], [0x11, [0]], [0xFF, [0]]]);
+query(6, 1, 0x01, [[0x10, [2]]], false);
+query(6, 1, 0x27, [[1, [255, 0, 0]]]);
+query(6, 1, 0x31, [[1, [1]]]);
+modem.set_state(modem.get_state());
+assert.deepEqual(query(6, 1, 0x20).get(1), [1, 1]);
+assert.deepEqual(query(6, 1, 0x26).get(1), [255, 0, 0]);
+assert.deepEqual(query(6, 1, 0x30).get(1), [1]);
+// The iOS 6 location service configures the idle receiver before CommCenter
+// finishes registering the modem. A failed refresh can reset the active radio.
+const xtra_settings = [[0x10, [0, 24, 0]], [0x14, [0, 0]]];
+query(6, 1, 0x2D, [[1, [0]]], false);
+query(6, 1, 0x2D);
+query(6, 1, 0x2C, xtra_settings);
+query(6, 1, 0x2C, [[0x10, [1, 1, 0]], [0x14, [2, 0]]], false);
+const navigation = [[0x10, [0, 0, 128, 61]], [0x11, [172, 197, 39, 55]],
+    [0x1C, [2]], [0x1E, [1, 0, 0, 0, 0, 0, 0, 0]]];
+query(6, 1, 0x57, navigation);
+query(6, 1, 0x57, [[0x10, [0, 0, 0, 0]], [0x1E, [1]]], false);
+query(6, 1, 0x40, [[0x10, [1]]]);
+modem.set_state(modem.get_state());
+for(const [type, value] of xtra_settings) assert.deepEqual(query(6, 1, 0x2B).get(type), value);
+assert.deepEqual(query(6, 1, 0x2B).get(0x13), [0, 0, 0, 0, 0, 0]);
+for(const [type, value] of navigation) assert.deepEqual(query(6, 1, 0x56).get(type), value);
+assert.deepEqual(query(6, 1, 0x3F).get(0x10), [1]);
+query(6, 1, 0x40, [[0x10, [240]]]);
+assert.deepEqual(query(6, 1, 0x3F).get(0x10), [0]);
+query(6, 1, 0x34, [[0x10, [255, 31, 31, 0]], [0x11, [255, 3, 0, 0]]]);
+query(6, 1, 0x5F, [[0x10, [0, 0, 0, 0]]]);
+assert.equal(modem.data_out(control, packet(6, 1, 1, [[0x13, [1]]])), 0);
+assert.equal(modem.data_in(control, 512)[6], 2);
+const xtra_request = modem.data_in(control, 512);
+assert.deepEqual(Array.from(xtra_request.subarray(4, 11)), [6, 1, 4, 0, 0, 1, 0]);
+assert.deepEqual(Array.from(xtra_request.subarray(13)), [0x14, 3, 0, 255, 255, 0]);
+assert.equal(modem.data_in(control, 512), USB_NAK);
+query(6, 1, 0x00);
+query(6, 1, 0x2D);
 assert.deepEqual(query(0, 0, 0x22, [[1, [2]]]).get(1), [2, 1]);
 assert.deepEqual(query(0, 0, 0x22, [[1, [1]]]).get(1), [1, 1]);
 assert.deepEqual(query(0, 0, 0x22, [[1, [3]]]).get(1), [3, 1]);
@@ -314,6 +356,24 @@ assert.equal(bulk_modem.data_in(7, 512), USB_NAK, "raw IP endpoints retain norma
 console.log("PASS: N94 idle bulk QMUX completes without data after its snapshot-preserved interval");
 
 const cdc_modem = new N94Baseband(bus, true);
+assert.deepEqual(cdc_modem.descriptors.device.slice(8, 12), [0xC6, 5, 8, 0x90]);
+assert.equal(cdc_modem.descriptors.configurations[0][4], 1);
+cdc_modem.request({ type: 0, request: 9, value: 1, index: 0, length: 0 }, null);
+assert.equal(cdc_modem.transaction(PID_IN, 4, null, 64), USB_STALL);
+const sync = packet(0, 0, 0x27);
+assert.equal(cdc_modem.request({ type: 0x21, index: 3, value: 0, request: 0, length: sync.length }, sync), USB_STALL);
+assert.equal(cdc_modem.finish_download(), false);
+// Resume just before the final Sahara DONE request from the native updater.
+cdc_modem.dload.set_state([null, false, null, ["10B329", 2, 1, 19759104, 0, null]]);
+cdc_modem.data_out(1, Uint8Array.of(5, 0, 0, 0, 8, 0, 0, 0));
+const final_response_pending = cdc_modem.get_state();
+cdc_modem.power_cycle();
+cdc_modem.set_state(structuredClone(final_response_pending));
+assert.equal(cdc_modem.finish_download(), false);
+assert.deepEqual(cdc_modem.transaction(PID_IN, 1, null, 64), Uint8Array.of(6, 0, 0, 0, 12, 0, 0, 0, 1, 0, 0, 0));
+assert.equal(cdc_modem.finish_download(), true);
+assert.equal(cdc_modem.finish_download(), false);
+assert.deepEqual(cdc_modem.descriptors.device.slice(8, 12), [0xC6, 5, 1, 0x90]);
 const physical_layout = cdc_modem.descriptors.configurations[0];
 assert.equal(physical_layout[4], 13);
 assert.equal(physical_layout[8], 25);
@@ -336,9 +396,32 @@ for(const [link, endpoint, bytes] of [[5, 6, second_request], [3, 4, first_reque
     const response = cdc_modem.request({ type: 0xA1, index: link, value: 0, request: 1, length: 256 }, null);
     assert.equal(response[7], bytes[7]);
 }
+// A poll after the last response must not feed a truncated frame to the QMUX parser.
+assert.deepEqual(cdc_modem.request({ type: 0xA1, index: 3, value: 0, request: 1, length: 4096 }, null), new Uint8Array(0));
+// Replay the locationd bring-up on the 10B329 CDC interface. Each command
+// needs its own response-available interrupt followed by a complete QMUX reply.
+for(const command of [
+    packet(0, 0, 0x22, [[1, [6]]]), packet(6, 1, 0), packet(6, 1, 0x36),
+    packet(6, 1, 0x2D), packet(6, 1, 0x2C, xtra_settings), packet(6, 1, 0x57, navigation),
+    packet(6, 1, 0x40, [[0x10, [1]]]), packet(6, 1, 0x2B), packet(6, 1, 0x3F),
+    packet(6, 1, 0x34, [[0x10, [255, 31, 31, 0]], [0x11, [255, 3, 0, 0]]]),
+    packet(6, 1, 0x20), packet(6, 1, 0x5F, [[0x10, [0, 0, 0, 0]]]),
+])
+{
+    const link = 5;
+    assert.equal(cdc_modem.request({ type: 0x21, request: 0, index: link, value: 0, length: command.length }, command).length, 0);
+    assert.deepEqual(Array.from(cdc_modem.data_in(6, 64).slice(0, 8)), [0xA1, 1, 0, 0, link, 0, 4, 0]);
+    const response = cdc_modem.request({ type: 0xA1, request: 1, index: link, value: 0, length: 4096 }, null);
+    const result_at = command[4] ? 13 : 12;
+    assert.deepEqual(response.slice(7, result_at - 2), command.slice(7, result_at - 2));
+    assert.deepEqual(Array.from(response.slice(result_at, result_at + 7)), [2, 4, 0, 0, 0, 0, 0]);
+}
+console.log("PASS: N94 iOS 6 locationd XTRA and receiver setup complete over CDC QMUX");
 const cdc_snapshot = cdc_modem.get_state();
-cdc_modem.reset();
-cdc_modem.set_state(cdc_snapshot);
+cdc_modem.power_cycle();
+assert.equal(cdc_modem.descriptors.device[10], 8);
+cdc_modem.set_state(cdc_snapshot.slice(0, 12)); // Previous releases exposed the runtime device.
+assert.equal(cdc_modem.descriptors.device[10], 1);
 cdc_modem.request({ type: 0x21, index: 3, value: 0, request: 0, length: first_request.length }, first_request);
 assert.deepEqual(cdc_modem.data_in(4, 64), Uint8Array.of(0xA1, 1, 0, 0, 3, 0, 4, 0, 2, 0, 0, 0));
 console.log("PASS: N94 10B329 uses separate interrupt and CDC response queues and sequences for each QMUX interface");
@@ -487,3 +570,56 @@ host.controller.write(port_status, 4, suspended);
 host.timer(++now);
 assert.equal(host.controller.read(port_status, 4) & force_resume, 0);
 console.log("PASS: N94 pending modem traffic wakes the suspended HSIC port after snapshot restore");
+
+const cdc_host = new N94USBHost({ clock: gpio.clock, io: { register_mmio() {} } }, interrupt, bus, gpio, true);
+gpio.pins[56] = 1;
+now += 131;
+cdc_host.timer(now);
+assert.equal(cdc_host.controller.devices[1], cdc_host.baseband);
+cdc_host.baseband.set_state(final_response_pending);
+cdc_host.timer(++now);
+assert.equal(cdc_host.controller.devices[1], cdc_host.baseband);
+cdc_host.baseband.transaction(PID_IN, 1, null, 64);
+cdc_host.timer(++now);
+assert.equal(cdc_host.controller.devices[1], null);
+assert.equal(gpio.inputs.get(11)(), true, "handing over the USB port is not a PMU reset");
+assert.equal(gpio.inputs.get(17)(), false);
+cdc_host.set_state(cdc_host.get_state());
+now += 5000;
+cdc_host.timer(now);
+assert.equal(cdc_host.controller.devices[1], null, "wait for the AP to power off the download port");
+gpio.pins[56] = 0;
+gpio.outputs.get(56)(false);
+cdc_host.timer(++now);
+now += 131;
+cdc_host.timer(now);
+assert.equal(gpio.inputs.get(11)(), true);
+assert.equal(gpio.inputs.get(17)(), true);
+assert.equal(cdc_host.controller.devices[1], null);
+gpio.pins[56] = 1;
+gpio.outputs.get(56)(true);
+cdc_host.timer(++now);
+assert.equal(cdc_host.controller.devices[1], cdc_host.baseband);
+assert.equal(cdc_host.baseband.descriptors.device[10], 1);
+assert.equal(cdc_host.baseband.configuration, 0);
+console.log("PASS: N94 10B329 waits for the AP to release the download port before runtime enumeration");
+
+gpio.pins[15] = 0x202;
+cdc_host.timer(++now);
+gpio.pins[15] = 0x200;
+cdc_host.timer(++now);
+now += 500;
+cdc_host.timer(now);
+assert.equal(cdc_host.controller.devices[1], null);
+assert.equal(gpio.inputs.get(11)(), false);
+gpio.pins[56] = 0;
+gpio.outputs.get(56)(false);
+gpio.pins[56] = 1;
+gpio.outputs.get(56)(true);
+now += 130;
+cdc_host.timer(now);
+assert.equal(cdc_host.controller.devices[1], null);
+cdc_host.timer(++now);
+assert.equal(cdc_host.controller.devices[1], cdc_host.baseband);
+assert.equal(cdc_host.baseband.descriptors.device[10], 8);
+console.log("PASS: N94 10B329 sees a HOST_READY edge between timer ticks during PMU recovery");

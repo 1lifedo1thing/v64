@@ -54,3 +54,29 @@ test("cancel discards staging and a conflicting name never commits", async () =>
     await assert.rejects(send_belle_file(new File([], "../bad"), () => { called = true; }), /filename/);
     assert.equal(called, false);
 });
+
+test("a negotiated Belle transfer reports acknowledged bytes and preserves the final partial block", async () => {
+    const size = 256 * 1024;
+    const data = Uint8Array.from({ length: size + 97 }, (_, i) => i % 251);
+    const steps = [], written = [];
+    await send_belle_file(new File([data], "movie.sisx"), packet => {
+        const v = new DataView(packet.buffer);
+        steps.push(packet[2]);
+        if(packet[2] === 1)
+        {
+            assert.deepEqual([...packet.subarray(508)], [86, 56, 54, 66]);
+            return size;
+        }
+        if(packet[2] === 5)
+        {
+            const at = v.getUint32(4, true);
+            const count = v.getUint32(8, true);
+            assert.equal(at, steps.length === 2 ? 0 : size);
+            assert.equal(count, Math.min(data.length - at, size));
+            assert.deepEqual(packet.subarray(512), data.subarray(at, at + count));
+        }
+        return 0;
+    }, undefined, position => written.push(position));
+    assert.deepEqual(steps, [1, 5, 5, 3]);
+    assert.deepEqual(written, [0, size, data.length]);
+});

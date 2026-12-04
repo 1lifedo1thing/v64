@@ -26,6 +26,7 @@ export class N94USBHost
         this.ehci_irq_at = Infinity;
         this.baseband_booted = false;
         this.baseband_reset_asserted = false;
+        this.baseband_wait_host_off = false;
         // A modem released at board power-on also boots without the AP
         // first asserting RESET_BB_PMU_L (the 13G37 bring-up path).
         this.baseband_boot_at = cellular ? gpio.clock.now() + BASEBAND_BOOT_MS : Infinity;
@@ -64,8 +65,14 @@ export class N94USBHost
             gpio.inputs.set(BASEBAND_RESET_DETECT, () => this.baseband_booted);
             gpio.inputs.set(BASEBAND_DEVICE_READY, () => this.baseband_ready);
             gpio.inputs.set(BASEBAND_GPIO, () => this.baseband_booted);
-            gpio.outputs.set(BASEBAND_HOST_READY, () => {
-                this.baseband_ready_at = gpio.clock.now() + 1;
+            gpio.outputs.set(BASEBAND_HOST_READY, ready => {
+                const now = gpio.clock.now();
+                if(!ready && this.baseband_wait_host_off)
+                {
+                    this.baseband_wait_host_off = false;
+                    if(!this.baseband_reset_asserted) this.baseband_boot_at = now + BASEBAND_BOOT_MS;
+                }
+                this.baseband_ready_at = now + 1;
             });
         }
         cpu.io.register_mmio(EHCI_BASE, 0x10000, {
@@ -125,6 +132,10 @@ export class N94USBHost
             if(!this.baseband_reset_asserted)
             {
                 this.baseband_reset_asserted = true;
+                // A PMU reset can interrupt a live link or the handover
+                // from the download ROM. Let the AP finish powering it off.
+                if(this.baseband.cdc_qmux && this.controller.devices[BASEBAND_PORT])
+                    this.baseband_wait_host_off = !!(this.gpio.pins[BASEBAND_HOST_READY] & 1);
                 this.baseband_boot_at = this.baseband_ready_at = Infinity;
                 this.controller.attach(BASEBAND_PORT, null);
                 this.baseband.power_cycle();
@@ -138,6 +149,17 @@ export class N94USBHost
             this.baseband_reset_asserted = false;
             this.baseband_boot_at = now + BASEBAND_BOOT_MS;
         }
+        if(this.baseband.finish_download())
+        {
+            this.controller.attach(BASEBAND_PORT, null);
+            this.set_baseband_ready(false);
+            this.baseband_ready_at = Infinity;
+            // The AP drops HOST_READY when it has powered off the ROM's
+            // HSIC port. A wake before this edge can be lost to that power-off.
+            this.baseband_wait_host_off = !!(this.gpio.pins[BASEBAND_HOST_READY] & 1);
+            this.baseband_boot_at = now + BASEBAND_BOOT_MS;
+        }
+        if(this.baseband_wait_host_off) return Infinity;
         if(Number.isFinite(this.baseband_boot_at))
         {
             if(now < this.baseband_boot_at) return this.baseband_boot_at - now;
@@ -181,6 +203,7 @@ export class N94USBHost
         this.hsic.reset();
         this.baseband_booted = false;
         this.baseband_reset_asserted = false;
+        this.baseband_wait_host_off = false;
         this.baseband_boot_at = this.baseband ? this.gpio.clock.now() + BASEBAND_BOOT_MS : Infinity;
         this.baseband_ready = true;
         this.baseband_ready_at = Infinity;
@@ -205,7 +228,7 @@ export class N94USBHost
             Number.isFinite(this.baseband_boot_at) ? this.baseband_boot_at - now : null,
             Number.isFinite(this.ehci_irq_at) ? this.ehci_irq_at - now : null,
             this.wlan_ready, Number.isFinite(this.wlan_ready_at) ? this.wlan_ready_at - now : null,
-            !!this.controller.devices[2], this.wlan_reset_asserted];
+            !!this.controller.devices[2], this.wlan_reset_asserted, this.baseband_wait_host_off];
     }
 
     set_state(state)
@@ -223,13 +246,14 @@ export class N94USBHost
         if(state[5] && this.baseband) this.baseband.set_state(state[5]);
         this.baseband_booted = state[9] ?? !!this.baseband?.configuration;
         this.baseband_reset_asserted = state[10] ?? false;
+        this.baseband_wait_host_off = state[17] ?? false;
         this.baseband_boot_at = (state[11] === null || state[11] === undefined) ? Infinity : this.gpio.clock.now() + state[11];
         this.baseband_ready = state[7] ?? true;
         this.baseband_ready_at = (state[8] === null || state[8] === undefined) ? Infinity : this.gpio.clock.now() + state[8];
         this.ehci_irq_at = (state[12] === null || state[12] === undefined) ? Infinity : this.gpio.clock.now() + state[12];
         this.wlan_ready = state[13] ?? true;
         this.wlan_ready_at = (state[14] === null || state[14] === undefined) ? Infinity : this.gpio.clock.now() + state[14];
-        this.wlan_reset_asserted = state[17] ?? false;
+        this.wlan_reset_asserted = state[16] ?? false;
         this.interrupt.set_line(EHCI_IRQ, this.controller.irq_level && (state[12] === null || state[12] === undefined));
     }
 }

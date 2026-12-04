@@ -86,7 +86,7 @@ try
             assert.equal(sensor_read(0) >>> 0, 0xC51D0030);
             assert.deepEqual([20, 0x110, 0x12C, 0x178].map(sensor_read), [248, 1, 1, 1]);
             assert.deepEqual(gravity(), [0, 1000, 0, 0]);
-            assert.throws(() => vm.symbian_set_orientation(180), /expected 0 or 90/);
+            assert.throws(() => vm.symbian_set_orientation(180), /expected 0, 90, or 270/);
             vm.symbian_set_orientation(90);
             vm.symbian_set_orientation(90);
             assert.deepEqual(gravity(), [-1000, 0, 0, 1]);
@@ -125,6 +125,8 @@ try
             assert.deepEqual(gravity(), [0, 1000, 0, 2]);
             await vm.restore_state(state);
             assert.deepEqual(gravity(), [-1000, 0, 0, 1]);
+            vm.symbian_set_orientation(270);
+            assert.deepEqual(gravity(), [1000, 0, 0, 2]);
             console.log("PASS: Syborg handoff, ARM/Thumb, MMU, alignment, SVC, timer IRQ and return, UART, rotated pixels, accelerometer, input, ROFS, NVMemory and reboot (" +
                 (disable_jit ? "interpreter" : compiled + " JIT compilations") + ")");
         }

@@ -51,7 +51,7 @@ try
             const cpu = emulator.v86.cpu;
             assert.equal(cpu.profile, profile.cpu);
             assert.equal(cpu.memory_size[0], profile.ram_size);
-            const result = () => new DataView(cpu.wasm_memory.buffer, cpu.mem8.byteOffset + 0x800, 112);
+            const result = () => new DataView(cpu.wasm_memory.buffer, cpu.mem8.byteOffset + 0x800, 160);
             const word = index => result().getUint32(index * 4, true);
             const deadline = Date.now() + 10000;
             await emulator.run();
@@ -68,6 +68,11 @@ try
                 75, 4, 2, 0x11, 0x22, 2, 5, 0x00500000, 0x2000, 0x01000000, 1, 1,
             ]);
             assert.equal(cpu.page_tier_stats().compiled > 0, !disable_jit);
+            const float = index => result().getFloat32(index * 4, true);
+            assert.deepEqual([28, 29, 30, 31].map(float), [-14, -16, -2, -4]);
+            assert.equal(word(32), 0x30010);
+            assert.deepEqual([33, 34, 35].map(float), [5, 7, 9]);
+            assert.deepEqual([144, 152].map(offset => result().getFloat64(offset, true)), [6, 4]);
             const wrong_profile = cpu.get_state(true);
             wrong_profile[103][2] = SYBORG_PROFILE.cpu;
             assert.throws(() => cpu.validate_state(wrong_profile), /CPU profile arm1136-r2/);

@@ -135,7 +135,7 @@ export const TPM_STATE_SIZE = 512 * 1024;
 /**
  * @typedef {{ kind: "browser", path: string, size: number, sha256: string }} SymbianDisk
  * @typedef {{ device: string, model: string, sw_version: string, manifest: string, manifest_sha256: string,
- *     media: Record<string, SymbianDisk>, webgpu?: boolean, network?: boolean, network_relay?: string,
+ *     media: Record<string, SymbianDisk>, webgpu?: boolean, network?: boolean, network_relay?: string, boot_date?: string,
  *     sd?: SymbianDisk & {name: string} }} Symbian
  */
 
@@ -172,6 +172,9 @@ const DEFAULT_WISP_RELAY = "wisps://wisp.mercurywork.shop/v86/";
 const IOS_DEFAULTS = { model: N90_RESTORE.model, build: N90_RESTORE.build, nand: null,
     boot_args: "", verbose: true, gles_proxy: true, orientation: 0, cellular: false, network_relay: DEFAULT_WISP_RELAY };
 export const SYMBIAN_NETWORK_RELAY = DEFAULT_WISP_RELAY;
+// The stock baseports accept a nonnegative signed 32-bit count of seconds since 2000.
+export const SYMBIAN_BOOT_DATE_MIN = "2000-01-01";
+export const SYMBIAN_BOOT_DATE_MAX = "2068-01-19";
 /** an android section's defaults
  * @type {Android} */
 export const ANDROID_DEFAULTS = { device: "cf_arm64_only_phone", gpu_mode: "swiftshader", vendor_ramdisk: "release", debug_ramdisk: null, selinux: "enforcing",
@@ -483,6 +486,14 @@ export function validate_config(config)
         if(firmware?.webgpu !== undefined && typeof firmware.webgpu !== "boolean")
             problem("symbian.webgpu", "Choose whether to use WebGPU");
         if(belle && firmware.webgpu !== true) problem("symbian.webgpu", "Nokia Belle requires the WebGPU compositor");
+        if(firmware?.boot_date !== undefined && firmware.boot_date !== "")
+        {
+            const date = firmware.boot_date;
+            const ms = typeof date === "string" ? Date.parse(date + "T00:00:00Z") : NaN;
+            if(!Number.isFinite(ms) || date < SYMBIAN_BOOT_DATE_MIN || date > SYMBIAN_BOOT_DATE_MAX ||
+                new Date(ms).toISOString().slice(0, 10) !== date)
+                problem("symbian.boot_date", "Choose a date between " + SYMBIAN_BOOT_DATE_MIN + " and " + SYMBIAN_BOOT_DATE_MAX);
+        }
         if(firmware?.network !== undefined && typeof firmware.network !== "boolean")
             problem("symbian.network", "Choose whether to connect the phone to the Internet");
         const relay = firmware?.network_relay ?? SYMBIAN_NETWORK_RELAY;
@@ -1034,6 +1045,8 @@ export function config_to_options(config, env)
         const second_disk = profile === SYBORG_N8_PROFILE ? mass : sd;
         return {
             machine_type: SYBORG_MACHINE, cpu_type: "arm32", cpu_profile: profile.cpu, cpu_cores: 1,
+            ...(config.symbian.boot_date ?
+                { cpu_clock: { "wall_epoch_ms": Date.parse(config.symbian.boot_date + "T00:00:00Z") } } : {}),
             memory_size: profile.ram_size, cpu_worker: true, cpu_worker_url: "build/cpu-worker.js" + env.query_append,
             "jit_switches": { "a64_step_stats": env.debug ? 1 : 0 },
             wasm_path: "build/" + (env.debug ? "v86-arm64-debug.wasm" : "v86-arm64.wasm") + env.query_append,

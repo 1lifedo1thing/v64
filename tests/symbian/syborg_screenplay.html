@@ -7,6 +7,12 @@
 import createScreenPlay from "/build/syborg-screenplay.mjs";
 
 const result = document.querySelector("#result");
+const console_error = console.error;
+const attribute_errors = [];
+console.error = (...args) => {
+    if(String(args[0]).includes("glGetVertexAttrib*v on client-side array")) attribute_errors.push(args[0]);
+    console_error(...args);
+};
 function equal(actual, expected, label)
 {
     if(JSON.stringify(actual) !== JSON.stringify(expected))
@@ -273,11 +279,33 @@ try
     gl2(49, [0]);
     gl2(152, [0, 2, 0x1406, 0, 16, 0x5700]);
     gl2(150, [1, 0, 0x3F800000, 0, 0x3F800000]); // disabled color array uses a constant green
+    gl2(150, [0, 0x3F000000, 0x40000000, 0, 0x3F800000]);
+    gl2(86, [0, 0x8626, 0x5F10]); // GL_CURRENT_VERTEX_ATTRIB with an enabled client array
+    equal(Array.from(float.subarray(0x5F10 / 4, 0x5F20 / 4)), [0.5, 2, 0, 1], "current vertex attribute as floats");
+    gl2(87, [0, 0x8626, 0x5F10]);
+    equal(Array.from(words.subarray(0x5F10 / 4, 0x5F20 / 4)), [0, 2, 0, 1], "current vertex attribute as integers");
     gl2(17, [0, 0, 0, 0x3F800000]);
+    gl2(1, [0x84C3]); // GL_TEXTURE3
+    gl2(7, [0x0DE1, 41]);
+    gl2(7, [0x8513, 42]);
+    float.set([0.25, 0.5, 0.75], 0x5F20 / 4);
+    gl2(149, [7, 0x5F20]); // glVertexAttrib3fv
     const [shared_programmable] = egl(21, [1, 1, programmable, 0x5210]);
     current(shared_programmable, "make shared GLES 2.0 context current");
+    gl2(1, [0x84C3]);
+    gl2(71, [0x8069, 0x5F04]);
+    equal(words[0x5F04 / 4], 0, "shared context starts with its own empty texture unit");
+    gl2(86, [7, 0x8626, 0x5F10]);
+    equal(Array.from(float.subarray(0x5F10 / 4, 0x5F20 / 4)), [0, 0, 0, 1], "shared context has default vertex attributes");
+    gl2(7, [0x0DE1, 43]);
     gl2(142, [program]);
     current(programmable, "return to the program's original context");
+    gl2(71, [0x8069, 0x5F04]);
+    equal(words[0x5F04 / 4], 41, "context switch restores 2D texture and active unit");
+    gl2(71, [0x8514, 0x5F04]);
+    equal(words[0x5F04 / 4], 42, "context switch restores cube-map binding");
+    gl2(86, [7, 0x8626, 0x5F10]);
+    equal(Array.from(float.subarray(0x5F10 / 4, 0x5F20 / 4)), [0.25, 0.5, 0.75, 1], "context switch restores vector vertex attributes");
     gl2(34, [program]); // retain the GL program while either logical context uses it
     gl2(73, [program, 0x8B80, 0x5F04]);
     equal(words[0x5F04 / 4], 1, "GLES 2.0 reports a deferred program deletion");
@@ -484,6 +512,21 @@ try
     poke(10, 41);
     compose([base]);
     equal(frames, 6, "a reopened device composes a new frame");
+    // Two pixels share chroma. Each padded row ends in half a visible pair.
+    bytes.set([128, 16, 128, 235, 90, 81, 240, 0, 0, 0, 0, 0,
+               240, 41, 110, 41, 128, 235, 128, 0], 0x1200);
+    const video = [51, 0, 0, 0, 0, 0, 3, 2, 0, 0, 3, 2, 255, 7, 0x1200, 12, 3, 2, 1];
+    compose([video]);
+    equal(frame.pixels, [0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255,
+        0, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255, 255], "UYVY movie color, stride and odd width");
+    // Belle renders into an uploaded image, then gives its pixels to a fresh texture.
+    const color = 0xff445566;
+    kick([3, 12, 60, 1, 2, 2, 0, 2, color, color, color, color]);
+    kick([1, 6, 61, 2, 2, 14]); // Stencil, multisampling, adopt image 60.
+    equal(kick([16, 6, 60, 0, 0, 2], 4), Array(4).fill(color), "adopted multisampled image");
+    kick([12, 5, 61, 62, 1]);
+    kick([2, 3, 61]);
+    equal(kick([16, 6, 62, 0, 0, 2], 4), Array(4).fill(color), "returned image survives surface destruction");
     backend.destroy();
     globalThis.OffscreenCanvas = class extends Canvas { getContext() { return null; } };
     try
@@ -496,10 +539,15 @@ try
     {
         if(!/requires WebGL2/.test(error.message)) throw error;
     }
+    equal(attribute_errors, [], "context switches and guest attribute queries do not hit the Emscripten client array getter");
     result.textContent = "PASS EGL/OpenVG, GLES lighting/fog/palette, context isolation, GCE, authority and WebGL2 loss";
 }
 catch(error)
 {
     result.textContent = "FAIL " + error.stack;
+}
+finally
+{
+    console.error = console_error;
 }
 </script>

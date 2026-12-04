@@ -5,6 +5,7 @@ import { DisplayHub } from "../display.js";
 import { sha256_hex } from "../image/sha256.js";
 import { syborg_accelerometer, syborg_orientation } from "./syborg_accelerometer.js";
 import { syborg_audio } from "./syborg_audio.js";
+import { configure_belle_helix, enable_belle_video_surface } from "./syborg_belle_video.js";
 import { enable_syborg_belle_audio_clock } from "./syborg_belle_audio_clock.js";
 import { syborg_irq_controller, syborg_rtc, syborg_timer, syborg_uart } from "./syborg_devices.js";
 import { syborg_framebuffer } from "./syborg_framebuffer.js";
@@ -13,6 +14,7 @@ import { validate_syborg_artifacts } from "./syborg_import.js";
 import { syborg_keyboard, syborg_pointer } from "./syborg_input.js";
 import { enable_syborg_isc_data } from "./syborg_isc_data.js";
 import { syborg_install_channel } from "./syborg_install_channel.js";
+import { BELLE_TRANSFER_WINDOW } from "./syborg_file_transfer.js";
 import { syborg_install_rom } from "./syborg_install_rom.js";
 import { syborg_modem } from "./syborg_modem.js";
 import { blank_syborg_card, syborg_nvmemory } from "./syborg_nvmemory.js";
@@ -88,8 +90,13 @@ export async function syborg_boot_files(settings)
         throw new Error("The Belle installer bridge requires the pinned RM-596 EStart image and ROM directory");
     const boot_rom = install_rom || rom.slice();
     if(network && s60v5) enable_syborg_isc_data(boot_rom, validation.xip);
-    if(belle) enable_syborg_belle_audio_clock(boot_rom, validation.xip);
-    return { profile, rom: boot_rom, rofs, devicetree: platform_dtb, boot_dtb, disks, identity, network, install_bridge: !!install_rom };
+    if(belle)
+    {
+        enable_syborg_belle_audio_clock(boot_rom, validation.xip);
+        enable_belle_video_surface(boot_rom);
+    }
+    return { profile, rom: boot_rom, rofs, belle_rofs1: belle ? validation.layers[0] : null,
+        devicetree: platform_dtb, boot_dtb, disks, identity, network, install_bridge: !!install_rom };
 }
 
 export function load_syborg_rom(cpu, boot)
@@ -156,7 +163,13 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
     const wasm = cpu.wm.exports;
     if(!wasm["a64_bus_map_rom"](flash, 0, length, 0, backing))
         throw new Error("Syborg could not map its read-only ROFS window");
-    new Uint8Array(cpu.wasm_memory.buffer, cpu.mem8.byteOffset + backing, length).set(boot.rofs);
+    const mapped_rofs = new Uint8Array(cpu.wasm_memory.buffer, cpu.mem8.byteOffset + backing, length);
+    mapped_rofs.set(boot.rofs);
+    if(boot.belle_rofs1)
+    {
+        const { offset, size } = boot.belle_rofs1;
+        configure_belle_helix(mapped_rofs.subarray(offset, offset + size));
+    }
     wasm["a64_bus_written"](backing, boot.rofs.length);
     boot.rofs = null;
 
@@ -172,7 +185,8 @@ export function create_syborg_board(cpu, boot, bus, screen, graphics = null, pri
     const timer = syborg_timer(cpu, irq.source(1));
     const audio = syborg_audio(cpu, bus);
     const modem = syborg_modem(cpu, irq, boot.network, bus, audio, belle);
-    const install = syborg_install_channel(bus, bytes => ports[1].queue_packet(bytes), boot.install_bridge, belle);
+    const install = syborg_install_channel(bus, bytes => ports[1].queue_packet(bytes), boot.install_bridge, belle,
+        bytes => cpu.write_blob_physical(bytes, boot.profile.rom_address + boot.rom.length - BELLE_TRANSFER_WINDOW));
     const ports = [0, 1, 2, 3].map(port => syborg_uart(cpu, bus, port, irq.source(5 + port),
         port === 1 && boot.install_bridge ? install.receive : null));
     const [nvmemory, nvmemory2] = boot.disks;

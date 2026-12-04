@@ -16,6 +16,12 @@ export default async function createScreenPlay({ read, write, frame, lost })
     const { default: createScreenPlayModule } = await import(asset_url("./syborg-screenplay-runtime.mjs"));
     const module = await createScreenPlayModule({
         locateFile: asset_url,
+        printErr(message)
+        {
+            if(/^(syborg-gl: host GLES |syvg: (KHR: fill (kind |with no edges)|reset: ))/.test(message))
+                console.debug(message);
+            else console.error(message);
+        },
         canvas,
         screenplayRead: read,
         screenplayWrite: write,

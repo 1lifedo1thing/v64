@@ -1789,11 +1789,11 @@ export class V86 {
     /** Set the touch contact in the 360×640 Syborg screen plane. */
     symbian_set_touch(x: number, y: number, pressed: boolean): void;
     /** Set the Syborg phone's gravity direction in clockwise degrees from portrait. */
-    symbian_set_orientation(angle: 0 | 90): void;
+    symbian_set_orientation(angle: 0 | 90 | 270): void;
     /** Open a package by filename in E:\INSTALL. Resolves with its Symbian launch status. */
     symbian_install_package(name: string): Promise<number>;
     /** Deliver a file to the mounted Nokia N8 mass memory and return its guest path. */
-    symbian_send_file(file: File, signal?: AbortSignal): Promise<string>;
+    symbian_send_file(file: File, signal?: AbortSignal, progress?: (written: number) => void): Promise<string>;
 
     /** Install an unencrypted ARMv7 IPA using the native iOS 6 helper. */
     ios_install_status(): Promise<IOSInstallStatus>;

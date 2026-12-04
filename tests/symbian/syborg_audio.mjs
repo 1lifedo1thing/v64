@@ -83,8 +83,10 @@ test("Belle DSP clock latches both timestamps and accepts pre-clock audio state"
     advance(174.5);
     mmio.write(0x28, 4, 0x345);
     assert.deepEqual([0x24, 0x28, 0x2C].map(offset => mmio.read(offset, 4)), [174, 0x345, 1]);
+    assert.equal(mmio.read(0x30, 4), 1);
     const saved = audio.get_state();
     advance(40);
+    assert.equal(mmio.read(0x30, 4), 0);
     audio.set_state(legacy);
     assert.deepEqual([0x24, 0x28, 0x2C].map(offset => mmio.read(offset, 4)), [0, 0, 0]);
     audio.set_state(saved);

@@ -11,6 +11,10 @@ v86 runs the Nokia 5800 XpressMusic (RM-356) S60v5 firmware version 31.0.101 on 
 
 Each VM has its own writable phone memory (`C:`). The browser stores it for this site. Clearing the site's data removes its VMs and browser disks. You can export the disks from **Browser disks**.
 
+To start the phone on a particular date, power it off and open **Edit settings… → Symbian firmware → Date at power on (UTC)**. Choose a date, save and click **Power on**. For an older signed app, choose a date when its certificate was valid. Leave the field blank to use today’s date.
+
+On a new 5800, the phone’s setup wizard offers January 1, 2009. You can change it there. The next cold boot uses the date from the VM settings again.
+
 Use **Rotate** in the toolbar to turn the phone clockwise and switch to landscape. Click it again to return to portrait. S60 apps that use both layouts, such as the Applications menu, rearrange their controls, and you can click them in either view. The standby screen and other portrait-only screens keep their original layout.
 
 ## Connect to the Internet

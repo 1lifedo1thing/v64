@@ -8,7 +8,7 @@
 
 import { h, replace, confirm } from "./dom.js";
 import { choices, change, fitted } from "../vm_model.js";
-import { ANDROID_DEFAULTS, SYMBIAN_NETWORK_RELAY, check_config } from "../vm_config.js";
+import { ANDROID_DEFAULTS, SYMBIAN_BOOT_DATE_MIN, SYMBIAN_BOOT_DATE_MAX, SYMBIAN_NETWORK_RELAY, check_config } from "../vm_config.js";
 import { describe_image, hardware_rows } from "./describe.js";
 import { general_panel, memory_panel, processor_panel, machine_panel, advanced_panel, CPU_LABELS, MACHINE_LABELS } from "./panels/system.js";
 import { disk_panel, usb_disk_panel, cdrom_panel, floppy_panel, direct_boot_panel } from "./panels/storage.js";
@@ -124,6 +124,9 @@ function symbian_panel(ctx)
         value: firmware.network_relay ?? SYMBIAN_NETWORK_RELAY, disabled: suspended || !firmware.network,
         spellcheck: "false", autocapitalize: "off" }));
     relay.onchange = () => ctx.set("symbian.network_relay", relay.value.trim());
+    const boot_date = /** @type {HTMLInputElement} */ (h("input", { type: "date", name: "symbian-boot-date",
+        min: SYMBIAN_BOOT_DATE_MIN, max: SYMBIAN_BOOT_DATE_MAX, value: firmware.boot_date ?? "", disabled: suspended }));
+    boot_date.onchange = () => ctx.set("symbian.boot_date", boot_date.value);
     return [
         h("table.hardware", null, h("tbody", null, rows.map(([label, value]) =>
             h("tr", null, h("th", null, label), h("td", null, value))))),
@@ -134,6 +137,8 @@ function symbian_panel(ctx)
             "On the phone, go to Settings → Connectivity → Settings → Network destinations → Access point. " +
             "Skip automatic setup, choose Mobile data, and add the internet access point to the Internet destination." :
             "Set up a packet data access point in the phone's Internet destination the first time you connect."),
+        h("label.field", null, h("span", null, "Date at power on (UTC)"), boot_date),
+        h("p.note", null, "Leave blank to use today's date. For older signed apps, choose a date when the signing certificate was valid."),
         firmware.sd && !suspended && (ctx.eject_card ?
             h("p.note", null, "The transfer card will be ejected when you save. Its image stays in Browser disks.") :
             h("button", { type: "button", onclick: ctx.stage_card_ejection }, "Eject transfer card")),

@@ -150,6 +150,15 @@ pub enum Kind {
         sub: bool,
         cond: u8,
     },
+    /// SMLAW and SMULW. The signed product is shifted by 16 before accumulation.
+    MultiplyWord {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+        top: bool,
+        cond: u8,
+    },
     /// UMULL, UMLAL, SMULL, SMLAL and UMAAL. Read all operands before
     /// either destination is written (sources may overlap destinations).
     MultiplyLong {
@@ -338,7 +347,9 @@ impl Kind {
                     }
             },
             Self::Multiple { rn, list, .. } => reg(rn) | list & 0x7FFF,
-            Self::Multiply { rd, rn, rm, ra, .. } => reg(rd) | reg(rn) | reg(rm) | reg(ra),
+            Self::Multiply { rd, rn, rm, ra, .. } | Self::MultiplyWord { rd, rn, rm, ra, .. } => {
+                reg(rd) | reg(rn) | reg(rm) | reg(ra)
+            },
             Self::MultiplyLong { lo, hi, rn, rm, .. } => reg(lo) | reg(hi) | reg(rn) | reg(rm),
             Self::Extend { rd, rn, rm, .. } => reg(rd) | reg(rn) | reg(rm),
             Self::ByteSubSaturate { rd, rn, rm, .. } => reg(rd) | reg(rn) | reg(rm),
@@ -406,6 +417,7 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::Mem { cond, .. } => format!("mem/{}", cond),
         Kind::Multiple { .. } => "multiple".into(),
         Kind::Multiply { cond, .. } => format!("mul/{}", cond),
+        Kind::MultiplyWord { cond, .. } => format!("mulw/{}", cond),
         Kind::MultiplyLong { cond, .. } => format!("mull/{}", cond),
         Kind::Extend { cond, .. } => format!("extend/{}", cond),
         Kind::Dual { .. } => "dual".into(),
@@ -1565,6 +1577,19 @@ fn a32_native(word: u32) -> Option<Kind> {
     }
     let rn = (word >> 16 & 15) as u8;
     let rm = (word & 15) as u8;
+    if word & 0x0FF0_0090 == 0x0120_0080 {
+        let half = (word >> 8 & 15) as u8;
+        let accumulate = word & 1 << 5 == 0;
+        return (rn != 15 && rm != 15 && half != 15 && if accumulate { rd != 15 } else { rd == 0 })
+            .then_some(Kind::MultiplyWord {
+                rd: rn,
+                rn: rm,
+                rm: half,
+                ra: if accumulate { rd } else { NONE },
+                top: word & 1 << 6 != 0,
+                cond,
+            });
+    }
     if cfg!(target_feature = "simd128") && word & 0x0FF0_0FF0 == 0x0660_0FF0 {
         return (rd != 15 && rn != 15 && rm != 15).then_some(Kind::ByteSubSaturate {
             rd,
@@ -2756,7 +2781,9 @@ pub(super) fn discover(
                     Kind::Wide { .. } => 64,
                     Kind::Mem { .. } => 128,
                     Kind::Multiple { .. } => 256,
-                    Kind::Multiply { .. } | Kind::MultiplyLong { .. } => 512,
+                    Kind::Multiply { .. }
+                    | Kind::MultiplyLong { .. }
+                    | Kind::MultiplyWord { .. } => 512,
                     Kind::FpMemory { .. }
                     | Kind::Vld1 { .. }
                     | Kind::FpArith { .. }
@@ -3808,7 +3835,7 @@ impl Emitter<'_> {
         // RN, IXC already set, and zero/normal inputs. FZ/DN cannot affect
         // these inputs or a non-tiny normal/exact-zero result.
         self.load32(state::fpcr as u32);
-        self.c32(0x00C0_0000);
+        self.c32(0x00C0_0000 | crate::aarch64::a32_fp::VECTOR_LENGTH as i32);
         self.b.and_i32();
         self.b.eqz_i32();
         self.load32(state::fpsr as u32);
@@ -3921,7 +3948,10 @@ impl Emitter<'_> {
                 self.c32(0xF800_009Fu32 as i32);
                 self.b.and_i32();
                 self.load32(state::fpcr as u32);
-                self.c32(crate::aarch64::fp::FPCR_WRITABLE as i32);
+                self.c32(
+                    (crate::aarch64::fp::FPCR_WRITABLE | crate::aarch64::a32_fp::VECTOR_CONTROL)
+                        as i32,
+                );
                 self.b.and_i32();
                 self.b.or_i32();
                 self.si(A0);
@@ -4516,6 +4546,48 @@ impl Emitter<'_> {
         self.set_r32(rd, A2);
     }
 
+    fn multiply_word(&mut self, rd: u8, rn: u8, rm: u8, ra: u8, top: bool) {
+        self.r32(rn);
+        self.b.extend_signed_i32_to_i64();
+        self.r32(rm);
+        if !top {
+            self.c32(16);
+            self.b.shl_i32();
+        }
+        self.c32(16);
+        self.b.shr_s_i32();
+        self.b.extend_signed_i32_to_i64();
+        self.b.mul_i64();
+        self.c64(16);
+        self.b.shr_s_i64();
+        if ra != NONE {
+            self.r32(ra);
+            self.b.extend_signed_i32_to_i64();
+            self.b.add_i64();
+            self.s(super::T0);
+            self.g(super::T0);
+            self.b.wrap_i64_to_i32();
+            self.si(A2);
+            self.gi(A2);
+            self.b.extend_signed_i32_to_i64();
+            self.g(super::T0);
+            self.b.ne_i64();
+            self.b.if_void();
+            // Accumulation overflow sets the sticky Q bit without changing NZCV.
+            self.c32(state::pstate as i32);
+            self.load32(state::pstate as u32);
+            self.c32(crate::aarch64::cpu::PSTATE_Q as i32);
+            self.b.or_i32();
+            self.b.store_aligned_i32(0);
+            self.b.block_end();
+        }
+        else {
+            self.b.wrap_i64_to_i32();
+            self.si(A2);
+        }
+        self.set_r32(rd, A2);
+    }
+
     fn multiply_long(&mut self, op: u8, s: bool, lo: u8, hi: u8, rn: u8, rm: u8) {
         for r in [rn, rm] {
             self.r32(r);
@@ -4707,6 +4779,14 @@ impl Emitter<'_> {
                 sub,
                 cond,
             } => self.when(cond, |e| e.multiply(rd, rn, rm, ra, sub)),
+            Kind::MultiplyWord {
+                rd,
+                rn,
+                rm,
+                ra,
+                top,
+                cond,
+            } => self.when(cond, |e| e.multiply_word(rd, rn, rm, ra, top)),
             Kind::MultiplyLong {
                 op,
                 s,
@@ -4802,7 +4882,21 @@ impl Emitter<'_> {
                 n,
                 m,
                 cond,
-            } => self.when(cond, |e| e.fp_move(kind, double, d, n, m, offset)),
+            } => self.when(cond, |e| {
+                if kind <= 2 && d >= (if double { 4 } else { 8 }) && crate::aarch64::cpu::armv6() {
+                    e.load32(state::fpcr as u32);
+                    e.c32(crate::aarch64::a32_fp::VECTOR_LENGTH as i32);
+                    e.b.and_i32();
+                    e.b.if_void();
+                    e.a32_fp_helper(i.word, i.length, offset);
+                    e.b.else_();
+                    e.fp_move(kind, double, d, n, m, offset);
+                    e.b.block_end();
+                }
+                else {
+                    e.fp_move(kind, double, d, n, m, offset);
+                }
+            }),
             Kind::It | Kind::Nop => {},
             Kind::Barrier { dsb } => {
                 if crate::parallel::active() {
