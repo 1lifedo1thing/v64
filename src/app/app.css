@@ -208,7 +208,7 @@ details.checklist { margin: 10px 0; }
     width: 100cqh !important;
     height: 100cqw !important;
     transform-origin: center;
-    transform: translate(-50%, -50%) rotate(90deg) !important;
+    transform: translate(-50%, -50%) rotate(var(--syborg-rotation, 90deg)) !important;
 }
 #screen_container.syborg-touch-screen:focus-visible { outline: 2px solid var(--accent); }
 .console-drawer {

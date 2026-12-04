@@ -37,10 +37,14 @@ export function syborg_controls(screen, send_key, send_touch, ready, device = SY
     const controls = new AbortController();
     const listeners = { signal: controls.signal };
     const portrait = SYBORG_PROFILE.screen, landscape = { width: height, height: width };
-    let clockwise = false;
-    const display_size = () => clockwise ? landscape : portrait;
-    const release_touch = bind_phone_touch(screen, display_size, (x, y) => clockwise ? [y, height - 1 - x] : [x, y],
-        send_touch, ready, controls.signal);
+    /** @type {0 | 90 | 270} */
+    let orientation = 0;
+    const display_size = () => orientation === 0 ? portrait : landscape;
+    const release_touch = bind_phone_touch(screen, display_size, (x, y) => {
+        if(orientation === 90) return [y, height - 1 - x];
+        if(orientation === 270) return [width - 1 - y, x];
+        return [x, y];
+    }, send_touch, ready, controls.signal);
     const releases = [release_touch];
 
     /** @param {{id: string, label: string, scan: number, min_press_ms?: number}} key */
@@ -138,12 +142,13 @@ export function syborg_controls(screen, send_key, send_touch, ready, device = SY
         dispose() { release(); controls.abort(); },
         top: top.map(control),
         select: control({ id: "select", label: "Open selected file", scan: 0x03 }),
-        /** @param {0 | 90} angle */
+        /** @param {0 | 90 | 270} angle */
         set_orientation(angle)
         {
             release_touch();
-            clockwise = angle === 90;
-            screen.toggleAttribute("data-landscape", clockwise);
+            orientation = angle;
+            screen.toggleAttribute("data-landscape", angle !== 0);
+            screen.style.setProperty("--syborg-rotation", angle + "deg");
             set_scale(scale);
         },
         set_scale,

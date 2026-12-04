@@ -2970,7 +2970,7 @@ V86.prototype["symbian_set_touch"] = V86.prototype.symbian_set_touch;
 V86.prototype.symbian_set_orientation = function(angle)
 {
     if(this.machine_type !== SYBORG_MACHINE || !syborg_orientation(angle))
-        throw new Error("symbian_set_orientation: expected 0 or 90 degrees for a Syborg machine");
+        throw new Error("symbian_set_orientation: expected 0, 90, or 270 degrees for a Syborg machine");
     this.bus.send("symbian-orientation", angle);
 };
 // eslint-disable-next-line no-self-assign -- Keep the public name through Closure compilation.

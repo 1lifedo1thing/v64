@@ -29,8 +29,8 @@ const output = process.argv[2] || join(root, "build/pages");
 const syborg_release = new Map([
     [SYBORG_COMPONENTS_FILE, "f9e50b411fe546e48107cdea387cca4bb7e6d8f9060d408bc1fcd14e8b478ebf"],
     [SYBORG_N8_COMPONENTS_FILE, BELLE_COMPONENTS_SHA256],
-    ["syborg-screenplay-runtime.mjs", "d5c657d335668b895751d07bd5647653d1cc94ab8461e417a342374b5cc0d0f7"],
-    ["syborg-screenplay-runtime.wasm", "4b314f5016f44e95442cb80380c252bd13e6237d79ef7a3884291b9a35e9ff7c"],
+    ["syborg-screenplay-runtime.mjs", "fb37c048ff76d4ed7d558083a6a0ade640f80cb533fa966ef7a54c52b1af013f"],
+    ["syborg-screenplay-runtime.wasm", "af74f875154222887cffb4147364749305a2e52003b70c3954aa1ab6734e532a"],
 ]);
 
 const graphics = JSON.parse(await read_file(join(root, "build/glbridge/manifest.json"), "utf8"));

@@ -7,6 +7,12 @@
 import createScreenPlay from "/build/syborg-screenplay.mjs";
 
 const result = document.querySelector("#result");
+const console_error = console.error;
+const attribute_errors = [];
+console.error = (...args) => {
+    if(String(args[0]).includes("glGetVertexAttrib*v on client-side array")) attribute_errors.push(args[0]);
+    console_error(...args);
+};
 function equal(actual, expected, label)
 {
     if(JSON.stringify(actual) !== JSON.stringify(expected))
@@ -273,6 +279,11 @@ try
     gl2(49, [0]);
     gl2(152, [0, 2, 0x1406, 0, 16, 0x5700]);
     gl2(150, [1, 0, 0x3F800000, 0, 0x3F800000]); // disabled color array uses a constant green
+    gl2(150, [0, 0x3F000000, 0x40000000, 0, 0x3F800000]);
+    gl2(86, [0, 0x8626, 0x5F10]); // GL_CURRENT_VERTEX_ATTRIB with an enabled client array
+    equal(Array.from(float.subarray(0x5F10 / 4, 0x5F20 / 4)), [0.5, 2, 0, 1], "current vertex attribute as floats");
+    gl2(87, [0, 0x8626, 0x5F10]);
+    equal(Array.from(words.subarray(0x5F10 / 4, 0x5F20 / 4)), [0, 2, 0, 1], "current vertex attribute as integers");
     gl2(17, [0, 0, 0, 0x3F800000]);
     const [shared_programmable] = egl(21, [1, 1, programmable, 0x5210]);
     current(shared_programmable, "make shared GLES 2.0 context current");
@@ -511,10 +522,15 @@ try
     {
         if(!/requires WebGL2/.test(error.message)) throw error;
     }
+    equal(attribute_errors, [], "context switches and guest attribute queries do not hit the Emscripten client array getter");
     result.textContent = "PASS EGL/OpenVG, GLES lighting/fog/palette, context isolation, GCE, authority and WebGL2 loss";
 }
 catch(error)
 {
     result.textContent = "FAIL " + error.stack;
+}
+finally
+{
+    console.error = console_error;
 }
 </script>

@@ -1159,12 +1159,14 @@ function console_ui(layout, emulator, ctx)
         if(phone_screen) phone_screen.set_scale(n);
         else emulator.screen_set_scale(n, n);
     };
-    /** @type {0 | 90} */
+    // Belle uses DisplayRightUp (the phone's top edge points left).
+    const landscape_angle = phone_device === SYBORG_N8_DEVICE ? 270 : 90;
+    /** @type {0 | 90 | 270} */
     let symbian_angle = 0;
     const rotate_phone = phone_screen && /** @type {HTMLButtonElement} */ (h("button#symbian_rotate", {
         type: "button", "aria-pressed": "false", disabled: !phone_ready(), onclick: () => {
             if(!phone_ready() || symbian_operation) return;
-            const angle = symbian_angle === 90 ? 0 : 90;
+            const angle = symbian_angle === 0 ? landscape_angle : 0;
             orient_phone(angle);
             emulator.symbian_set_orientation(angle);
             // Rotate is an explicit layout request. S60's automatic rotation
@@ -1177,11 +1179,11 @@ function console_ui(layout, emulator, ctx)
             }
         },
     }, "Rotate"));
-    /** @param {0 | 90} angle */
+    /** @param {0 | 90 | 270} angle */
     function orient_phone(angle)
     {
         symbian_angle = angle;
-        rotate_phone.setAttribute("aria-pressed", String(angle === 90));
+        rotate_phone.setAttribute("aria-pressed", String(angle !== 0));
         phone_screen.set_orientation(angle);
         if(zoom_to_fit) fit();
     }

@@ -97,6 +97,15 @@ replace(gl, b'if (!gl_init(s) || gl_ex->len < 8 || gl_ex->len > 64 * 1024 * 1024
     b'if (!gl_init(s) || gl_ex->len < 8 || gl_ex->len > 64 * 1024 * 1024 ||\n'
     b'        (uint64_t)gl_ex->out + gl_ex->outlen > 0x100000000ull) {')
 gles = work / 'hw/syborg_gles.h'
+replace(gles, b'            } else if (fl) {\n                glGetVertexAttribfv', b'''            } else if (a[1] == GL_CURRENT_VERTEX_ATTRIB) {
+                if (!r) {
+                    if (!c->err) c->err = GL_INVALID_VALUE;
+                    break;
+                }
+                screenplay_current_attribs(a[0], 1, v, !fl);
+                cnt = 4;
+            } else if (fl) {
+                glGetVertexAttribfv''')
 replace(gles, b'size_t mark = gl_tmp_mark', b'uint64_t mark = gl_tmp_mark')
 replace(gles, b'uint32_t e = c->err ? c->err : glGetError();',
     b'uint32_t e = c->err ? c->err : screenplay_context_error();')

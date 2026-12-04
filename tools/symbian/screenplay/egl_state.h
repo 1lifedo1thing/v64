@@ -65,8 +65,7 @@ static void context_read(ScreenplayContext *s)
     FLOAT(GL_DEPTH_CLEAR_VALUE, clear_depth); FLOAT(GL_POLYGON_OFFSET_FACTOR, offset_factor);
     FLOAT(GL_POLYGON_OFFSET_UNITS, offset_units); FLOAT(GL_SAMPLE_COVERAGE_VALUE, sample_value);
     FLOAT(GL_LINE_WIDTH, line_width);
-    for (unsigned i = 0; i < CONTEXT_VERTEX_ATTRIBUTES; ++i)
-        glGetVertexAttribfv(i, GL_CURRENT_VERTEX_ATTRIB, s->constant_attrib[i]);
+    screenplay_current_attribs(0, CONTEXT_VERTEX_ATTRIBUTES, s->constant_attrib, 0);
 #undef FLOAT
 #undef INT
 }

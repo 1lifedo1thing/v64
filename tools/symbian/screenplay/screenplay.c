@@ -4,6 +4,19 @@
 #include <emscripten/html5_webgl.h>
 static unsigned screenplay_context_error(void);
 static unsigned screenplay_draw_buffer(unsigned slot);
+
+// Current generic attribute values are independent of the enabled arrays.
+// Emscripten's FULL_ES3 getter warns for any enabled array, including a VBO.
+EM_JS(void, screenplay_current_attribs, (unsigned first, unsigned count, void *out, int integer), {
+    const heap = integer ? HEAP32 : HEAPF32;
+    let offset = out >>> 2;
+    for(let i = 0; i < count; ++i, offset += 4)
+    {
+        const current = GLctx.getVertexAttrib(first + i, GLctx.CURRENT_VERTEX_ATTRIB);
+        if(current) heap.set(current, offset);
+    }
+});
+
 #include "syborg_gl.c"
 #include "egl_state.h"
 
