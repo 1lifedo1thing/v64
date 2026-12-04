@@ -1,4 +1,5 @@
 // Verify build artifacts and write them to OPFS without blocking the page.
+import { equals } from "../android/bytes.js";
 import { SHA256, sha256_hex } from "../image/sha256.js";
 import { download_symbian_asset, open_symbian_archive, SymbianDownloadError } from "./symbian_archive.js";
 import { compose_syborg_artifacts, syborg_components_limit, syborg_components_name } from "../symbian/syborg_compose.js";
@@ -7,6 +8,7 @@ import {
     parse_syborg_manifest, validate_syborg_artifacts, SYBORG_MANIFEST_MAX_BYTES, SYBORG_MANIFEST_NAME,
 } from "../symbian/syborg_import.js";
 import { find_syborg_profile, SYBORG_N8_PROFILE, SYBORG_PROFILE } from "../symbian/syborg_profile.js";
+import { n8_mass_memory_extents } from "../symbian/n8_mass_memory.js";
 
 const CHUNK = 1024 * 1024;
 
@@ -95,8 +97,12 @@ async function read_syborg_package(file, expected)
         images[role] = { name: record.name, size: record.bytes, sha256: record.sha256, bytes };
     }
     if(info.profile === SYBORG_N8_PROFILE.id)
+    {
+        const formatted = info.c_seed === "factory";
         images.mass = { name: "Mass memory (E:)", size: SYBORG_N8_PROFILE.default_card_size,
-            sha256: SYBORG_N8_PROFILE.blank_mass_sha256 };
+            sha256: formatted ? SYBORG_N8_PROFILE.formatted_mass_sha256 : SYBORG_N8_PROFILE.blank_mass_sha256,
+            extents: formatted ? n8_mass_memory_extents() : [] };
+    }
     const media = Object.fromEntries(Object.entries(images).map(([role, { size, sha256 }]) => [role, { size, sha256 }]));
     return { images, result: { media, manifest: file.name, profile: info.profile, firmware_version: info.firmware_version, seed: info.c_seed } };
 }
@@ -126,10 +132,21 @@ async function write_images(images, ids)
                 if(store.write(bytes, { at }) !== bytes.length) throw new Error("Short write to " + image.name);
             }
             store.truncate(image.size);
+            for(const { at, bytes } of image.extents || [])
+                if(store.write(bytes, { at }) !== bytes.length) throw new Error("Short write to " + image.name);
             store.flush();
             if(store.getSize() !== image.size) throw new Error("Unexpected stored size for " + image.name);
-            // The browser zero-fills a new extent. No firmware bytes are imported for E:.
-            if(role === "mass") continue;
+            // The rest of the new 8 GiB E: is a sparse, zero-filled extent.
+            if(image.extents)
+            {
+                for(const { at, bytes } of image.extents)
+                {
+                    const stored = chunk.subarray(0, bytes.length);
+                    if(store.read(stored, { at }) !== bytes.length || !equals(stored, bytes))
+                        throw new Error("Stored FAT32 metadata mismatch for " + image.name);
+                }
+                continue;
+            }
             progress("Verifying the stored " + image.name + "…");
             const hash = new SHA256();
             for(let at = 0; at < image.size; at += CHUNK)

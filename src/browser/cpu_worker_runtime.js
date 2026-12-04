@@ -20,8 +20,18 @@ export function start_cpu_worker()
         if(!audio_port) return Promise.resolve();
         return new Promise(resolve => { ++audio_sequence; audio_reset_done = resolve; audio_send("reset", null); });
     };
-    const send = (type, value = {}, transfer = []) =>
+    // Belle prints several hundred KiB during setup. Deliver consecutive UART
+    // bytes in one worker message while retaining their order among other events.
+    let serial_bytes = [];
+    const flush_serial = () => {
+        if(!serial_bytes.length) return;
+        globalThis.postMessage({ "type": "serial0", "epoch": epoch, "bytes": Uint8Array.from(serial_bytes) });
+        serial_bytes = [];
+    };
+    const send = (type, value = {}, transfer = []) => {
+        flush_serial();
         globalThis.postMessage({ "type": type, "epoch": epoch, ...value }, transfer);
+    };
     const fatal = error => {
         if(emulator) emulator.stop();
         send("fatal", { "error": String(error?.stack || error) });
@@ -101,6 +111,7 @@ export function start_cpu_worker()
         finally { delete cpu.snapshot_host_preflight; clear_host_states(); port.close(); }
     };
     const change_epoch = async () => {
+        flush_serial();
         ++epoch;
         screen_commands = [];
         send("epoch");
@@ -160,6 +171,7 @@ export function start_cpu_worker()
             });
             // the display adapter's 3D renderer, on the page
             if(options["graphics_adapter_renderer"]) options["graphics_adapter_renderer_channel"] = device_channel("graphics_adapter_renderer");
+            let belle = false;
             options["worker_bus_setup"] = instance => {
                 emulator = instance;
                 const original = instance.emulator_bus.send.bind(instance.emulator_bus);
@@ -188,6 +200,13 @@ export function start_cpu_worker()
                     if(name === "screen-put-char") return;
                     // The screen's changes before an event reach the page before it
                     if(screen_commands.length) flush_screen();
+                    if(belle && name === "serial0-output-byte")
+                    {
+                        if(!serial_bytes.length) globalThis.queueMicrotask(flush_serial);
+                        serial_bytes.push(value);
+                        if(serial_bytes.length === 4096) flush_serial();
+                        return;
+                    }
                     if(name === "download-error") value = { "file_name": value.file_name };
                     // Structured clone snapshots buffers before synchronous guest
                     // execution resumes. PCM buffers are independently owned.
@@ -219,7 +238,8 @@ export function start_cpu_worker()
             stats();
             timer = setInterval(stats, 250);
             const boot = emulator.v86.cpu.boot_files;
-            return { "belle": boot?.profile === SYBORG_N8_PROFILE, "screenplay": !!boot?.screenplay };
+            belle = boot?.profile === SYBORG_N8_PROFILE;
+            return { "belle": belle, "screenplay": !!boot?.screenplay };
         },
         "audio-attach": async port => {
             audio_port = port;

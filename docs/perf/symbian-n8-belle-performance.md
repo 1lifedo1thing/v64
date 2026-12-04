@@ -1,14 +1,59 @@
 # Nokia N8 Belle Refresh performance
 
+## First Power on from the VM library
+
+On a fresh factory N8, the wallpaper, phone controls and Social widget can
+appear while the clock and shortcuts still show loading rings. The test starts
+its timer when it clicks **Power on**. It records the desktop as ready once
+the first home screen shows the flip clock, the Social widget and all four
+shortcut icons (Contacts, Web, Store and Maps). It then taps **Web** and
+checks that Belle launches its browser.
+
+| Build | Language restart prompt | Home controls visible | All widgets and shortcuts visible | Web launched |
+| --- | ---: | ---: | ---: | ---: |
+| Released build | 97.8 s | 209.8 s | 315.3 s | 323.7 s |
+| Updated build, first run | 80.8 s | 191.6 s | 297.9 s | 306.4 s |
+| Updated build, second run | 78.8 s | 194.8 s | 271.0 s | 271.9 s |
+
+Each measurement used a fresh Chrome profile on the same Apple M1 Pro with
+Chrome 158.0.8127.108 in the foreground. The test served the release assets
+locally and verified the hash of the live site's ARM WebAssembly core in each run.
+Each run imported RM-596 `111.040.1511` with the factory C: drive and a new
+8 GiB E: drive. The timer includes the automatic restart after selecting
+English. The test skipped account sign-in, data transfer and email setup as
+soon as the prompts appeared. Firmware import precedes the timed interval.
+
+The updated build reached the home controls 15–18 seconds earlier. The clock
+and shortcuts took another 76–106 seconds to finish appearing. The virtual SIM
+recorded zero packets sent or received up to that point in all three runs.
+
+New factory imports start with an empty FAT32 E: drive. Belle mounts it and
+creates its directories on first boot, saving the time spent formatting the
+drive. The CPU worker groups serial bytes into messages and can run several
+ready CPU slices per browser task. It checks device timers between slices.
+
+To repeat this measurement after preparing the firmware fixtures and running
+`make pages`, run the following command from the repository root. The runner
+creates a temporary Chrome profile. It saves timestamps in `first-power-on.json`,
+the served asset hashes in `first-power-on-assets.json` and the finished home
+screen in `factory-home.png`. When Belle draws the Social widget before the clock
+or shortcuts, the test also saves `widgets-loading.png`.
+
+```sh
+TEST_ARTIFACT_DIR=build/n8-first-boot/run BROWSER_RELEASE_ROOT=build/pages \
+  BROWSER_FIXTURE_ROOTS=build/n8-s0,build/n8-s1 BROWSER_FOCUS=1 TIMEOUT_MS=1000000 \
+  node tests/app/browser_runner.mjs tests/symbian/syborg_belle_browser.html library=network capture=1 webgpu=1
+```
+
+## Blank disks and cold boots after setup
+
 On an Apple M1 Pro, a Nokia N8 that had already been set up reached the home
 screen in **68.492 seconds** and opened **Settings** in **71.142 seconds**
 (medians across three cold boots). Starting with blank disks took longer.
 The language screen appeared after a median of **94.620 seconds**. The one run
 that completed the entire setup reached the home screen in **232.241 seconds**.
 
-## Startup times
-
-All times are in seconds from the start of CPU execution. The first run with
+The following times are in seconds from the start of CPU execution. The first run with
 blank disks went through the region, date and time prompts and the phone's
 automatic restart. It opened Settings at 235.407 seconds. The other two runs
 ended when the phone acknowledged the tap on **English**.
@@ -115,7 +160,7 @@ the app, then returned to the home screen and confirmed that it drew new frames.
   at rank `ceil(0.95 × n)`, counting from one. With three boot runs, P95 is
   the slowest observed run.
 
-## Reproduce the benchmark
+## Reproduce the blank-disk and graphics benchmarks
 
 Prepare the local firmware and reference screenshots, build the release with
 `make pages`, then run the command below from the repository root with a

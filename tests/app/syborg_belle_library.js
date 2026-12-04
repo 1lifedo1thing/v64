@@ -3,6 +3,7 @@ import { VMStore, config_images } from "../../src/app/vm_store.js";
 import { disk_file, disk_id } from "../../src/app/browser_disks.js";
 import { config_to_options, SYMBIAN_NETWORK_RELAY, validate_config } from "../../src/app/vm_config.js";
 import { SYBORG_N8_PROFILE } from "../../src/symbian/syborg_profile.js";
+import { n8_mass_memory_extents } from "../../src/symbian/n8_mass_memory.js";
 import { read_fat32_file } from "../lib/fat32_reader.mjs";
 
 const assert = (condition, message) => { if(!condition) throw new Error(message); };
@@ -91,6 +92,9 @@ export async function open_belle_library(log, online = false)
         const suffix = crypto.randomUUID().slice(0, 8);
         const stock = await create(store, "Belle stock " + suffix, "/build/n8-s0/Nokia-N8-RM-596_111.040.1511_0598998.zip", true);
         const prebuilt = await create(store, "Belle prebuilt " + suffix, "/build/n8-s1/prebuilt-sparse.zip", false);
+        const legacy = structuredClone(stock);
+        legacy.symbian.media.mass.sha256 = SYBORG_N8_PROFILE.blank_mass_sha256;
+        assert(!validate_config(legacy).length, "Rejected an existing factory N8 with its original E: seed");
         const phone = await disk_file(disk_id(stock.symbian.media.phone.path));
         const wallpaper = await read_fat32_file(phone, "data/prebuiltmedia/images/backgrounds/Parrot.jpg");
         assert(wallpaper?.[0] === 0xFF && wallpaper[1] === 0xD8, "Missing factory home screen wallpaper");
@@ -147,6 +151,7 @@ export async function open_belle_library(log, online = false)
     }
     let target;
     frame.contentWindow.open = url => { target = url; };
+    const power_on_ms = performance.now();
     doc().querySelector("#power_on").click();
     await load(await until("console launch", () => target));
     const active = await until("production CPU Worker", () => frame.contentWindow.v86_console);
@@ -171,9 +176,15 @@ export async function open_belle_library(log, online = false)
         const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
         assert(hex === other.symbian.media.phone.sha256, "Other VM's C: drive changed");
         const mass = await disk_file(disk_id(other.symbian.media.mass.path));
-        for(const offset of [0, mass.size - 512])
-            assert(new Uint8Array(await mass.slice(offset, offset + 512).arrayBuffer()).every(b => !b), "Other VM's E: was formatted");
+        assert(mass.size === other.symbian.media.mass.size, "Other VM's E: changed size");
+        const extents = other.symbian.media.mass.sha256 === SYBORG_N8_PROFILE.formatted_mass_sha256 ?
+            n8_mass_memory_extents() : [{ at: 0, bytes: new Uint8Array(512) }];
+        for(const { at, bytes } of [...extents, { at: mass.size - 512, bytes: new Uint8Array(512) }])
+        {
+            const stored = new Uint8Array(await mass.slice(at, at + bytes.length).arrayBuffer());
+            assert(bytes.every((b, i) => stored[i] === b), "Other VM's E: changed");
+        }
     }
-    return { vm: active.emulator, screen, volume, deliver, isolated, doc, store, config, until, button,
+    return { vm: active.emulator, screen, volume, deliver, isolated, doc, store, config, until, button, power_on_ms,
         close: () => frame.remove() };
 }
