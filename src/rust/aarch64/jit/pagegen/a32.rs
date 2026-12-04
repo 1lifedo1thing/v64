@@ -347,8 +347,9 @@ impl Kind {
                     }
             },
             Self::Multiple { rn, list, .. } => reg(rn) | list & 0x7FFF,
-            Self::Multiply { rd, rn, rm, ra, .. }
-            | Self::MultiplyWord { rd, rn, rm, ra, .. } => reg(rd) | reg(rn) | reg(rm) | reg(ra),
+            Self::Multiply { rd, rn, rm, ra, .. } | Self::MultiplyWord { rd, rn, rm, ra, .. } => {
+                reg(rd) | reg(rn) | reg(rm) | reg(ra)
+            },
             Self::MultiplyLong { lo, hi, rn, rm, .. } => reg(lo) | reg(hi) | reg(rn) | reg(rm),
             Self::Extend { rd, rn, rm, .. } => reg(rd) | reg(rn) | reg(rm),
             Self::ByteSubSaturate { rd, rn, rm, .. } => reg(rd) | reg(rn) | reg(rm),
@@ -2780,7 +2781,9 @@ pub(super) fn discover(
                     Kind::Wide { .. } => 64,
                     Kind::Mem { .. } => 128,
                     Kind::Multiple { .. } => 256,
-                    Kind::Multiply { .. } | Kind::MultiplyLong { .. } | Kind::MultiplyWord { .. } => 512,
+                    Kind::Multiply { .. }
+                    | Kind::MultiplyLong { .. }
+                    | Kind::MultiplyWord { .. } => 512,
                     Kind::FpMemory { .. }
                     | Kind::Vld1 { .. }
                     | Kind::FpArith { .. }
