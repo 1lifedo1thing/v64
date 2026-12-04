@@ -2,6 +2,7 @@ import { V86 } from "../../build/libv86.mjs";
 import { syborg_controls } from "../../src/app/ui/syborg_controls.js";
 import { SYBORG_N8_DEVICE } from "../../src/symbian/catalog.js";
 import { check_belle_delivery, check_installed_notes } from "./syborg_sis_checks.js";
+import { list_fat32_directory } from "../lib/fat32_reader.mjs";
 
 let screen = document.querySelector("#screen");
 let library;
@@ -28,10 +29,10 @@ async function shot()
     await image.decode();
     return image;
 }
-async function capture(name)
+async function capture(name, image)
 {
     if(!args.has("capture")) return;
-    const image = await shot();
+    image ??= await shot();
     await artifact(name + ".png", await (await fetch(image.src)).blob());
 }
 // Compare the actual presenter with the independent QEMU captures. Sample only
@@ -268,13 +269,14 @@ async function wake_apps_screen(data)
 
 async function see(name, predicate, timeout = 45000)
 {
-    let data;
+    let image, data;
     await wait_until(name, async () => {
-        data = read_pixels(await shot());
+        image = await shot();
+        data = read_pixels(image);
         if(await wake_apps_screen(data)) return false;
-        return predicate(data);
+        return predicate(data, image);
     }, timeout);
-    await capture(name);
+    await capture(name, image);
     return data;
 }
 
@@ -294,7 +296,14 @@ function app_advance(name, source, target, action, timeout)
 
 async function setup_virtual_sim()
 {
+    const timings = {};
+    function milestone(name)
+    {
+        timings[name] = Math.round(performance.now() - library.power_on_ms);
+        log(name + " at " + timings[name] + " ms from Power on");
+    }
     await choose_language();
+    milestone("language_confirmation");
     const dark_background = data => pixels(data, [0, 0, 22, 104], black) > 400;
     const account = data => dark_background(data) &&
         [360, 417, 475].every(y => pixels(data, [48, y, 264, 29], white) > 20);
@@ -309,20 +318,66 @@ async function setup_virtual_sim()
     const email = data => setup_page(data) && icon_top(data) < 10;
     const welcome = samples.get("first-welcome");
     await app_advance("sim-nokia-account", data => distance(data, welcome) < 32, account, () => tap(90, 399), 300000);
+    milestone("account");
     await app_advance("sim-skip-account", account, confirmation, () => tap(180, 486));
     await app_advance("sim-phone-switch", confirmation, phone_switch, () => tap(90, 495));
     await app_advance("sim-email-setup", phone_switch, email, () => tap(31, 610));
     await app_advance("sim-registered-home", email, data => home_controls(data) && !offline_label(data) &&
         pixels(data, [235, 3, 25, 19], white) > 10, () => tap(31, 610));
+    milestone("home_visible");
     const { syborg_network } = await vm.get_diagnostics();
     assert(syborg_network?.attached, "The N8 virtual SIM did not register");
     await artifact("sim-network.json", JSON.stringify(syborg_network, null, 2));
-    // Belle paints the wallpaper first, then loads the Store bag and green Maps compass.
-    await see("factory-home", data => home_controls(data) &&
-        pixels(data, [0, 215, 150, 135], (r, g, b) => r > 160 && g > 60 && b < 60) > 400 &&
-        pixels(data, [199, 496, 43, 40], white) > 120 &&
-        pixels(data, [281, 493, 39, 40], (r, g, b) => g > 80 && g > r * 1.45 && g > b * 1.4) > 200,
-        300000);
+    // Belle can show its wallpaper and social widget while the clock and shortcuts are still spinning.
+    const digit = (r, g, b) => Math.min(r, g, b) > 140 && Math.max(r, g, b) - Math.min(r, g, b) < 12;
+    const maps = (r, g, b) => g > 80 && g > r * 1.45 && g > b * 1.4;
+    await see("factory-home", async (data, image) => {
+        if(!home_controls(data) || pixels(data, [0, 215, 150, 135], (r, g, b) => r > 160 && g > 60 && b < 60) <= 400 ||
+            pixels(data, [144, 285, 72, 63], blue) <= 350) return false;
+        if(pixels(data, [70, 105, 72, 62], digit) > 95 && pixels(data, [38, 490, 42, 44], white) > 70 &&
+            pixels(data, [121, 490, 39, 44], white) > 48 && pixels(data, [199, 496, 43, 40], white) > 120 &&
+            pixels(data, [281, 493, 39, 40], maps) > 200) return true;
+        if(timings.widgets_loading === undefined)
+        {
+            milestone("widgets_loading");
+            await capture("widgets-loading", image);
+        }
+        return false;
+    }, 300000);
+    milestone("widgets_ready");
+    await artifact("first-power-on-serial.txt", serial.join("\n"));
+    await artifact("widgets-ready-network.json", JSON.stringify((await vm.get_diagnostics()).syborg_network, null, 2));
+    const start = serial.length;
+    let last_action = -Infinity;
+    await see("factory-web-launch", async data => {
+        if(serial_since(start, /SYBCODE: Z:\\sys\\bin\\browserng\.exe code=/i)) return true;
+        if(home_controls(data) && performance.now() - last_action > 3000)
+        {
+            last_action = performance.now();
+            // With keyguard on, a key occupies the usual data arrow's position.
+            if(pixels(data, [181, 13, 10, 4], white) > 1 && pixels(data, [201, 6, 17, 14], white) > 3)
+                await scan_key(0xB3, 320);
+            else await tap(140, 515);
+        }
+        return false;
+    }, 60000);
+    milestone("web_launched");
+    await artifact("first-power-on.json", JSON.stringify(timings, null, 2));
+    if(args.has("capture"))
+    {
+        const { release_fingerprint } = await import("./syborg_belle_metrics.js");
+        const assets = await release_fingerprint(["v86_app.js", "symbian-import-worker.js"]);
+        await artifact("first-power-on-assets.json", JSON.stringify(assets, null, 2));
+    }
+    if(library.config.symbian.media.mass.sha256 === SYBORG_N8_DEVICE.profile.formatted_mass_sha256)
+    {
+        await vm.stop();
+        const mass = await library.volume("e");
+        const boot = new DataView(await mass.slice(0, 512).arrayBuffer());
+        assert(boot.getUint32(67, true) === 0x4E385631, "Belle reformatted the prepared E: drive");
+        const files = await list_fat32_directory(mass, "");
+        assert(files.some(entry => entry.directory), "Belle did not populate E: during first boot");
+    }
 }
 
 async function scan_key(scan, ms = 120)

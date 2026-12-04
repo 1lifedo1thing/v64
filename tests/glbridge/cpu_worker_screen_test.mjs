@@ -32,3 +32,13 @@ controller.receive({ type: "screen", epoch: 7, commands: [["put_char", [expected
 assert.equal(expected, 300001, "continue receiving after a large burst");
 assert.equal(events, expected, "one screen-put-char a character");
 console.log("PASS: 300000-command Worker screen burst, order, stale epoch and subsequent update, the characters' events");
+
+const serial = [];
+controller.emulator.emulator_bus.send = (name, value) => {
+    assert.equal(name, "serial0-output-byte");
+    serial.push(value);
+};
+controller.receive({ type: "serial0", epoch: 6, bytes: Uint8Array.of(99) });
+controller.receive({ type: "serial0", epoch: 7, bytes: Uint8Array.of(0, 255, 13) });
+controller.receive({ type: "event", epoch: 7, name: "serial0-output-byte", value: 10 });
+assert.deepEqual(serial, [0, 255, 13, 10]);

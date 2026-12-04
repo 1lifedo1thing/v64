@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { OVERLAY_BLOCK_SIZE, WriteOverlay } from "../../src/image/overlay.js";
 import { blank_syborg_card } from "../../src/symbian/syborg_nvmemory.js";
 import { SYBORG_N8_PROFILE } from "../../src/symbian/syborg_profile.js";
+import { n8_mass_memory_extents } from "../../src/symbian/n8_mass_memory.js";
 
 const boundary = 0x100000000;
 const start = boundary - 512;
@@ -10,6 +12,29 @@ const end = SYBORG_N8_PROFILE.default_card_size;
 const open = () => blank_syborg_card(end);
 const read = (disk, at, length) => new Promise(resolve => disk.get(at, length, resolve));
 const write = (disk, at, data) => new Promise((resolve, reject) => disk.set(at, data, error => error ? reject(error) : resolve()));
+
+test("the sparse factory E: matches the saved VM seed identity", () => {
+    const hash = createHash("sha256"), zeros = new Uint8Array(1024 * 1024);
+    let offset = 0;
+    function zero_until(end)
+    {
+        while(offset < end)
+        {
+            const size = Math.min(zeros.length, end - offset);
+            hash.update(zeros.subarray(0, size));
+            offset += size;
+        }
+    }
+    for(const { at, bytes } of n8_mass_memory_extents())
+    {
+        assert.ok(at >= offset && at + bytes.length <= end);
+        zero_until(at);
+        hash.update(bytes);
+        offset += bytes.length;
+    }
+    zero_until(end);
+    assert.equal(hash.digest("hex"), SYBORG_N8_PROFILE.formatted_mass_sha256);
+});
 
 test("blank Syborg E: is sparse across 4 GiB and zero writes still clear existing data", async () => {
     const disk = open();

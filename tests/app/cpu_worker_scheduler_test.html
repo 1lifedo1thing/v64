@@ -48,6 +48,13 @@ try {
         batch.running = true; batch.cpu.parallel = null; runs = 0; result = () => 0;
         batch.do_tick();
         check(runs === 1, "cooperative machines retain one slice per turn");
+        batch.cpu.boot_files = { screenplay: {} }; runs = 0; hostNow = () => runs * .4;
+        batch.do_tick();
+        check(runs === 3, "Belle polls its timers each slice and yields after the host budget");
+        runs = 0; result = () => 4;
+        batch.do_tick();
+        check(runs === 1 && waits.pop() === 4, "Belle yields immediately when the guest sleeps");
+        delete batch.cpu.boot_files; result = () => 0;
         batch.cpu.parallel = {}; batch.cpu.devices = {}; runs = 0;
         batch.do_tick();
         check(runs === 1, "other machines retain one slice per turn");

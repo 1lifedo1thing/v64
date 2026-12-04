@@ -336,6 +336,9 @@ export class CPUWorkerController
         if(m["epoch"] !== this.epoch) return;
         switch(m["type"])
         {
+            case "serial0":
+                for(const byte of m["bytes"]) this.emulator.emulator_bus.send("serial0-output-byte", byte);
+                break;
             case "event":
                 if(m["name"] === "download-progress" || m["name"] === "download-error")
                 {

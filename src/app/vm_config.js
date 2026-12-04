@@ -508,7 +508,7 @@ export function validate_config(config)
                 !Object.values(seeds).some(seed => seed.bytes === firmware.media.phone?.size && seed.sha256 === firmware.media.phone?.sha256) ||
                 firmware.media.devicetree?.sha256 !== profile.devicetree_sha256 ||
                 belle && (firmware.media.mass?.size !== SYBORG_N8_PROFILE.default_card_size ||
-                    firmware.media.mass?.sha256 !== SYBORG_N8_PROFILE.blank_mass_sha256 ||
+                    ![SYBORG_N8_PROFILE.blank_mass_sha256, SYBORG_N8_PROFILE.formatted_mass_sha256].includes(firmware.media.mass?.sha256) ||
                     ["rom", "rofs"].some(role => firmware.media[role]?.sha256 !== SYBORG_N8_REFERENCE[role].sha256 ||
                         firmware.media[role]?.size !== SYBORG_N8_REFERENCE[role].bytes)))
                 problem("symbian.media", "Incorrect firmware media for " + device.name);

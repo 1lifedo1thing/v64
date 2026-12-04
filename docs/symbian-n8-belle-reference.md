@@ -19,6 +19,11 @@ v86 on your own computer, follow the [local setup instructions](../README.md#how
    At the Nokia account prompt, tap **Later**, then **Skip**. You can also skip
    the data transfer and email prompts.
 
+On the first boot, Belle can show the wallpaper and the Social widget while
+the clock and four shortcuts still show loading rings. Keep the phone running
+while Belle registers its widgets and fills in the icons. You can leave the
+Nokia account and social networks signed out.
+
 Press **Menu** below the phone screen to open the apps. The first home screen
 uses the parrot wallpaper. Its four shortcuts open **Contacts**, **Web**,
 **Store** (Ovi Store) and **Maps**, from left to right. The wallpaper and

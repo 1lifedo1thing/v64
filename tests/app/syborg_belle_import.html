@@ -124,6 +124,8 @@ try
         "Original firmware lost its factory C: contents");
     check(prebuilt_report.seed === "blank" && prebuilt_report.media.phone.sha256 === SYBORG_N8_PROFILE.c_seeds.blank.sha256,
         "The earlier prebuilt archive must keep its blank C: seed");
+    check(original_report.media.mass.sha256 === SYBORG_N8_PROFILE.formatted_mass_sha256 &&
+        prebuilt_report.media.mass.sha256 === SYBORG_N8_PROFILE.blank_mass_sha256, "Unexpected E: seed");
     for(const [role, pin] of Object.entries(SYBORG_N8_REFERENCE))
         if(role !== "composition") check([original_report, prebuilt_report].every(report => report.media[role].sha256 === pin.sha256),
             role + " differs from S0");

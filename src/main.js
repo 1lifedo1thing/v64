@@ -78,15 +78,13 @@ v86.prototype.do_tick = function()
     }
 
     this.idle = false;
-    const batched = this.tick_channel && this.cpu.parallel && this.cpu.devices.apple_a5_smp;
+    const batched = this.tick_channel && (this.cpu.boot_files?.screenplay || this.cpu.parallel && this.cpu.devices.apple_a5_smp);
     const deadline = batched ? performance.now() + 1 : 0;
     let t = this.cpu.clock.to_host_ms(this.cpu.run_cores());
-    // An AP1 kick can end a machine slice after very little work. Serve a
-    // bounded group before posting another host task, polling the IOP and
-    // devices on every ordinary run_cores call. Never batch across a sleep,
-    // shutdown or failure; check the 1 ms host budget at slice boundaries.
+    // Belle's short CPU slices and A5's AP1 kicks can both leave work ready.
+    // Poll hardware every slice and check the 1 ms host budget between slices.
     for(let turns = 1; batched && t === 0 && turns < 64 && performance.now() < deadline &&
-        !this.stopping && !this.cpu.parallel.failure && !this.cpu.powered_off(); turns++)
+        !this.stopping && !this.cpu.parallel?.failure && !this.cpu.powered_off(); turns++)
     {
         t = this.cpu.clock.to_host_ms(this.cpu.run_cores());
     }

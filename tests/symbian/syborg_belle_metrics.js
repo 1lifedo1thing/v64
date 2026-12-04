@@ -99,11 +99,11 @@ function percentile(samples)
 
 const differences = stamps => stamps.slice(1).map((stamp, i) => stamp - stamps[i]);
 
-async function release_fingerprint()
+export async function release_fingerprint(extra_files = [])
 {
     const files = [
         "libv86.mjs", "cpu-worker.js", "v86-arm64.wasm", "glbridge/libv86-webgpu.js",
-        "syborg-screenplay.mjs", "syborg-screenplay-runtime.mjs", "syborg-screenplay-runtime.wasm",
+        "syborg-screenplay.mjs", "syborg-screenplay-runtime.mjs", "syborg-screenplay-runtime.wasm", ...extra_files,
     ];
     return Object.fromEntries(await Promise.all(files.map(async name => {
         const response = await fetch("/build/" + name);
