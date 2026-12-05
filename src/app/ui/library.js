@@ -347,7 +347,6 @@ export async function open_library(root)
         return h("div.summary", null,
             h("h1", null, config.name),
             config.notes ? h("p.notes", null, config.notes) : null,
-            p && !p.verified ? h("p.error", null, "Its system's settings are not verified: " + p.basis) : null,
             config.suspended ? h("p.note#suspended_note", null, "Suspended " + new Date(config.suspended.time).toLocaleString() + " (" +
                 format_size(config.suspended.size) + " in this browser's storage)") : null,
             running.has(config.id) ? h("p.note", null, "Running in another tab.") : null,

@@ -4,6 +4,8 @@
 <!-- The VM manager's wizard and settings dialog (docs/plan/vm-manager-plan.md U3), in a frame:
      part=freedos  the DOS preset from a floppy URL (images/freedos722.img), no hard disk: "Welcome to FreeDOS"
      part=linux    the 32-bit Linux preset from a CD URL (images/linux4.iso), a new disk in memory: the shell's "~%"
+     part=windows  Windows versions, architecture selection, hardware summary and saved machine
+     part=android_x86  Android-x86 PC presets through the ISO wizard and the saved hardware summary
      part=arm64    the arm64 Linux preset, direct boot: Alpine's kernel, initrd and ISO (build/a64-linux/): "login:" on the serial console
      part=uefi     a machine of no preset edited to UEFI (OVMF, Q35) in the settings dialog, powered on: the UEFI Shell's
                    prompt on the serial console (bios/ovmf-code.fd through the CPU worker); a variable set in the Shell is
@@ -234,6 +236,45 @@ async function import_android()
 }
 
 const parts = {
+    async windows()
+    {
+        await open_library();
+        $("#new_vm").click();
+        const wizard = await until(() => $("dialog.wizard-dialog[open]"), "the wizard");
+        wizard.querySelector("input[name=source][value=later]").click();
+        button("Next", wizard).click();
+        const systems = () => Array.from(wizard.querySelectorAll(".preset-list [role=option]"));
+        const architecture = () => wizard.querySelector("select[aria-label='Windows architecture']");
+        check(!/not verified/i.test(wizard.textContent), "the system picker has no verification labels");
+        for(const version of ["XP", "Vista", "7", "8.1", "10"])
+        {
+            const rows = systems().filter(li => li.textContent === "Windows " + version);
+            check(rows.length === 1, "one row for Windows " + version);
+            rows[0].click();
+            const choices = Array.from(architecture().options, o => o.textContent).sort();
+            check(choices.join() === "32-bit,64-bit", "both editions of Windows " + version);
+        }
+        systems().find(li => li.textContent === "Windows 11 (64-bit)").click();
+        check(!architecture(), "Windows 11 has a single architecture");
+        systems().find(li => li.textContent === "Windows 7").click();
+        select_text(architecture(), "32-bit");
+        const hardware = () => table_text(wizard.querySelector("table.hardware"));
+        check(/Processor x86, 2 cores in parallel/.test(hardware()) && /Q35/.test(hardware()) && /VMware SVGA II, 256 MB/.test(hardware()),
+            "32-bit Windows 7 hardware: " + hardware());
+        button("Next", wizard).click();
+        button("Back", wizard).click();
+        check(architecture().selectedOptions[0].textContent === "32-bit", "Back keeps the selected edition");
+        select_text(architecture(), "64-bit");
+        button("Next", wizard).click();
+        check(wizard.querySelector("input[aria-label=Name]").value === "Windows 7 (64-bit)", "the name follows the edition");
+        button("Next", wizard).click();
+        wizard.querySelector("input[name=disk][value=none]").click();
+        button("Next", wizard).click();
+        check(/Processor x86_64, 2 cores in parallel/.test(hardware()) && !/not verified/i.test(wizard.textContent), "64-bit summary");
+        button("Finish", wizard).click();
+        await until(() => names().includes("Windows 7 (64-bit)"), "saved Windows 7 machine");
+        check(/Q35/.test(table_text($(".hardware"))) && !/not verified/i.test($(".summary").textContent), "saved hardware and library summary");
+    },
     async freedos()
     {
         await open_library();
@@ -526,6 +567,20 @@ const parts = {
         check(!/1024 MB/.test(table_text($(".hardware"))) && JSON.stringify(names()) === before, "Cancel keeps the configuration");
         log("Cancel: the configuration unchanged");
     },
+    async android_x86()
+    {
+        await open_library();
+        for(const cpu of ["x86", "x86_64"])
+        {
+            const summary = await wizard({ source: "A CD or DVD image", urls: { "CD image": "android-" + cpu + ".iso" },
+                preset: "android_" + cpu, name: "Android " + cpu, disk: "none" });
+            for(const hardware of [summary, table_text($(".hardware"))])
+            {
+                check(hardware.includes("Processor " + cpu + ", 2 cores in parallel") &&
+                    hardware.includes("Q35 (AHCI, PCI Express)") && hardware.includes("virtio-gpu, 256 MB"), hardware);
+            }
+        }
+    },
     async android()
     {
         await open_library();
@@ -533,14 +588,20 @@ const parts = {
         const wizard = await until(() => $("dialog.wizard-dialog[open]"), "the wizard");
         Array.from(wizard.querySelectorAll("input[name=source]")).find(r => r.parentElement.textContent.trim().startsWith("An Android image package")).click();
         const version = () => android_version(wizard);
+        const downloads = () => Array.from(wizard.querySelectorAll(".catalog-parts a"), a => a.href.split("/").pop());
         check(version().value === "android16-cuttlefish", "Android 16 is the default version");
+        const device = "aosp_cf_arm64_only_phone-img-15581820.zip";
+        check(downloads().join() === device, "Android 16 offers just the device package");
         check(Array.from(version().options, option => option.text).join(",") === "Android 17,Android 16,Android 7.1 (32-bit),Another package",
             "the dropdown lists all catalog versions and custom packages");
         version().focus();
         set(version(), "android17-gsi-cp3a");
-        check(d.activeElement === version() && wizard.querySelector(".catalog-parts [data-role=gsi]"), "selecting Android 17 keeps focus and shows the GSI");
+        check(d.activeElement === version() && downloads().join() === "aosp_arm64-exp-CP3A.260905.010-16176746-4a869a69.zip," + device,
+            "selecting Android 17 keeps focus and offers both the system and device images");
+        check(wizard.querySelector(".drop-zone input").multiple && /both ZIP files/.test(wizard.querySelector(".drop-zone").textContent),
+            "Android 17 asks for both files in the picker");
         set(version(), "android7-emulator");
-        check(wizard.querySelector(".catalog-parts a").textContent === "armeabi-v7a-25_r18.zip", "Android 7.1 shows its emulator image");
+        check(downloads().join() === "armeabi-v7a-25_r18.zip", "Android 7.1 offers just its emulator image");
         set(version(), "android16-cuttlefish");
         // (the package as a person drops or chooses it: a File in the input)
         const blob = await (await fetch("/build/android-test-package.zip")).blob();
@@ -554,8 +615,8 @@ const parts = {
             wizard.querySelector(".drop-zone [role=status]").textContent, "the package read");
         log("package: " + status);
         // (the default catalog entry is chosen: this package is not its file)
-        const differs = await until(() => /^differs/.test(wizard.querySelector(".drop-zone td[data-role=device]")?.textContent) &&
-            wizard.querySelector(".drop-zone td[data-role=device]").textContent, "the catalog's check");
+        const differs = await until(() => /^differs/.test(wizard.querySelector(".drop-zone [data-role=device]")?.textContent) &&
+            wizard.querySelector(".drop-zone [data-role=device]").textContent, "the catalog's check");
         check(!button("Next", wizard) && /not the catalog's/.test(wizard.querySelector(".wizard-status").textContent), "Next held back: " + wizard.querySelector(".wizard-status").textContent);
         log("the catalog's entry: " + differs);
         set(version(), "");

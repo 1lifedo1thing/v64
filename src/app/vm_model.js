@@ -10,7 +10,7 @@
 import { ARM_MACHINE_TYPES, CPU_PROFILES, CPU_TYPES, MACHINE_CPU_PROFILES, MAX_VRAM_SIZE, allowed_options, is_arm } from "../machine_options.js";
 import { ANDROID_DEVICES as ANDROID_DEVICE_MODELS } from "../android/bootloader.js";
 import { MAX_MEMORY_SIZE, MAX_HEAP_MEMORY_SIZE, Q35_PAGE_DEVICES } from "../browser/vm_options.js";
-import { SOUND_DEVICES, BOOT_ORDERS } from "./vm_config.js";
+import { SOUND_DEVICES, BOOT_ORDERS, default_vram_mb } from "./vm_config.js";
 
 /** Android's GPU modes and display.vulkan's kinds, as the notes name them */
 const GPU_NAMES = { swiftshader: "SwiftShader", venus: "Venus", gfxstream: "gfxstream", host: "the host's GPU", guest: "the guest's CPU", none: "none" };
@@ -336,7 +336,13 @@ export function change(config, path, value)
         c.cpu.type = "x86";
         notes.push("Processor: x86 (the PC machines')");
     }
-    return { config: fit(c, notes), notes };
+    const updated = fit(c, notes);
+    const adapter = updated.display.adapter;
+    if(adapter !== config.display.adapter && (adapter === "virtio_gpu" || adapter === "vmware_svga") && updated.display.vram_mb !== null)
+    {
+        updated.display.vram_mb = default_vram_mb(adapter);
+    }
+    return { config: updated, notes };
 }
 
 /**

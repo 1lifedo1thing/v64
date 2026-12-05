@@ -7,6 +7,7 @@ import { confirm, h } from "../dom.js";
 import { select_field, check_field, number_field, text_field } from "./system.js";
 import { VIRT_INPUTS } from "../../vm_model.js";
 import { DISPLAY_VULKAN } from "../../vm_config.js";
+import { preset } from "../../guest_presets.js";
 import { disk_id, reset_disk } from "../../browser_disks.js";
 
 /** @typedef {import("../settings.js").PanelContext} PanelContext */
@@ -51,7 +52,8 @@ export function usb_panel(ctx)
 {
     const u = /** @type {{controller: string, tablet: boolean}} */ (ctx.config.usb);
     // (Windows 7 and earlier: no xHCI driver of their own)
-    const old_windows = ["windows3x", "windows9x", "windowsnt"].includes(ctx.config.guest) || ctx.config.template === "windows7";
+    const system = preset(ctx.config.template)?.edition?.system;
+    const old_windows = ["windows3x", "windows9x", "windowsnt"].includes(ctx.config.guest) || system === "Windows Vista" || system === "Windows 7";
     return [
         select_field("Controller", ctx.choices.usb_controllers, u.controller, value => ctx.set("usb.controller", value), v => USB_LABELS[v] || v),
         u.controller === "xhci" && old_windows ?
