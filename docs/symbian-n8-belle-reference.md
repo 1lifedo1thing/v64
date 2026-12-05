@@ -8,9 +8,12 @@ v86 on your own computer, follow the [local setup instructions](../README.md#how
 
 1. In the v86 library, click **New virtual machine…** and choose **Symbian**.
 2. Select **Belle Refresh → Nokia N8 (RM-596)**. If you need the firmware,
-   download version `111.040.1511` for product code `0598998` from the
+   choose one stock `111.040.1511` product package for your region from the
    [Nokia N8 firmware collection on Internet Archive](https://archive.org/details/rm-596-firmware).
-   Select the ZIP, RAR or 7z file in the wizard without unpacking it.
+   For example, product code `0599766` contains Euro 3, `0598797` contains
+   mainland Chinese, and `0598998` contains Russian. Import the ZIP, RAR or 7z
+   with its original filenames. If assembling your own archive, include the CORE,
+   ROFS2 and ROFS3 from one product package and its UDA for factory phone memory.
    You can also select a prebuilt v86 archive for this N8.
 3. When you see **Verified firmware 111.040.1511**, click **Next**, name the
    phone and click **Finish** on the summary screen. Select it in the library

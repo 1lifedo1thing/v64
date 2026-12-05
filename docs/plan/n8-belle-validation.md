@@ -30,6 +30,8 @@ python3 -I tools/device.py check "$device"
 
 解包后的 CORE 链接地址为 `0x80000000`，`EDISP.DLL` 的镜像头位于原厂用户模块窗口起点 `0x8044FBD0`。盘种子用 `drive-image --no-uda` 创建，`C:` 与 `E:` 由客体在首次启动时初始化。[机型配置](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/models/nokia-n8-rm596/model.toml) · [Belle 固件配置](https://github.com/emgfc/qembian/blob/a89bc13385d27e965b2e8e2e38224c916c258944/models/nokia-n8-rm596/firmware/111.040.1511/firmware.toml)
 
+同版本地区包共用上述 CORE。导入器按原始文件名和 SHA-256 识别存档中的 23 个 ROFS2、17 个 ROFS3 和 8 个 UDA。清单记录所选分区，启动时按分区核对 ROFS。各地区摘要保存在[地区分区列表](../../src/symbian/n8_regional_files.js)。每条记录依次给出 FPSX 字节数、FPSX 的 SHA-256，以及解包后 ROFS 或补零到完整容量的工厂 C 盘的 SHA-256。[原厂固件存档](https://archive.org/details/rm-596-firmware)
+
 ## 构建环境
 
 Apple Silicon 宿主的 QEMU 10.2.0 以 TCG 运行 Debian 13.7 x86-64 构建机，以 HVF 运行 Debian 13.7 ARM64 图形验证机。x86-64 VM 分配 6 vCPU 和 6 GiB RAM，使用 Podman 5.4.2。ARM64 VM 分配 6 vCPU 和 5 GiB RAM，另有 4 GiB swap 用于编译。两个虚拟机的 [Debian 云镜像](https://cloud.debian.org/images/cloud/trixie/20261001-2618/) 均核验 SHA-512。
@@ -213,6 +215,9 @@ node tests/symbian/syborg_belle.mjs "$N8_FW_DIR" "$S0_REFERENCE"
 ```sh
 cp bios/symbian-syborg/syborg-5800-components.bin build/
 node tools/symbian/syborg.mjs assemble build/n8-s1/stock-5800 build/syborg-5800-components.bin build/n8-s1/reference-5800
+# N8_EURO3_DIR and N8_CHINA_DIR contain the partitions for 0599766 and 0598797 respectively.
+zip -j build/n8-s1/euro3.zip "$N8_EURO3_DIR"/RM-596_111.040.1511_*.fpsx
+zip -j build/n8-s1/china.zip "$N8_CHINA_DIR"/RM-596_111.040.1511_*.fpsx
 zip -j build/n8-s1/stock-5800.zip build/n8-s1/stock-5800/*
 zip -j build/n8-s1/prebuilt-5800.zip build/n8-s1/reference-5800/*
 zip -j build/n8-s1/prebuilt.zip build/n8-s1/prebuilt/*
@@ -237,7 +242,7 @@ make build/libv86.mjs build/symbian-import-worker.js
 node tests/app/browser_runner.mjs tests/app/syborg_belle_import.html
 ```
 
-回归覆盖缺 ROFS3、错误 ROFS2 语言变体、混入 RM-356、XIP 地址重叠、预检取消及重新预检。浏览器检查两种 N8 来源得到相同介质摘要，并校验写入 OPFS 的空白 `C:`。导入失败和写入期间取消后，检查旧 5800 的配置、磁盘数据及事务记录，再验证 5800 可以重新导入。
+回归覆盖 Euro 3 和国行原厂包导入、缺 ROFS3、未知 ROFS2 文件、混入 RM-356、XIP 地址重叠、预检取消及重新预检。浏览器检查两种 N8 来源得到相同介质摘要，并校验写入 OPFS 的空白 `C:`。导入失败和写入期间取消后，检查旧 5800 的配置、磁盘数据及事务记录，再验证 5800 可以重新导入。
 
 ## S2 ARM1176 与系统卷启动
 

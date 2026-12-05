@@ -8,7 +8,7 @@ import { enable_syborg_belle_audio_clock } from "../../src/symbian/syborg_belle_
 import { configure_belle_helix, enable_belle_video_surface } from "../../src/symbian/syborg_belle_video.js";
 import { find_rofs_file } from "../../src/symbian/firmware_partitions.js";
 import { sha256_hex } from "../../src/image/sha256.js";
-import { SYBORG_N8_PROFILE, SYBORG_PROFILE } from "../../src/symbian/syborg_profile.js";
+import { syborg_firmware_file, SYBORG_N8_PROFILE, SYBORG_PROFILE } from "../../src/symbian/syborg_profile.js";
 import { identify_syborg_firmware, verify_syborg_firmware } from "../../src/symbian/syborg_firmware.js";
 import { compose_syborg_artifacts, pack_syborg_components } from "../../src/symbian/syborg_compose.js";
 import { parse_syborg_manifest, validate_syborg_artifacts } from "../../src/symbian/syborg_import.js";
@@ -20,7 +20,11 @@ const files = profile.firmware_files;
 const names = Object.values(files).map(({ name }) => name);
 assert.equal(identify_syborg_firmware(names), profile);
 assert.throws(() => identify_syborg_firmware(names.filter(name => name !== files.rofs3.name)), /Missing RM-596 rofs3/);
-assert.throws(() => identify_syborg_firmware(names.map(name => name.replace("04.01_Russian", "01.01_Euro"))), /Wrong RM-596 ROFS2 language pack/);
+const euro3 = "RM-596_111.040.1511_03.01_Euro_3_79u_prd.rofs2.fpsx";
+const euro_names = names.map(name => name === files.rofs2.name ? euro3 : name);
+assert.equal(identify_syborg_firmware(euro_names), profile);
+assert.throws(() => identify_syborg_firmware([...names, euro3]), /Multiple RM-596 ROFS2/);
+assert.throws(() => identify_syborg_firmware(euro_names.map(name => name.replace("1511_03", "1512_03"))), /Unrecognized RM-596 ROFS2/);
 assert.throws(() => identify_syborg_firmware([...names, SYBORG_PROFILE.firmware_files.core.name]), /mixes RM-356 and RM-596/);
 assert.throws(() => identify_syborg_firmware(names, SYBORG_PROFILE), /expects RM-356 firmware/);
 const classic = SYBORG_PROFILE.firmware_files;
@@ -29,6 +33,7 @@ assert.equal(identify_syborg_firmware(required_classic), SYBORG_PROFILE);
 assert.throws(() => identify_syborg_firmware([...required_classic, "RM356_other.uda.fpsx"]), /Wrong RM-356 uda version/);
 
 const inputs = Object.fromEntries(Object.entries(files).map(([role, { name }]) => [role, { name, bytes: readFileSync(join(stock, name)) }]));
+assert.throws(() => verify_syborg_firmware({ ...inputs, rofs2: { ...inputs.rofs2, name: euro3 } }, profile), /rofs2 size or SHA-256 mismatch/);
 inputs.rofs3.bytes[inputs.rofs3.bytes.length - 1] ^= 1;
 assert.throws(() => verify_syborg_firmware(inputs, profile), /RM-596 rofs3 size or SHA-256 mismatch/);
 inputs.rofs3.bytes[inputs.rofs3.bytes.length - 1] ^= 1;
@@ -47,6 +52,16 @@ assert.equal(sha256_hex(rebuilt.c_seed), profile.c_seeds.factory.sha256);
 const blank = await compose_syborg_artifacts(components, { ...firmware, uda: undefined });
 assert.equal(parse_syborg_manifest(blank.manifest, profile).c_seed, "blank");
 assert.equal(blank.c_seed, undefined);
+
+// A prebuilt manifest must bind its source, its layer record and its actual image to the same variant.
+const mismatched = parse_syborg_manifest(blank.manifest);
+const language = syborg_firmware_file(profile, "rofs2", euro3);
+mismatched.build.firmware.rofs2 = { name: euro3, bytes: language.bytes, sha256: language.sha256 };
+const encode_manifest = () => new TextEncoder().encode(JSON.stringify(mismatched));
+assert.throws(() => parse_syborg_manifest(encode_manifest()), /unexpected ROFS layer/);
+mismatched.rofs_layers[1].sha256 = language.image_sha256;
+await assert.rejects(() => validate_syborg_artifacts(encode_manifest(), blank), /firmware SHA-256 for rofs2/);
+
 for(const role of ["rom", "rofs", "devicetree", "composition"])
     assert.ok(source[role].equals(rebuilt[role]), role + " differs from S0");
 const info = await validate_syborg_artifacts(blank.manifest, source, profile);

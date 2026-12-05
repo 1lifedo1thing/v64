@@ -8,6 +8,7 @@
 <script type="module">
 import { delete_disk, disk_file, list_disks } from "/src/app/browser_disks.js";
 import { check_syborg_package, import_syborg_package } from "/src/app/symbian_import.js";
+import { validate_config } from "/src/app/vm_config.js";
 import { VMStore } from "/src/app/vm_store.js";
 import { equals } from "/src/android/bytes.js";
 import { SYBORG_N8_PROFILE, SYBORG_N8_REFERENCE } from "/src/symbian/syborg_profile.js";
@@ -106,7 +107,7 @@ try
     const prebuilt_sparse = await load(directory + "prebuilt-sparse.zip");
     await rejects(() => check_syborg_package(stock), /expects RM-356 firmware/);
     for(const [file, pattern] of [
-        ["missing.zip", /Missing RM-596 rofs3/], ["language.zip", /Wrong RM-596 ROFS2 language pack/],
+        ["missing.zip", /Missing RM-596 rofs3/], ["language.zip", /Unrecognized RM-596 ROFS2 language pack/],
         ["mixed.zip", /mixes RM-356 and RM-596/],
     ])
     {
@@ -129,6 +130,22 @@ try
     for(const [role, pin] of Object.entries(SYBORG_N8_REFERENCE))
         if(role !== "composition") check([original_report, prebuilt_report].every(report => report.media[role].sha256 === pin.sha256),
             role + " differs from S0");
+    for(const [archive, rofs_hash, phone_hash] of [
+        ["euro3.zip", "adefef4b4540cc9fc14950b06c05502891a523546681f0f991737e8be9dd8df5", original_report.media.phone.sha256],
+        ["china.zip", "7124b15507ecea3cd43bbeebe2c5593c97e185ca2ada23d8cc5c1dd2f3fc13f3", "81dae8c5eaf350785f921e499c3a1413befcf3a3aaeec848d040f3da1c4490d9"],
+    ])
+    {
+        const file = await load(directory + archive);
+        const regional = await check_syborg_package(file, { profile, progress: log });
+        check(regional.media.rofs.sha256 === rofs_hash && regional.media.phone.sha256 === phone_hash &&
+            regional.media.rom.sha256 === original_report.media.rom.sha256, archive + " differs from its stock partitions");
+        const vm = await import_syborg_package(file, regional, archive, "", { store });
+        check(!validate_config(await store.get(vm.id)).length, "Invalid VM configuration for " + archive);
+        await store.delete(vm.id);
+        for(const disk of (await list_disks()).filter(disk => disk.symbian.owner === vm.id))
+            await delete_disk(disk.id);
+    }
+
     const stop = new AbortController();
     await rejects(() => import_syborg_package(prebuilt_sparse, prebuilt_report, "Interrupted Nokia N8", "", {
         store, signal: stop.signal, progress: message => {
@@ -155,7 +172,7 @@ try
             await disks.removeEntry(id + ".img").catch(error => { if(error.name !== "NotFoundError") throw error; });
     }
     await check_existing();
-    result.textContent = "PASS Belle stock and prebuilt import, C: staging, rejection and retry with an existing 5800 VM";
+    result.textContent = "PASS Belle Russian, Euro 3, China and prebuilt imports, C: staging, rejection and retry with an existing 5800 VM";
 }
 catch(error)
 {
