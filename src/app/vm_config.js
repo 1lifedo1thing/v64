@@ -13,7 +13,8 @@ import { IOS_RESTORES, N90_RESTORE, ios_restore, ios_creates_nand } from "../ios
 import { ios_media_size } from "../ios/boot_media.js";
 import { n94_ppn_geometry } from "../apple/ppn_geometry.js";
 import { SYBORG_N8_DEVICE, SYBORG_MEDIA, SYBORG_N8_MEDIA, syborg_device } from "../symbian/catalog.js";
-import { SYBORG_MACHINE, SYBORG_PROFILE, SYBORG_C_SEEDS, SYBORG_N8_C_SEEDS, SYBORG_N8_PROFILE, SYBORG_N8_REFERENCE, SYBORG_MIB, syborg_wisp_url } from "../symbian/syborg_profile.js";
+import { N8_REGIONAL_FILES } from "../symbian/n8_regional_files.js";
+import { SYBORG_MACHINE, SYBORG_PROFILE, SYBORG_N8_PROFILE, SYBORG_N8_REFERENCE, SYBORG_MIB, syborg_wisp_url } from "../symbian/syborg_profile.js";
 import { DISK_OPTIONS, DISK_ERRORS, check_disk_options } from "../disk_options.js";
 import { DEFAULT_FORM, DEFAULT_MEMORY_SIZE, MAX_MEMORY_SIZE, MAX_HEAP_MEMORY_SIZE, MAX_ARRAY_BUFFER_SIZE_MB, DEFAULT_VGA_MEMORY_SIZE,
     DEFAULT_MTU, apply_form, settings_to_options } from "../browser/vm_options.js";
@@ -514,14 +515,19 @@ export function validate_config(config)
                     !digest.test(disk.sha256))
                     problem("symbian.media." + role, "Choose the firmware archive again to create this VM's storage");
             }
-            const seeds = belle ? SYBORG_N8_C_SEEDS : SYBORG_C_SEEDS;
+            const seeds = profile.c_seeds;
+            const phone = firmware.media.phone;
+            const known_seed = Object.values(seeds).some(seed => seed.bytes === phone?.size && seed.sha256 === phone?.sha256) ||
+                belle && seeds.factory.bytes === phone?.size && N8_REGIONAL_FILES.uda.some(file => file.image_sha256 === phone.sha256);
             if(Object.keys(firmware.media).some(role => !Object.hasOwn(roles, role)) ||
-                !Object.values(seeds).some(seed => seed.bytes === firmware.media.phone?.size && seed.sha256 === firmware.media.phone?.sha256) ||
+                !known_seed ||
                 firmware.media.devicetree?.sha256 !== profile.devicetree_sha256 ||
                 belle && (firmware.media.mass?.size !== SYBORG_N8_PROFILE.default_card_size ||
                     ![SYBORG_N8_PROFILE.blank_mass_sha256, SYBORG_N8_PROFILE.formatted_mass_sha256].includes(firmware.media.mass?.sha256) ||
-                    ["rom", "rofs"].some(role => firmware.media[role]?.sha256 !== SYBORG_N8_REFERENCE[role].sha256 ||
-                        firmware.media[role]?.size !== SYBORG_N8_REFERENCE[role].bytes)))
+                    firmware.media.rom?.sha256 !== SYBORG_N8_REFERENCE.rom.sha256 || firmware.media.rom?.size !== SYBORG_N8_REFERENCE.rom.bytes ||
+                    // The manifest binds this image to its regional ROFS layers at import and boot.
+                    !firmware.media.rofs || firmware.media.rofs.size <= 4096 || firmware.media.rofs.size % 4096 !== 0 ||
+                    firmware.media.rofs.size > profile.rofs_window_size))
                 problem("symbian.media", "Incorrect firmware media for " + device.name);
             const card = firmware.sd;
             if(card)

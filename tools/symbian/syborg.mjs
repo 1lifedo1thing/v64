@@ -2,7 +2,7 @@
 
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { identify_syborg_firmware, verify_syborg_firmware } from "../../src/symbian/syborg_firmware.js";
+import { resolve_syborg_firmware, verify_syborg_firmware } from "../../src/symbian/syborg_firmware.js";
 import {
     compose_syborg_artifacts, pack_syborg_components, syborg_components_limit, syborg_components_name,
 } from "../../src/symbian/syborg_compose.js";
@@ -35,9 +35,8 @@ async function read_sized(directory, name, limit, exact = false)
 async function read_firmware(directory, expected)
 {
     const names = await readdir(directory);
-    const profile = identify_syborg_firmware(names, expected);
-    const entries = await Promise.all(Object.entries(profile.firmware_files).map(async ([role, file]) => {
-        if(!names.includes(file.name)) return [role, undefined];
+    const { profile, files } = resolve_syborg_firmware(names, expected);
+    const entries = await Promise.all(Object.entries(files).map(async ([role, file]) => {
         return [role, { name: file.name, bytes: await read_sized(directory, file.name, file.bytes, true) }];
     }));
     return verify_syborg_firmware(Object.fromEntries(entries), profile);
@@ -110,7 +109,7 @@ async function main([command, first, second, flag, ...rest])
         if(!profile.c_seeds[seed]) throw new Error(`${profile.name} uses a blank C: seed`);
         if(seed === "factory" && !firmware.uda) throw new Error("Factory seed requires the matching UDA input");
         const artifacts = await read_artifacts(second, seed, profile);
-        const manifest_bytes = make_syborg_manifest(artifacts, seed, !!firmware.uda, profile);
+        const manifest_bytes = make_syborg_manifest(artifacts, seed, !!firmware.uda, profile, firmware.files);
         const info = await validate_syborg_artifacts(manifest_bytes, artifacts);
         const audit = audit_syborg_xip(artifacts.rom, info.xip, firmware.core, artifacts.composition, profile);
         await write_artifact(join(second, SYBORG_MANIFEST_NAME), manifest_bytes);
@@ -130,6 +129,8 @@ async function main([command, first, second, flag, ...rest])
         {
             throw new Error("Manifest requires the original UDA for full verification");
         }
+        if(firmware && Object.entries(manifest["build"]["firmware"]).some(([role, file]) => firmware.files[role]?.name !== file["name"]))
+            throw new Error("The source firmware variant differs from the manifest");
         const audit = firmware ? audit_syborg_xip(artifacts.rom, info.xip, firmware.core, artifacts.composition, profile) : undefined;
         print_artifacts(info, audit);
         return;

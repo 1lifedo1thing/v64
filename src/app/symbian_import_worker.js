@@ -3,7 +3,7 @@ import { equals } from "../android/bytes.js";
 import { SHA256, sha256_hex } from "../image/sha256.js";
 import { download_symbian_asset, open_symbian_archive, SymbianDownloadError } from "./symbian_archive.js";
 import { compose_syborg_artifacts, syborg_components_limit, syborg_components_name } from "../symbian/syborg_compose.js";
-import { identify_syborg_firmware, verify_syborg_firmware } from "../symbian/syborg_firmware.js";
+import { resolve_syborg_firmware, verify_syborg_firmware } from "../symbian/syborg_firmware.js";
 import {
     parse_syborg_manifest, validate_syborg_artifacts, SYBORG_MANIFEST_MAX_BYTES, SYBORG_MANIFEST_NAME,
 } from "../symbian/syborg_import.js";
@@ -57,13 +57,12 @@ async function read_build(archive, manifest_entry, expected)
 
 async function read_original_firmware(archive, expected)
 {
-    const profile = identify_syborg_firmware(archive.entries.map(entry => entry.name), expected);
+    const { profile, files: selected } = resolve_syborg_firmware(archive.entries.map(entry => entry.name), expected);
     const roles = [];
     const entries = [];
-    for(const [role, file] of Object.entries(profile.firmware_files))
+    for(const [role, file] of Object.entries(selected))
     {
-        const entry = find_entry(archive.entries, file.name, role === "uda");
-        if(!entry) continue;
+        const entry = find_entry(archive.entries, file.name);
         if(entry.size !== file.bytes) throw new Error("Wrong size for " + entry.name);
         entries.push(entry);
         roles.push(role);

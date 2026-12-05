@@ -2,7 +2,7 @@ import { c_string, u32, u32be } from "../android/bytes.js";
 import { sha256_hex } from "../image/sha256.js";
 import { read_sos_rofs } from "./firmware_partitions.js";
 import {
-    find_syborg_profile, SYBORG_FORMAT, SYBORG_FORMAT_VERSION, SYBORG_N8_PROFILE, SYBORG_N8_REFERENCE, SYBORG_PROFILE,
+    find_syborg_profile, syborg_c_seed, syborg_firmware_file, syborg_rofs_layers, SYBORG_FORMAT, SYBORG_FORMAT_VERSION, SYBORG_N8_PROFILE, SYBORG_N8_REFERENCE, SYBORG_PROFILE,
 } from "./syborg_profile.js";
 import { inspect_syborg_xip } from "./syborg_xip.js";
 
@@ -67,17 +67,15 @@ export function parse_syborg_manifest(bytes, expected = undefined)
         invalid("unsupported qembian build revision or source lock");
     }
     check_file_record(build["composition"], "composition", SYBORG_COMPOSITION_NAME, COMPOSITION_LIMIT);
-    if(typeof build["firmware"]?.["uda"] !== "undefined" &&
-        (!profile.firmware_files.uda || !matches_record(build["firmware"]["uda"], profile.firmware_files.uda)))
+    const sources = {};
+    for(const role of ["core", "rofs2", "rofs3", "uda"])
     {
-        invalid("unsupported UDA source fingerprint");
-    }
-    for(const role of ["core", "rofs2", "rofs3"])
-    {
-        if(!matches_record(build["firmware"]?.[role], profile.firmware_files[role]))
-        {
+        const record = build["firmware"]?.[role];
+        if(role === "uda" && record === undefined) continue;
+        const file = syborg_firmware_file(profile, role, record?.["name"]);
+        if(!file || !matches_record(record, file))
             invalid("missing or unsupported source fingerprint for " + role);
-        }
+        sources[role] = file;
     }
 
     const { Z, C, D, E } = profile.drives;
@@ -92,7 +90,7 @@ export function parse_syborg_manifest(bytes, expected = undefined)
     {
         invalid("expected three ordered ROFS layers");
     }
-    profile.rofs_layers.forEach(({ role, source, sha256, assembled_sha256 }, index) => {
+    syborg_rofs_layers(profile, sources).forEach(({ role, source, sha256, assembled_sha256 }, index) => {
         const layer = layers[index];
         if(layer?.["role"] !== role || layer["drive"] !== Z[index] || layer["source"] !== source || layer["sha256"] !== sha256 ||
             layer["assembled_sha256"] !== assembled_sha256)
@@ -106,7 +104,7 @@ export function parse_syborg_manifest(bytes, expected = undefined)
     check_file_record(files?.["rofs"], "rofs", SYBORG_READ_ONLY_FILES.rofs, profile.rofs_window_size);
     check_file_record(files?.["devicetree"], "devicetree", SYBORG_READ_ONLY_FILES.devicetree, DTB_LIMIT);
     const seed = manifest["c_seed"];
-    if((seed !== "blank" && seed !== "factory") || !profile.c_seeds[seed] || !matches_record(files?.["c_seed"], profile.c_seeds[seed]) ||
+    if((seed !== "blank" && seed !== "factory") || !profile.c_seeds[seed] || !matches_record(files?.["c_seed"], syborg_c_seed(profile, seed, sources)) ||
         seed === "factory" && !build["firmware"]["uda"])
     {
         invalid("invalid C: seed fingerprint or missing factory UDA");
@@ -116,6 +114,9 @@ export function parse_syborg_manifest(bytes, expected = undefined)
         const records = { ...files, composition: build["composition"] };
         for(const [role, reference] of Object.entries(SYBORG_N8_REFERENCE))
         {
+            // Regional system images are verified against the selected stock layer hashes below.
+            if(role === "rofs" && (sources.rofs2 !== profile.firmware_files.rofs2 || sources.rofs3 !== profile.firmware_files.rofs3))
+                continue;
             if(records[role]["bytes"] !== reference.bytes || records[role]["sha256"] !== reference.sha256)
                 invalid("unexpected Nokia N8 reference fingerprint for " + role);
         }
@@ -147,18 +148,20 @@ async function check_artifact(bytes, record)
     if(await artifact_digest(bytes) !== record["sha256"]) invalid("SHA-256 mismatch for " + record["name"]);
 }
 
-async function read_syborg_rofs(bytes, profile)
+async function read_syborg_rofs(bytes, profile, expected_layers)
 {
     if(bytes.length <= ROFS_HEADER_SIZE || c_string(bytes, 0, 8) !== "SYBROFS" || bytes[7] ||
         u32(bytes, 8) !== bytes.length - ROFS_HEADER_SIZE || u32(bytes, 12) !== 2 ||
-        u32(bytes, 16) !== profile.rofs_layers.length)
+        u32(bytes, 16) !== expected_layers.length ||
+        profile === SYBORG_N8_PROFILE && bytes.subarray(20 + 12 * expected_layers.length, ROFS_HEADER_SIZE).some(byte => byte !== 0))
     {
         invalid("invalid SYBROFS v2 header");
     }
     let next = ROFS_HEADER_SIZE;
     const layers = [];
-    for(const [index, { role, sha256, assembled_sha256 }] of profile.rofs_layers.entries())
+    for(const [index, layer] of expected_layers.entries())
     {
+        const role = layer["role"];
         const record = 20 + index * 12;
         const offset = ROFS_HEADER_SIZE + u32(bytes, record + 4);
         const size = u32(bytes, record + 8);
@@ -170,7 +173,7 @@ async function read_syborg_rofs(bytes, profile)
         }
         next = Math.ceil(end / ROFS_HEADER_SIZE) * ROFS_HEADER_SIZE;
         const part = read_sos_rofs(bytes.subarray(offset, end), role, 0).bytes;
-        if(part.length !== size || await artifact_digest(part) !== (assembled_sha256 || sha256) ||
+        if(part.length !== size || await artifact_digest(part) !== (layer["assembled_sha256"] || layer["sha256"]) ||
             bytes.subarray(end, next).some(byte => byte !== 0xFF))
         {
             invalid("invalid size, padding or firmware SHA-256 for " + role);
@@ -198,15 +201,16 @@ export async function validate_syborg_artifacts(manifest_bytes, { rom, rofs, dev
         invalid("unexpected " + profile.name + " Syborg device tree");
     }
     const xip = inspect_syborg_xip(rom, profile);
-    const layers = await read_syborg_rofs(rofs, profile);
+    const layers = await read_syborg_rofs(rofs, profile, manifest["rofs_layers"]);
     return { manifest, profile, xip, layers };
 }
 
 /** Serialize the sidecar for locally built files. The command validates it before writing. */
-export function make_syborg_manifest({ rom, rofs, devicetree, c_seed, composition }, seed, has_uda, profile = SYBORG_PROFILE)
+export function make_syborg_manifest({ rom, rofs, devicetree, c_seed, composition }, seed, has_uda, profile = SYBORG_PROFILE, sources = profile.firmware_files)
 {
-    const firmware = Object.fromEntries(Object.entries(profile.firmware_files).filter(([role]) => role !== "uda" || has_uda));
-    const seed_record = profile.c_seeds[seed];
+    const firmware = Object.fromEntries(Object.entries(sources).filter(([role]) => role !== "uda" || has_uda)
+        .map(([role, file]) => [role, { "name": file.name, "bytes": file.bytes, "sha256": file.sha256 }]));
+    const seed_record = syborg_c_seed(profile, seed, sources);
     const manifest = {
         "format": SYBORG_FORMAT,
         "format_version": SYBORG_FORMAT_VERSION,
@@ -222,7 +226,7 @@ export function make_syborg_manifest({ rom, rofs, devicetree, c_seed, compositio
             "composition": describe(SYBORG_COMPOSITION_NAME, composition),
         },
         "drives": profile.drives,
-        "rofs_layers": profile.rofs_layers.map(({ role, source, sha256, assembled_sha256 }, index) => ({
+        "rofs_layers": syborg_rofs_layers(profile, sources).map(({ role, source, sha256, assembled_sha256 }, index) => ({
             "role": role, "source": source, "sha256": sha256, "drive": profile.drives.Z[index], "assembled_sha256": assembled_sha256,
         })),
         "c_seed": seed,

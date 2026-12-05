@@ -3,7 +3,7 @@ import { u16, u32 } from "../android/bytes.js";
 import { find_rofs_file, inspect_fat16_uda, read_sos_rofs, SOS_PREFIX_SIZE } from "./firmware_partitions.js";
 import { fpsx_group_data, parse_fpsx, validate_fpsx_layout } from "./fpsx.js";
 import { rebuild_eka2_rom } from "./rom.js";
-import { SYBORG_N8_PROFILE, SYBORG_PROFILE } from "./syborg_profile.js";
+import { syborg_firmware_file, syborg_rofs_layers, SYBORG_N8_PROFILE, SYBORG_PROFILE } from "./syborg_profile.js";
 
 function extract(container, label, profile)
 {
@@ -16,7 +16,7 @@ function extract(container, label, profile)
 }
 
 /** Match a stock package or produce a model-specific diagnostic for partial packages. */
-export function identify_syborg_firmware(names, expected)
+export function resolve_syborg_firmware(names, expected)
 {
     const is_firmware = name => /\.(?:fpsx|c00|v[\da-z]{2})$/i.test(name);
     const has_5800 = names.some(name => is_firmware(name) && /^RM-?356[_-]/i.test(name));
@@ -27,31 +27,47 @@ export function identify_syborg_firmware(names, expected)
         throw new Error(`This import expects ${expected.model} firmware, found ${detected.model}`);
     const profile = expected || detected;
     if(!profile) throw new Error("Could not identify Nokia 5800 or Nokia N8 firmware");
-    for(const [role, file] of Object.entries(profile.firmware_files))
+    const files = {};
+    for(const [role, reference] of Object.entries(profile.firmware_files))
     {
-        if(names.includes(file.name)) continue;
-        const wrong = names.find(name => name.toLowerCase().includes("." + role + ".") && is_firmware(name));
-        if(wrong)
+        const candidates = names.filter(name => name.toLowerCase().includes("." + role + ".") && is_firmware(name));
+        const part = role === "rofs2" ? "ROFS2 language pack" : role;
+        if(candidates.length > 1 && profile === SYBORG_N8_PROFILE)
+            throw new Error(`Multiple ${profile.model} ${part} files: choose a single product variant`);
+        const file = candidates.map(name => syborg_firmware_file(profile, role, name)).find(Boolean);
+        if(file) files[role] = file;
+        else if(candidates.length)
         {
-            const part = role === "rofs2" ? "ROFS2 language pack" : role + " version";
-            throw new Error(`Wrong ${profile.model} ${part}: expected ${file.name}, got ${wrong}`);
+            if(profile === SYBORG_N8_PROFILE)
+                throw new Error(`Unrecognized ${profile.model} ${part} file: ${candidates[0]}. Choose a stock ${profile.firmware_version} product package with its original filenames`);
+            const label = role === "rofs2" ? part : role + " version";
+            throw new Error(`Wrong ${profile.model} ${label}: expected ${reference.name}, got ${candidates[0]}`);
         }
-        if(role !== "uda") throw new Error(`Missing ${profile.model} ${role}: ${file.name}`);
+        else if(role !== "uda")
+        {
+            const wanted = profile === SYBORG_N8_PROFILE ? "expected stock " + profile.firmware_version : reference.name;
+            throw new Error(`Missing ${profile.model} ${role}: ${wanted}`);
+        }
     }
-    return profile;
+    return { profile, files };
+}
+
+export function identify_syborg_firmware(names, expected)
+{
+    return resolve_syborg_firmware(names, expected).profile;
 }
 
 /** Verify the named firmware files, then identify and extract the expected partitions. */
 export function verify_syborg_firmware(inputs, profile = SYBORG_PROFILE)
 {
-    identify_syborg_firmware(Object.values(inputs).filter(Boolean).map(input => input.name), profile);
+    const { files } = resolve_syborg_firmware(Object.values(inputs).filter(Boolean).map(input => input.name), profile);
     const containers = {};
-    for(const [role, file] of Object.entries(profile.firmware_files))
+    for(const role of Object.keys(profile.firmware_files))
     {
-        const input = inputs[role];
-        if(role === "uda" && input === undefined) continue;
-        if(!input) throw new Error(`Missing ${profile.model} ${role}: ${file.name}`);
-        if(input.name !== file.name) throw new Error(`Wrong ${profile.model} ${role} version: expected ${file.name}, got ${input.name}`);
+        const input = inputs[role], file = files[role];
+        if(role === "uda" && input === undefined && !file) continue;
+        if(!input) throw new Error(`Missing ${profile.model} ${role}`);
+        if(!file || input.name !== file.name) throw new Error(`Wrong ${profile.model} ${role} version: ${input.name}`);
         if(input.bytes.length !== file.bytes || sha256_hex(input.bytes) !== file.sha256)
         {
             throw new Error(`${profile.model} ${role} size or SHA-256 mismatch: ${file.name}`);
@@ -64,7 +80,7 @@ export function verify_syborg_firmware(inputs, profile = SYBORG_PROFILE)
     {
         throw new Error(`${profile.model} flat CORE address or SHA-256 mismatch`);
     }
-    const rofs = profile.rofs_layers.map(({ role, source, sha256 }) => {
+    const rofs = syborg_rofs_layers(profile, files).map(({ role, source, sha256 }) => {
         const label = "SOS+" + role.toUpperCase();
         const data = read_sos_rofs(extract(containers[source], label, profile), `${profile.model} ${label}`).bytes;
         if(sha256_hex(data) !== sha256) throw new Error(`${profile.model} ${label} SHA-256 mismatch`);
@@ -96,5 +112,5 @@ export function verify_syborg_firmware(inputs, profile = SYBORG_PROFILE)
         }
         else uda = { bytes, ...inspect_fat16_uda(bytes, `${profile.model} UDA`) };
     }
-    return { core, rofs, uda, profile };
+    return { core, rofs, uda, profile, files };
 }

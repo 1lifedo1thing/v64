@@ -1,4 +1,6 @@
 // Pinned Syborg profiles. See the Symbian reference builds in docs/.
+import { N8_REGIONAL_FILES } from "./n8_regional_files.js";
+
 export const SYBORG_FORMAT = "v86-symbian-syborg";
 export const SYBORG_FORMAT_VERSION = 1;
 export const SYBORG_MIB = 1024 * 1024;
@@ -130,28 +132,17 @@ export const SYBORG_N8_FIRMWARE_FILES = {
         bytes: 131593310,
         sha256: "beb56bfd9ce71f58eccd21377789061fd6b78a14404fe02ac2a78c94f0b9700f",
     },
-    rofs2: {
-        name: "RM-596_111.040.1511_04.01_Russian_79u_prd.rofs2.fpsx",
-        bytes: 59999064,
-        sha256: "e55320d461c17aaa48d443d019bcc644a8df68114cf74435b72f2ba55ec8491e",
-    },
-    rofs3: {
-        name: "RM-596_111.040.1511_C00.01_79u_prd.rofs3.fpsx",
-        bytes: 25573,
-        sha256: "0592dad6e39fcf58a627fdb26f9db964bbfa6f5cf7159265a15c0bdedf20bf0a",
-    },
-    uda: {
-        name: "RM-596_111.040.1511_U01.01_79u.uda.fpsx",
-        bytes: 124131369,
-        sha256: "c0fef4866808eb276dd8e47c2445bfcb1bd0a78bb567f9cf994b119255228157",
-    },
+    // The first entry in each list belongs to the original 0598998 reference build.
+    rofs2: N8_REGIONAL_FILES.rofs2[0],
+    rofs3: N8_REGIONAL_FILES.rofs3[0],
+    uda: N8_REGIONAL_FILES.uda[0],
 };
 
 const SYBORG_N8_ROFS_LAYERS = [
     { role: "rofs1", source: "core", sha256: "b2ed22860c12f00c1100bc2a8edb6205f2f44e30fac82c17f7c9c8e2fd1f735f",
         assembled_sha256: "8d09f0d24713f7eb5c3be64a137654e05e7c54f8eb751f1229d5c2d6c76d48dc" },
-    { role: "rofs2", source: "rofs2", sha256: "50559817d4398c7e0892659e40a55bf5f0d320861aff46a962b4762d5e731b2f" },
-    { role: "rofs3", source: "rofs3", sha256: "4c29e8ac7310dd3b2132962c95815043f3c014cd2f6f984f746a296bf8515503" },
+    { role: "rofs2", source: "rofs2", sha256: SYBORG_N8_FIRMWARE_FILES.rofs2.image_sha256 },
+    { role: "rofs3", source: "rofs3", sha256: SYBORG_N8_FIRMWARE_FILES.rofs3.image_sha256 },
 ];
 
 export const SYBORG_N8_C_SEEDS = {
@@ -163,7 +154,7 @@ export const SYBORG_N8_C_SEEDS = {
     factory: {
         name: "C-factory-seed.img",
         bytes: 267845632,
-        sha256: "183fac69e52d850145801dbc2425d53af38936e1cda236331e04e49b961be9f8",
+        sha256: SYBORG_N8_FIRMWARE_FILES.uda.image_sha256,
     },
 };
 
@@ -180,6 +171,28 @@ Object.assign(SYBORG_PROFILE, {
 Object.assign(SYBORG_N8_PROFILE, {
     firmware_files: SYBORG_N8_FIRMWARE_FILES, rofs_layers: SYBORG_N8_ROFS_LAYERS, c_seeds: SYBORG_N8_C_SEEDS,
 });
+
+export function syborg_firmware_file(profile, role, name)
+{
+    if(profile === SYBORG_N8_PROFILE && N8_REGIONAL_FILES[role])
+        return N8_REGIONAL_FILES[role].find(file => file.name === name);
+    const file = profile.firmware_files[role];
+    return file && file.name === name ? file : undefined;
+}
+
+export function syborg_rofs_layers(profile, files)
+{
+    return profile.rofs_layers.map(layer => {
+        const digest = files[layer.source]?.image_sha256;
+        return digest ? { ...layer, sha256: digest } : layer;
+    });
+}
+
+export function syborg_c_seed(profile, seed, files)
+{
+    const reference = profile.c_seeds[seed];
+    return seed === "factory" && files.uda?.image_sha256 ? { ...reference, sha256: files.uda.image_sha256 } : reference;
+}
 
 export function find_syborg_profile(id)
 {
