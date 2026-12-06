@@ -22,6 +22,12 @@ import { DEFAULT_FORM, DEFAULT_MEMORY_SIZE, MAX_MEMORY_SIZE, MAX_HEAP_MEMORY_SIZ
 export const FORMAT = "v86-vm";
 export const VERSION = 5;
 
+/** Default video memory for a new VM in the manager, in MiB. @param {string} adapter */
+export function default_vram_mb(adapter)
+{
+    return adapter === "vmware_svga" || adapter === "virtio_gpu" ? 256 : DEFAULT_VGA_MEMORY_SIZE;
+}
+
 /** The UEFI firmware's images (machine.firmware "uefi"; bios/fetch-ovmf.sh) */
 export const UEFI_CODE_URL = "bios/ovmf-code.fd";
 export const UEFI_VARS_URL = "bios/ovmf-vars.fd";
@@ -320,7 +326,9 @@ export function with_defaults(config)
     }
     else c.ios = null;
     if(is_object(c.symbian)) c.symbian = { network: false, network_relay: SYMBIAN_NETWORK_RELAY, ...c.symbian };
-    section("display", { adapter: DEFAULT_FORM.graphics_adapter, vram_mb: DEFAULT_VGA_MEMORY_SIZE, proxy: false, vulkan: "none", displays: 1 });
+    // A saved state whose configuration omitted the size used the original form default.
+    const vram_mb = c.initial_state || c.suspended ? DEFAULT_VGA_MEMORY_SIZE : default_vram_mb(c.display?.adapter);
+    section("display", { adapter: DEFAULT_FORM.graphics_adapter, vram_mb, proxy: false, vulkan: "none", displays: 1 });
     c.network = Array.isArray(c.network) ? c.network.map(n => Object.assign(default_network(), n)) : [default_network()];
     section("sound", { device: "sb16", mute: false });
     c.usb = is_object(c.usb) ? Object.assign({ controller: "uhci", tablet: true, disks: [] }, c.usb) : null;

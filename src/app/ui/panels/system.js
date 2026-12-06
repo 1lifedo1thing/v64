@@ -6,7 +6,7 @@ import { confirm, h } from "../dom.js";
 import { image_picker } from "../image_picker.js";
 import { ARM_MACHINE_TYPES, DEFAULT_CPU_PROFILES } from "../../../machine_options.js";
 import { disk_id, reset_disk } from "../../browser_disks.js";
-import { uefi_vars_template } from "../../vm_config.js";
+import { default_vram_mb, uefi_vars_template } from "../../vm_config.js";
 
 /** @typedef {import("../settings.js").PanelContext} PanelContext */
 
@@ -250,6 +250,9 @@ export function advanced_panel(ctx)
                 v => v === null ? "The CPU's own" : "Level " + v + (v === 2 ? " (Windows NT 4)" : "")),
         check_field("Mouse off at the start", a.mouse_disabled, value => ctx.set("advanced.mouse_disabled", value)),
         image_picker({ label: "Start from a saved state", role: "file", optional: true, image: c.initial_state, store: ctx.store,
-            on_change: image => ctx.edit(next => { next.initial_state = image; if(image === null && next.display.vram_mb === null) next.display.vram_mb = 8; }) }),
+            on_change: image => ctx.edit(next => {
+                next.initial_state = image;
+                if(image === null && next.display.vram_mb === null) next.display.vram_mb = default_vram_mb(next.display.adapter);
+            }) }),
     ];
 }

@@ -33,6 +33,15 @@ import { MAX_ARRAY_BUFFER_SIZE_MB } from "../../browser/vm_options.js";
 /** @typedef {import("../vm_config.js").Image} Image */
 /** @typedef {import("../disk_service_client.js").Service} Service */
 
+/** @type {Map<string, import("../guest_presets.js").Preset[]>} */
+const systems = new Map();
+for(const p of PRESETS)
+{
+    const name = p.edition?.system || p.name;
+    if(!systems.has(name)) systems.set(name, []);
+    systems.get(name).push(p);
+}
+
 const IOS_NAME = `${N90_RESTORE.name} · iOS ${N90_RESTORE.version}`;
 const restore_value = profile => profile ? `${profile.model}/${profile.build}` : "";
 const SOURCES = [
@@ -598,20 +607,20 @@ export function open_wizard(options)
                     a.entry = value;
                     void check_parts();
                 });
-            const ROLES = { device: entry?.kind === "emulator" ? "System image" : "Phone images", gsi: "GSI",
-                debug_ramdisk: "Debug vendor ramdisk (optional)" };
-            const details = entry ? [
-                h("p", null, h("small.reason", null, entry.notes)),
-                h("table.hardware.catalog-parts", null, h("tbody", null, entry.parts.map(p => h("tr", null,
-                    h("th", null, ROLES[p.role]),
-                    h("td", null, h("a", { href: p.url, target: "_blank", rel: "noopener" }, p.name), " ", format_size(p.size)),
-                    h("td", { "data-role": p.role }, a.checks[p.role] || (p.optional ? "" : "needed"))))))] : null;
-            const input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".zip,application/zip", multiple: true, "aria-label": "Android image package" }));
+            const labels = { device: entry?.kind === "emulator" ? "Emulator system image" : "Cuttlefish device images",
+                gsi: "Android system image (GSI)", debug_ramdisk: "Debug vendor ramdisk" };
+            const parts = entry?.parts.filter(p => !p.optional || a.checks[p.role]);
+            const downloads = parts && h("ul.catalog-parts", { "aria-label": "Image downloads" }, parts.map(p => h("li", null,
+                h("a", { href: p.url, target: "_blank", rel: "noopener", title: p.name }, labels[p.role]),
+                h("small.reason", null, format_size(p.size)),
+                a.checks[p.role] ? h("span", { "data-role": p.role }, a.checks[p.role]) : null)));
+            const multiple = !entry || entry.kind === "gsi";
+            const input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: ".zip,application/zip", multiple, "aria-label": "Android image package" }));
             input.addEventListener("change", () => { if(input.files && input.files.length) take_files(Array.from(input.files)); });
             const gsi = a.info && a.info.gsi;
-            const zone = h("div.drop-zone", { tabindex: "0" }, details,
-                h("p", null, "Drop the files here, or choose them: ", input),
-                h("p", null, h("small.reason", null, "v64 reads the files in this browser without uploading them.")),
+            const prompt = entry?.kind === "gsi" ? "Choose or drop both ZIP files" : multiple ? "Choose or drop ZIP files" : "Choose or drop the ZIP file";
+            const zone = h("div.drop-zone", { tabindex: "0" }, downloads,
+                h("p", null, h("label", null, prompt, " ", input)),
                 a.file || a.gsi ? h("p", { role: "status" }, [a.file, a.gsi].filter(Boolean).map(f => f.name + " (" + format_size(f.size) + ")").join(" and ") + ": " +
                     (a.error ? "" : a.info ? a.info.text + (gsi ? ", running the GSI's Android " + gsi.release + " (" + gsi.fingerprint + ")" : "") +
                         "; its disk: " + format_size(a.info.disk_size(a.userdata_gib)) : "reading…")) : null,
@@ -635,16 +644,21 @@ export function open_wizard(options)
         const system_step = () =>
         {
             const p = /** @type {import("../guest_presets.js").Preset} */ (preset(state.preset));
-            const list = h("ul.preset-list", { role: "listbox", "aria-label": "Systems" }, PRESETS.map(q => h("li", {
-                role: "option", tabindex: "0", "aria-selected": q.id === state.preset ? "true" : "false", class: q.id === state.preset ? "selected" : "",
-                dataset: { preset: q.id },
-                onclick: () => { choose_preset(q.id); render(); },
-                onkeydown: e => { if(e.key === "Enter" || e.key === " ") { e.preventDefault(); choose_preset(q.id); render(); } },
-            }, h("span", null, q.name), q.verified ? null : h("span.badge", null, "not verified"))));
+            const name = p.edition?.system || p.name;
+            const select = id => { choose_preset(id); render(); };
+            const list = h("ul.preset-list", { role: "listbox", "aria-label": "Systems" }, Array.from(systems, ([system, editions]) => {
+                const selected = system === name;
+                const id = selected ? p.id : editions[0].id;
+                return h("li", { role: "option", tabindex: "0", "aria-selected": String(selected), class: selected ? "selected" : "",
+                    dataset: { preset: id, sourceFocus: editions[0].id }, onclick: () => select(id),
+                    onkeydown: e => { if(e.key === "Enter" || e.key === " ") { e.preventDefault(); select(id); } },
+                }, system);
+            }));
             const fits = state.source === "later" || p.install.includes(/** @type {any} */ (state.source));
             return h("div.preset-pane", null, list, h("div.preset-detail", null,
-                h("h3", null, p.name),
-                h("p", null, p.verified ? "Verified: " + p.basis : h("strong", null, "Not verified: "), p.verified ? null : p.basis),
+                h("h3", null, name),
+                p.edition ? h("label.field", null, "Windows architecture", source_select("Windows architecture", p.id,
+                    systems.get(name).map(q => ({ value: q.id, title: q.edition.bits + "-bit" })), select)) : null,
                 h("p", null, "Installation: " + p.install_text),
                 fits ? null : h("p.error", null, "This system is usually installed another way: " + p.install_text),
                 h("table.hardware", null, h("tbody", null, hardware_rows(preset_config(p, { name: "x" })).filter(([name]) => !/^(Hard disk|CD|Floppy|UART)/.test(name))
@@ -808,7 +822,6 @@ export function open_wizard(options)
             const p = /** @type {import("../guest_presets.js").Preset} */ (preset(state.preset));
             return [
                 h("h3", null, config.name),
-                p.verified ? null : h("p.error", null, "This system's settings are not verified: " + p.basis),
                 h("table.hardware", null, h("tbody", null, hardware_rows(config).map(([name, value]) => h("tr", null, h("th", null, name), h("td", null, value))))),
                 p.checklist.length ? [h("h4", null, "After the installation"), h("ul", null, p.checklist.map(c => h("li", null, c)))] : null,
             ];

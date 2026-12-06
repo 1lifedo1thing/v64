@@ -6,8 +6,9 @@
 // the systems' documents (docs/dos.md, windows-31x.md, windows-9x.md,
 // windows-nt.md, multicore.md, x86-64.md, gpu-devices.md, aarch64.md).
 
-import { new_config } from "./vm_config.js";
+import { default_vram_mb, new_config } from "./vm_config.js";
 import { DEFAULT_GLES_VERSION } from "../android/devices.js";
+import { Q35_PAGE_DEVICES } from "../browser/vm_options.js";
 import { fitted } from "./vm_model.js";
 
 /** @typedef {import("./vm_config.js").VMConfig} VMConfig */
@@ -16,6 +17,7 @@ import { fitted } from "./vm_model.js";
  * @typedef {Object} Preset
  * @property {string} id
  * @property {string} name
+ * @property {{system: string, bits: number}} [edition] Windows editions grouped in the system picker
  * @property {string} guest the configuration's guest (its family)
  * @property {boolean} verified
  * @property {string} basis the document or test it rests on; for one not verified, the closest verified one
@@ -46,10 +48,11 @@ function pc(h)
         c.cpu.type = h.cpu || "x86";
         c.cpu.cores = h.cores || 1;
         c.memory.mb = h.memory;
-        c.machine.type = "i440fx";
+        c.machine.type = h.q35 ? "q35" : "i440fx";
+        if(h.q35) Object.assign(c.machine, Q35_PAGE_DEVICES);
         c.machine.acpi = !!h.acpi;
         c.display.adapter = h.adapter || "bochs_vga";
-        c.display.vram_mb = h.vram || 8;
+        c.display.vram_mb = h.vram ?? default_vram_mb(c.display.adapter);
         c.network[0].device = h.nic || "ne2k";
         if(c.network[0].device === "none") { c.network[0].backend = "none"; c.network[0].relay_url = ""; }
         c.sound.device = h.sound || "sb16";
@@ -59,24 +62,44 @@ function pc(h)
         c.usb = h.tablet ? { controller: h.usb || "uhci", tablet: true, disks: [] } : null;
         // (Windows 11's machine: Q35 with AHCI, UEFI with Secure Boot and
         // Microsoft's keys, a TPM 2.0: docs/uefi.md, docs/tpm.md)
-        if(h.q35) c.machine.type = "q35";
         if(h.uefi) c.machine.firmware = "uefi";
         if(h.secure_boot) Object.assign(c.machine, { secure_boot: true, secure_boot_keys: "microsoft" });
         if(h.tpm) c.tpm = { state: null };
     };
 }
 
-const WINDOWS_81 = {
-    cpu: "x86_64", memory: 2048 * MB, cores: 2, adapter: "vmware_svga", vram: 16, nic: "e1000", sound: "hd_audio", acpi: true, tablet: true, usb: "xhci",
+const XP_PC = { memory: 2048 * MB, q35: true, acpi: true, vram: 16, tablet: true, usb: "ehci" };
+const XP_INSTALL = "Use XP media with the Intel ICH9 AHCI driver for the selected architecture. For standard XP media or an existing IDE disk, choose i440FX under Customize hardware.";
+const MODERN_WINDOWS_PC = {
+    cpu: "x86_64", memory: 2048 * MB, cores: 2, q35: true, adapter: "vmware_svga",
+    nic: "e1000", sound: "hd_audio", acpi: true, tablet: true, usb: "xhci",
 };
 const WINDOWS_81_CHECKLIST = [
     "Display driver, one of: VMware Tools 13.1.5's vm3d (install KB2919355 first), or the test-signed viogpudo 0.1.240 (2D only)",
     "Set the display driver's TDR timeout to 60 seconds",
-    "Before moving the disk from IDE to Q35 (AHCI), enable storahci",
 ];
-const WINDOWS_81_ISSUES = [
-    "Too slow without the JIT (do not turn it off)",
-];
+const ANDROID_X86_PC = { memory: 2048 * MB, cores: 2, q35: true, acpi: true, adapter: "virtio_gpu",
+    nic: "virtio", sound: "hd_audio", tablet: true, usb: "xhci" };
+
+/** @param {string} system @param {string} id32 @param {string} id64 @param {string} usb @returns {Preset[]} */
+function modern_windows_editions(system, id32, id64, usb)
+{
+    return [64, 32].map(bits => {
+        const tested = system === "Windows 8.1" && bits === 64;
+        // The 32-bit editions of 8.1 and 10 also need NX, exposed by v86's x86_64 CPU.
+        const needs_nx = system === "Windows 8.1" || system === "Windows 10";
+        const cpu = bits === 64 || needs_nx ? "x86_64" : "x86";
+        return {
+            id: bits === 64 ? id64 : id32, name: system + " (" + bits + "-bit)", edition: { system, bits }, guest: "windows",
+            verified: tested, basis: tested ? "tests/x64/windows_boot.mjs, docs/q35.md, docs/windows-nt.md" :
+                "Based on the Windows 8.1 x64 hardware in docs/q35.md; this edition is not verified",
+            install: ["cdrom", "disk"], install_text: "Use a " + bits + "-bit installation ISO or an existing " + bits + "-bit system disk.",
+            disk_mb: 32 * GB, disk_location: "service", hardware: pc({ ...MODERN_WINDOWS_PC, cpu, usb }),
+            checklist: tested ? WINDOWS_81_CHECKLIST : [],
+            issues: ["Enable the AHCI driver before moving an existing IDE installation to Q35."],
+        };
+    });
+}
 
 /** @type {Preset[]} */
 export const PRESETS = [
@@ -115,35 +138,35 @@ export const PRESETS = [
         hardware: pc({ memory: 512 * MB, vram: 16 }),
     },
     {
-        id: "windowsxp", name: "Windows XP", guest: "windowsnt", verified: true, basis: "the owner's XP performance gate (tests/ir/performance/xp_boot.mjs)",
-        install: ["cdrom"], install_text: "From the CD", disk_mb: 4 * GB, disk_location: "memory",
+        id: "windowsxp", name: "Windows XP (32-bit)", edition: { system: "Windows XP", bits: 32 },
+        guest: "windowsnt", verified: false, basis: "tests/ir/performance/xp_boot.mjs covers i440FX with IDE; XP on Q35 is not verified",
+        install: ["cdrom", "disk"], install_text: XP_INSTALL, disk_mb: 4 * GB, disk_location: "memory",
         checklist: ["GeForce 6800 GT: install the NVIDIA XP driver and restart Windows before testing DirectX",
             "Native NVIDIA graphics use Windows' DirectX DLLs; the d3d8/d3d9/ddraw DLLs from driver.iso are for the separate graphics proxy"],
-        issues: ["Keep the x86 CPU: x86_64 makes XP use its PAE kernel", "XP's and 2000's ACPI HAL is not verified: one core only"],
-        hardware: pc({ memory: 2048 * MB, vram: 16, tablet: true, usb: "ehci" }),
+        issues: ["The existing Standard PC image uses one core. Selecting an x86_64 CPU makes 32-bit XP use its PAE kernel."],
+        hardware: pc(XP_PC),
     },
     {
-        id: "windows81", name: "Windows 8.1 (x64)", guest: "windows", verified: true,
-        basis: "tests/x64/windows_boot.mjs, docs/windows-nt.md (from an existing image; installing from the CD in v86 is not verified)",
-        install: ["disk", "cdrom"], install_text: "An existing hard disk image", disk_mb: 32 * GB, disk_location: "service",
-        checklist: WINDOWS_81_CHECKLIST, issues: WINDOWS_81_ISSUES, hardware: pc(WINDOWS_81),
+        id: "windowsxp_x64", name: "Windows XP (64-bit)", edition: { system: "Windows XP", bits: 64 },
+        guest: "windowsnt", verified: false, basis: "XP on i440FX (docs/windows-nt.md); XP Professional x64 on Q35 is not verified",
+        install: ["cdrom", "disk"], install_text: "Windows XP Professional x64 Edition. " + XP_INSTALL,
+        disk_mb: 8 * GB, disk_location: "browser", checklist: [], issues: [],
+        hardware: pc({ ...XP_PC, cpu: "x86_64" }),
     },
+    ...modern_windows_editions("Windows Vista", "windowsvista_x86", "windowsvista_x64", "ehci"),
+    ...modern_windows_editions("Windows 7", "windows7_x86", "windows7", "ehci"),
+    ...modern_windows_editions("Windows 8.1", "windows81_x86", "windows81", "xhci"),
+    ...modern_windows_editions("Windows 10", "windows10_x86", "windows10_x64", "xhci"),
     {
-        id: "windows11", name: "Windows 11 (x64)", guest: "windows", verified: false,
+        id: "windows11", name: "Windows 11 (64-bit)", guest: "windows", verified: false,
         basis: "Windows 8.1's devices (tests/x64/windows_boot.mjs), its Setup under Secure Boot with Microsoft's keys " +
             "(tests/uefi/windows_setup.mjs), the TPM 2.0 (docs/tpm.md); Windows 11 itself was never tried here",
         install: ["cdrom", "disk"], install_text: "From the CD", disk_mb: 64 * GB, disk_location: "service",
-        checklist: WINDOWS_81_CHECKLIST.slice(0, 2), issues: WINDOWS_81_ISSUES.concat([
+        checklist: [], issues: [
             "Windows 11 asks for a supported processor model: v86's is not on Microsoft's list",
             "No DirectX 12 / WDDM 2.0 display driver",
-        ]),
-        hardware: pc(Object.assign({}, WINDOWS_81, { memory: 4096 * MB, q35: true, uefi: true, secure_boot: true, tpm: true })),
-    },
-    {
-        id: "windows7", name: "Windows Vista / 7 / 10", guest: "windows", verified: false,
-        basis: "Windows 8.1's settings; Vista's installation CD only starts, 7 and 10 were never tried",
-        install: ["cdrom"], install_text: "From the CD", disk_mb: 32 * GB, disk_location: "service",
-        checklist: WINDOWS_81_CHECKLIST, issues: WINDOWS_81_ISSUES, hardware: pc(Object.assign({}, WINDOWS_81, { usb: "ehci" })),
+        ],
+        hardware: pc({ ...MODERN_WINDOWS_PC, memory: 4096 * MB, uefi: true, secure_boot: true, tpm: true }),
     },
     {
         id: "linux", name: "Linux (32-bit)", guest: "linux", verified: true, basis: "Linux 4.16, 6.8, 6.18: docs/multicore.md, docs/acpi.md, docs/q35.md",
@@ -170,6 +193,7 @@ export const PRESETS = [
             c.cpu.cores = 4;
             c.memory.mb = 1024 * MB;
             c.display.adapter = "virtio_gpu";
+            c.display.vram_mb = default_vram_mb(c.display.adapter);
             c.network[0].device = "virtio";
             c.sound.device = "none";
         },
@@ -211,6 +235,7 @@ export const PRESETS = [
             c.cpu.cores = 4;
             c.memory.mb = 1536 * MB;
             c.display.adapter = "virtio_gpu";
+            c.display.vram_mb = default_vram_mb(c.display.adapter);
             // (gfxstream: the official images' own drivers, vulkan.ranchu and ANGLE; Venus needs
             // initrd-venus.img's libvulkan; SwiftShader's desktop takes too long to draw)
             c.display.proxy = true;
@@ -250,21 +275,21 @@ export const PRESETS = [
     },
     {
         id: "android_x86_64", name: "Android (x86_64)", guest: "android", verified: false,
-        basis: "Linux (x86_64)'s hardware (Alpine 3.24: docs/x86-64.md, docs/gpu-devices.md); Android-x86 was never tried here",
+        basis: "Q35 with AHCI (docs/q35.md) and virtio-gpu (docs/gpu-devices.md); Android-x86 was never tried here",
         install: ["cdrom"], install_text: "From Android-x86's 64-bit ISO (android-x86.org, up to Android 9.0): its installer puts it on the hard disk. " +
             "Google's x86_64 emulator images do not boot (from Android 8.0 they draw only through the emulator's host GLES)",
         disk_mb: 8 * GB, disk_location: "browser", checklist: ["Install to the hard disk from the ISO's menu (ext4, with GRUB)"],
         issues: ["Not tried on v64", "Graphics: virtio-gpu's 3D (virgl) or the guest's own software rendering"],
-        hardware: pc({ cpu: "x86_64", memory: 2048 * MB, cores: 2, adapter: "virtio_gpu", nic: "virtio", sound: "hd_audio", acpi: true, tablet: true, usb: "xhci" }),
+        hardware: pc({ ...ANDROID_X86_PC, cpu: "x86_64" }),
     },
     {
         id: "android_x86", name: "Android (x86)", guest: "android", verified: false,
-        basis: "Linux (32-bit)'s hardware (docs/multicore.md, docs/acpi.md); Android-x86 was never tried here",
+        basis: "Q35 with AHCI (docs/q35.md) and virtio-gpu (docs/gpu-devices.md); Android-x86 was never tried here",
         install: ["cdrom"], install_text: "From Android-x86's 32-bit ISO (android-x86.org, up to Android 9.0): its installer puts it on the hard disk. " +
             "Google's x86 emulator images do not boot (from Android 8.0 they draw only through the emulator's host GLES)",
         disk_mb: 8 * GB, disk_location: "browser", checklist: ["Install to the hard disk from the ISO's menu (ext4, with GRUB)"],
         issues: ["Not tried on v64", "Graphics: virtio-gpu's 3D (virgl) or the guest's own software rendering"],
-        hardware: pc({ memory: 2048 * MB, cores: 2, adapter: "virtio_gpu", nic: "virtio", sound: "hd_audio", acpi: true, tablet: true, usb: "xhci" }),
+        hardware: pc(ANDROID_X86_PC),
     },
     {
         id: "other", name: "Other", guest: "other", verified: false, basis: "the old page's machine without changes",

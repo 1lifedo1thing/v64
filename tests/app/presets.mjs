@@ -43,7 +43,8 @@ test("every preset: a valid configuration the library accepts, with its new disk
         assert(p.verified || p.id === "other" || /never|only starts|not verified/i.test(p.basis), p.id + ": an unverified preset says so");
     }
     const unverified = PRESETS.filter(p => !p.verified).map(p => p.id);
-    assert.deepEqual(unverified, ["windows11", "windows7", "android_x86_64", "android_x86", "other"]);
+    assert.deepEqual(unverified, ["windowsxp", "windowsxp_x64", "windowsvista_x64", "windowsvista_x86", "windows7", "windows7_x86", "windows81_x86",
+        "windows10_x64", "windows10_x86", "windows11", "android_x86_64", "android_x86", "other"]);
     console.log("    " + PRESETS.length + " presets, not verified: " + unverified.join(", "));
 });
 
@@ -58,31 +59,58 @@ test("the presets' hardware (the plan's table)", () =>
     assert.deepEqual(row("dos"), ["x86", "i440fx", 64, 1, "bochs_vga", 8, "ne2k", "sb16", false]);
     assert.deepEqual(row("windows98"), ["x86", "i440fx", 256, 1, "bochs_vga", 16, "ne2k", "sb16", false]);
     assert.deepEqual(row("windows95"), ["x86", "i440fx", 64, 1, "bochs_vga", 16, "ne2k", "sb16", false]);
-    assert.deepEqual(row("windowsxp"), ["x86", "i440fx", 2048, 1, "bochs_vga", 16, "ne2k", "sb16", false]);
-    assert.deepEqual(row("windows81"), ["x86_64", "i440fx", 2048, 2, "vmware_svga", 16, "e1000", "hd_audio", true]);
-    assert.deepEqual(row("windows7"), row("windows81"), "Vista, 7 and 10: Windows 8.1's hardware");
+    assert.deepEqual(row("windowsxp"), ["x86", "q35", 2048, 1, "bochs_vga", 16, "ne2k", "sb16", true]);
+    assert.deepEqual(row("windowsxp_x64"), ["x86_64", "q35", 2048, 1, "bochs_vga", 16, "ne2k", "sb16", true]);
+    for(const [id, cpu, usb] of [
+        ["windowsvista_x86", "x86", "ehci"], ["windowsvista_x64", "x86_64", "ehci"],
+        ["windows7_x86", "x86", "ehci"], ["windows7", "x86_64", "ehci"],
+        ["windows81_x86", "x86_64", "xhci"], ["windows81", "x86_64", "xhci"],
+        ["windows10_x86", "x86_64", "xhci"], ["windows10_x64", "x86_64", "xhci"], ["windows11", "x86_64", "xhci"],
+    ])
+    {
+        const config = preset_config(preset(id));
+        assert.deepEqual(row(id), [cpu, "q35", id === "windows11" ? 4096 : 2048, 2, "vmware_svga", 256, "e1000", "hd_audio", true], id);
+        const options = config_to_options(config, ENV);
+        assert.deepEqual([options.cpu_type, options.cpu_cores, options.parallel, options.machine_type, options.graphics_adapter],
+            [cpu, 2, "auto", "q35", "vmware_svga"], id);
+        assert.equal(options.vram_size, 256 << 20, id);
+        assert.deepEqual(config.usb, { controller: usb, tablet: true, disks: [] }, id);
+    }
     // (Windows 11: Q35 with UEFI, Secure Boot with Microsoft's keys, a TPM 2.0, 4 GiB)
-    assert.deepEqual(row("windows11"), ["x86_64", "q35", 4096, 2, "vmware_svga", 16, "e1000", "hd_audio", true]);
     const w11 = preset_config(preset("windows11"));
     assert.deepEqual([w11.machine.firmware, w11.machine.secure_boot, w11.machine.secure_boot_keys, w11.tpm, w11.usb.controller],
         ["uefi", true, "microsoft", { state: null }, "xhci"]);
     assert.equal(preset("windows11").disk_mb, 64 * 1024, "Windows 11's 64 GB");
     assert.deepEqual(row("linux"), ["x86", "i440fx", 512, 1, "bochs_vga", 8, "ne2k", "sb16", true]);
-    assert.deepEqual(row("linux64"), ["x86_64", "i440fx", 1024, 2, "virtio_gpu", 8, "virtio", "sb16", true]);
-    assert.deepEqual(row("linux_arm64"), ["arm64", "virt", 1024, 4, "virtio_gpu", 8, "virtio", "none", false]);
-    assert.deepEqual(row("android16"), ["arm64", "virt", 1536, 4, "virtio_gpu", 8, "virtio+virtio+virtio", "virtio", false]);
+    assert.deepEqual(row("linux64"), ["x86_64", "i440fx", 1024, 2, "virtio_gpu", 256, "virtio", "sb16", true]);
+    assert.deepEqual(row("linux_arm64"), ["arm64", "virt", 1024, 4, "virtio_gpu", 256, "virtio", "none", false]);
+    assert.deepEqual(row("android16"), ["arm64", "virt", 1536, 4, "virtio_gpu", 256, "virtio+virtio+virtio", "virtio", false]);
     assert.deepEqual(row("linux_arm32"), ["arm32", "virt", 512, 2, "none", 8, "virtio", "none", false]);
     assert.deepEqual(row("android7_arm32"), ["arm32", "ranchu", 1024, 2, "none", 8, "virtio", "none", false]);
-    assert.deepEqual(row("android_x86_64"), ["x86_64", "i440fx", 2048, 2, "virtio_gpu", 8, "virtio", "hd_audio", true]);
-    assert.deepEqual(row("android_x86"), ["x86", "i440fx", 2048, 2, "virtio_gpu", 8, "virtio", "hd_audio", true]);
+    for(const cpu of ["x86", "x86_64"])
+    {
+        const id = "android_" + cpu;
+        assert.deepEqual(row(id), [cpu, "q35", 2048, 2, "virtio_gpu", 256, "virtio", "hd_audio", true]);
+        const options = config_to_options(preset_config(preset(id)), ENV);
+        assert.deepEqual([options.cpu_type, options.machine_type, options.parallel, options.graphics_adapter, options.vram_size],
+            [cpu, "q35", "auto", "virtio_gpu", 256 << 20]);
+    }
     assert.equal(preset_config(preset("windowsnt4")).advanced.cpuid_level, 2);
-    // the USB tablet: XP, Vista to 8.1, Linux, Android-x86; not DOS, Windows 3.x, 9x, NT 4, 2000 or the ARM machines
-    const tablet = PRESETS.filter(p => preset_config(p).usb).map(p => p.id);
-    assert.deepEqual(tablet, ["windowsxp", "windows81", "windows11", "windows7", "linux", "linux64", "android_x86_64", "android_x86"]);
-    assert.deepEqual(preset_config(preset("windows81")).usb, { controller: "xhci", tablet: true, disks: [] });
-    // (xHCI for the systems with its driver; EHCI for XP to 7, whose drivers have none)
-    assert.deepEqual(["windowsxp", "windows7", "windows81", "linux", "linux64"].map(id => preset_config(preset(id)).usb.controller),
-        ["ehci", "ehci", "xhci", "xhci", "xhci"]);
+    const other_tablets = PRESETS.filter(p => !p.edition && p.id !== "windows11" && preset_config(p).usb).map(p => p.id);
+    assert.deepEqual(other_tablets, ["linux", "linux64", "android_x86_64", "android_x86"]);
+    assert.deepEqual(["windowsxp", "windowsxp_x64", "linux", "linux64"].map(id => preset_config(preset(id)).usb.controller),
+        ["ehci", "ehci", "xhci", "xhci"]);
+});
+
+test("VMware SVGA II and virtio-gpu default to 256 MB and respect a later video memory choice", () =>
+{
+    for(const adapter of ["vmware_svga", "virtio_gpu"])
+    {
+        const selected = change(new_config(), "display.adapter", adapter).config;
+        assert.equal(selected.display.vram_mb, 256);
+        const smaller = change(selected, "display.vram_mb", 16).config;
+        assert.equal(config_to_options(fitted(smaller).config, ENV).vram_size, 16 << 20);
+    }
 });
 
 test("GeForce selection: supported memory and dedicated ROM", () =>
@@ -233,7 +261,7 @@ test("change: Android's bootloader follows the machine and Vulkan", () =>
 test("the summary's rows: Android's display and sound", () =>
 {
     const rows = Object.fromEntries(hardware_rows(preset_config(preset("android16"))));
-    assert.equal(rows["Display"], "virtio-gpu, 8 MB, Vulkan (gfxstream)");
+    assert.equal(rows["Display"], "virtio-gpu, 256 MB, Vulkan (gfxstream)");
     assert.equal(rows["Sound"], "virtio-snd");
     assert.equal(rows["Android boot"], "from the first disk (cf_arm64_only_phone), gfxstream");
     assert.equal(Object.fromEntries(hardware_rows(preset_config(preset("dos"))))["Sound"], "Sound Blaster 16");

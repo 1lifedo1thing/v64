@@ -10,7 +10,7 @@
  * @typedef {{name: string, role: "device" | "gsi" | "debug_ramdisk", page: string, url: string, size: number, sha256: string,
  *     optional?: boolean}} CatalogPart
  * @typedef {{id: string, title: string, android: string, api: number, abi: string, kind: "cuttlefish" | "gsi" | "emulator", device: string,
- *     parts: CatalogPart[], gpu: string, verified: string, license: string, notes: string}} CatalogEntry
+ *     parts: CatalogPart[], gpu: string, verified: string, license: string}} CatalogEntry
  */
 
 const CF_BUILD = "15581820";
@@ -51,13 +51,11 @@ export const ANDROID_CATALOG = {
                 url: "https://dl.google.com/developers/android/cinnamonbun/images/gsi/aosp_arm64-exp-CP3A.260905.010-16176746-4a869a69.zip", size: 1166864309,
                 sha256: "4a869a6959a50fee15ff871ce378853ced4485f2aa456eb64dbdbf7a2c0408aa" }, CF_DEVICE],
             verified: "QEMU (HVF): boot_completed in 22 s (docs/plan/android-images-plan.md I0.2)", license: AOSP_LICENSE + "; the GSI under the terms on its release page",
-            notes: "Google's Generic System Image (QPR1, CP3A.260905.010) on the Android 16 phone: both files. 64-bit apps.",
         },
         {
             id: "android16-cuttlefish", title: "Android 16", android: "16 QPR2", api: 36, abi: "arm64-v8a",
             kind: "cuttlefish", device: "cf_arm64_only_phone", parts: [CF_DEVICE, CF_DEBUG_RAMDISK], gpu: "swiftshader",
             verified: "QEMU (HVF): boot_completed in 19-29 s; v64: docs/plan/android-images-plan.md I3", license: AOSP_LICENSE,
-            notes: "AOSP's phone for virtual machines (QPR2, build " + CF_BUILD + "). 64-bit apps.",
         },
         {
             id: "android7-emulator", title: "Android 7.1 (32-bit)", android: "7.1.1", api: 25, abi: "armeabi-v7a",
@@ -65,7 +63,6 @@ export const ANDROID_CATALOG = {
             parts: [{ name: "armeabi-v7a-25_r18.zip", role: "device", page: SDK_PAGE, url: SDK_REPOSITORY + "armeabi-v7a-25_r18.zip",
                 size: 952973150, sha256: "0e888e3141ec4bf55494cbbb268e91fab60de7bf5163f85a40a4bab7e31032ff" }],
             verified: "v64: boot_completed (docs/plan/aarch32-plan.md R7.1)", license: "Android SDK system image (Google APIs): the Android SDK License Agreement",
-            notes: "The Android Emulator's system image (Google APIs). The guest draws with the CPU.",
         },
     ],
 };

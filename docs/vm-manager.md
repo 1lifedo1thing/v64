@@ -15,27 +15,33 @@ settings, rename, export, delete.
 
 - **New virtual machine…** opens the wizard: where the system comes from (a
   CD or floppy image, an installed hard disk image, a kernel and initrd, an
-  Android image package (below), [iPhone firmware](ios.md), [Nokia N8 firmware](symbian-n8-belle-reference.md), or later), the system (a preset: DOS, Windows 3.x to 8.1, Linux 32-bit,
+  Android image package (below), [iPhone firmware](ios.md), [Nokia N8 firmware](symbian-n8-belle-reference.md), or later), the system (a preset: DOS, Windows 3.x to 11, Linux 32-bit,
   x86_64, arm64 and ARM 32-bit, Android arm64, ARM 32-bit, x86_64 and x86 (the last two not verified: Android-x86's
   ISOs, never tried here), or other), the name, the hard disk, and a
-  summary. A preset sets all the hardware; it says whether that setting was
-  verified, how the system is installed, the steps after the installation
-  and its known problems. "Customize hardware…" opens the settings dialog
+  summary. Both Android-x86 presets use Q35 with AHCI, two cores and virtio-gpu with
+  256 MiB of video memory. For Windows XP, Vista, 7, 8.1 and 10, select the version and then the
+  architecture of your installation media. Both editions of 8.1 and 10 use the
+  x86_64 virtual CPU for NX. Both XP editions default to one core and Q35. XP
+  installation media need a matching Intel ICH9 AHCI driver (`8086:2922`).
+  For standard XP media or an IDE installation, select **Customize hardware… →
+  Machine and firmware → Machine → i440FX (IDE, PCI)**. Vista through 11 default to two cores with automatic
+  parallel execution, Q35 with AHCI and VMware SVGA II with 256 MiB of video memory. The preset shows the
+  installation steps and known problems. "Customize hardware…" opens the settings dialog
   before the machine is made. The iPhone source opens its own firmware keys
   and NAND steps with fixed hardware. The network card follows the system's own
   drivers: the NE2000 up to Windows XP and 32-bit Linux, the Intel PRO/1000
-  MT (e1000) for Windows Vista to 8.1, virtio-net for Linux x86_64 and the
+  MT (e1000) for Windows Vista to 11, virtio-net for Linux x86_64 and the
   ARM machines. So does the sound card: the Sound Blaster 16 up to XP, HD
-  Audio for Vista to 8.1 ([sound.md](sound.md)). A sound card of "None" is
+  Audio for Vista to 11 ([sound.md](sound.md)). A sound card of "None" is
   no card at all (the PC speaker stays); Mute keeps the card and plays
   nothing. Machines made before 2026-10-26 with the sound "None" had a
   muted Sound Blaster and keep it (configuration version 3). The XP, Vista
-  to 8.1 and Linux presets have USB with the tablet ([usb.md](usb.md)): the
+  to 11 and Linux presets have USB with the tablet ([usb.md](usb.md)): the
   guest's cursor follows the page's without locking the mouse; the Input
   menu's "Lock the mouse" switches to relative movement (the PS/2 mouse) for
   games. USB is an item of the settings (Add, Remove; configuration
   version 4), its controller UHCI, EHCI (USB 2.0 with UHCI companions,
-  the XP and 7 presets') or xHCI (USB 3, the Windows 8.1 and Linux
+  the XP, Vista and 7 presets') or xHCI (USB 3, the Windows 8.1, 10, 11 and Linux
   presets'; the settings note that Windows 7 and earlier have no driver
   for it). USB disks are items too ("USB disk" in Add): a disk image as a
   USB stick, its source as a hard disk's (read only or written back), write
